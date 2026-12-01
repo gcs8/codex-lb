@@ -383,3 +383,7 @@ For example, a 256-frame reasoning burst can remain queued while a send
 acknowledgement completes. Sustained overflow still terminates that connection
 without stopping the shared helper reader or unrelated connections. No automatic
 replay is added because a dispatched request may already have had effects.
+
+## Ready transcript backlog
+
+The background spooler continues bounded passes while eligible events remain, giving each operation one batch per pass. For example, 320 events queued before the first pass at batch size 32 require ten writes, without nine extra flush-interval waits. This changes backlog scheduling; paced-event coalescing and terminal persistence retain their existing behavior. See the [backlog regression coverage](../../changes/archive/2026-09-10-drain-ready-http-bridge-spool/verification.md#regression-proof).
