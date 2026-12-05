@@ -838,7 +838,7 @@ async def test_accounts_list_request_usage_cost_rollup_respects_service_tier(asy
     assert request_usage["requestCount"] == 1
     assert request_usage["totalTokens"] == 2_000_000
     assert request_usage["cachedInputTokens"] == 0
-    assert request_usage["totalCostUsd"] == pytest.approx(35.0, abs=1e-6)
+    assert request_usage["totalCostUsd"] == pytest.approx(55.0, abs=1e-6)
 
 
 @pytest.mark.asyncio

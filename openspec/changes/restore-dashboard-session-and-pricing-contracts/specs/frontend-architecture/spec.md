@@ -19,3 +19,8 @@ The dashboard SHALL initialize with unavailable preference storage, isolate lazy
 #### Scenario: A dashboard write fails
 - **WHEN** an operator action fails
 - **THEN** its error is handled by the initiating form or mutation and the operator can retry
+
+#### Scenario: Dashboard navigation or language changes during step-up
+- **WHEN** the pathname or language changes while the step-up dialog is mounted
+- **THEN** the dashboard SHALL keep the pending challenge open
+- **AND** unmounting the dialog SHALL release any outstanding requests as unverified

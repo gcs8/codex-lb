@@ -84,11 +84,10 @@ export function StepUpDialog() {
         });
       },
     });
-    return () => {
-      setStepUpHandlers(null);
-      settle(false);
-    };
-  }, [navigate, settle, t]);
+    return () => setStepUpHandlers(null);
+  }, [navigate, t]);
+
+  useEffect(() => () => settle(false), [settle]);
 
   const needsPassword = pending?.methods.includes("password") ?? false;
   const needsCode = pending?.methods.includes("totp") ?? false;

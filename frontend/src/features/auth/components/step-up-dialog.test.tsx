@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter } from "react-router-dom";
@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StepUpDialog } from "@/features/auth/components/step-up-dialog";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import i18n from "@/i18n";
 import { post, setStepUpHandlers } from "@/lib/api-client";
 import { server } from "@/test/mocks/server";
 import { z } from "zod";
@@ -61,6 +62,30 @@ describe("StepUpDialog", () => {
     await expect(pending).resolves.toEqual({ status: "ok" });
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(useAuthStore.getState().refreshSession).toHaveBeenCalled();
+  });
+
+  it("keeps a challenge open across language changes and releases the request on unmount", async () => {
+    gated(["password"]);
+    const { unmount } = render(
+      <MemoryRouter>
+        <StepUpDialog />
+      </MemoryRouter>,
+    );
+    const pending = post("/api/guarded", okSchema, { body: {} });
+    const rejection = expect(pending).rejects.toMatchObject({ code: "step_up_required" });
+    await screen.findByLabelText("Password");
+
+    const originalLanguage = i18n.language;
+    try {
+      await act(async () => {
+        await i18n.changeLanguage("zh-CN");
+      });
+      expect(screen.getByLabelText(i18n.t("auth.stepUp.passwordLabel"))).toBeInTheDocument();
+    } finally {
+      unmount();
+      await i18n.changeLanguage(originalLanguage);
+      await rejection;
+    }
   });
 
   it("shows the code field for TOTP-only accounts", async () => {
