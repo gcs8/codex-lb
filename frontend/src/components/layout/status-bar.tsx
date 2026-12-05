@@ -5,8 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
 import { usePermission } from "@/features/auth/hooks/use-auth";
-import { getDashboardOverview } from "@/features/dashboard/api";
-import { DEFAULT_OVERVIEW_TIMEFRAME } from "@/features/dashboard/schemas";
+import { getDashboardUsageSync } from "@/features/dashboard/api";
 import { getServiceReadiness } from "@/features/health/api";
 import { getRuntimeVersion } from "@/features/runtime/api";
 import { getSettings } from "@/features/settings/api";
@@ -102,8 +101,8 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
     retry: false,
   });
   const { data: lastSyncAt = null } = useQuery({
-    queryKey: ["dashboard", "overview", DEFAULT_OVERVIEW_TIMEFRAME],
-    queryFn: () => getDashboardOverview({ timeframe: DEFAULT_OVERVIEW_TIMEFRAME }),
+    queryKey: ["dashboard", "usage-sync"],
+    queryFn: getDashboardUsageSync,
     refetchInterval: STATUS_REFRESH_INTERVAL_MS,
     refetchIntervalInBackground: false,
     select: (data) => data.lastSyncAt,

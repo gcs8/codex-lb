@@ -15,7 +15,7 @@ from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.weekly_pace import _weekly_timing
 from app.modules.request_logs.repository import RequestLogsRepository
-from app.modules.usage.repository import UsageRepository
+from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository
 
 
 def _weekly(plan: str, fraction: float = 1.0) -> float:
@@ -87,6 +87,32 @@ def test_weekly_credit_pace_timing_treats_naive_reset_as_utc():
 
 
 @pytest.mark.asyncio
+async def test_usage_sync_matches_overview_across_usage_windows(async_client):
+    async def assert_sync(expected):
+        overview = await async_client.get("/api/dashboard/overview")
+        sync = await async_client.get("/api/dashboard/usage-sync")
+        assert sync.status_code == overview.status_code == 200
+        assert sync.json() == {"lastSyncAt": overview.json()["lastSyncAt"]}
+        assert sync.json()["lastSyncAt"] == expected
+
+    await assert_sync(None)
+    now = utcnow().replace(microsecond=0)
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("sync", "sync@example.test"))
+        usage = UsageRepository(session)
+        await usage.add_entry("sync", 5.0, window="unknown", recorded_at=now + timedelta(days=1))
+        for seconds, window in enumerate((None, "primary", "secondary", "monthly")):
+            at = now + timedelta(seconds=seconds)
+            await usage.add_entry("sync", 5.0, window=window, recorded_at=at)
+            await assert_sync(at.isoformat() + "Z")
+        at = now + timedelta(minutes=1)
+        await AdditionalUsageRepository(session).add_entry(
+            "sync", "extra", "extra", "primary", 10.0, recorded_at=at, quota_key="extra"
+        )
+        await assert_sync(at.isoformat() + "Z")
+
+
+@pytest.mark.asyncio
 async def test_dashboard_overview_combines_data(async_client, db_setup):
     now = utcnow().replace(microsecond=0)
     primary_time = now - timedelta(minutes=5)
@@ -147,6 +173,9 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
     assert payload["windows"]["secondary"]["windowKey"] == "secondary"
     assert "requestLogs" not in payload
     assert payload["lastSyncAt"] == secondary_time.isoformat() + "Z"
+    sync = await async_client.get("/api/dashboard/usage-sync")
+    assert sync.status_code == 200
+    assert sync.json() == {"lastSyncAt": payload["lastSyncAt"]}
 
     # Verify trends are present and have 28 data points each
     assert "trends" in payload

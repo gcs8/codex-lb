@@ -62,7 +62,7 @@ describe("dashboard overview error integration", () => {
     const { container } = renderWithProviders(<App />);
 
     expect(await screen.findByText(OUTAGE)).toBeInTheDocument();
-    await waitFor(() => expect(overviewCalls).toBeGreaterThan(1));
+    await waitFor(() => expect(overviewCalls).toBe(1));
 
     const alert = screen.getByRole("alert");
     const terminalState = alert.parentElement ?? alert;
@@ -84,7 +84,7 @@ describe("dashboard overview error integration", () => {
     releaseRecovery();
     expect(await screen.findByText(RECOVERED)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    expect(overviewCalls).toBeGreaterThan(2);
+    expect(overviewCalls).toBe(2);
   });
 
   it("does not carry an unresolved Retry into a new timeframe", async () => {

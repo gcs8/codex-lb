@@ -2,6 +2,7 @@ PYTEST_ARGS := -q -ra -o faulthandler_timeout=300 -o faulthandler_exit_on_timeou
 POSTGRES_TEST_DATABASE_URL ?= postgresql+asyncpg://codex_lb:codex_lb@127.0.0.1:5432/codex_lb
 INTEGRATION_CORE_SHARD_COUNT := 3
 POSTGRES_PYTEST_TARGETS := \
+	tests/integration/test_database_reset.py \
 	tests/integration/test_affinity_invite_migration.py \
 	tests/integration/test_affinity_identity_migration.py \
 	tests/integration/test_retry_circuit_scheduled_purge.py \
@@ -108,9 +109,12 @@ frontend-build: frontend-install
 	cd frontend && bun run build
 
 frontend-playwright-chromium: frontend-install
-	cd frontend && bun run playwright install chromium
+	cd frontend && bun run playwright install $(PLAYWRIGHT_INSTALL_ARGS) chromium
 
-test-dashboard-browser-smoke: frontend-build frontend-playwright-chromium
+# CI downloads the built dashboard and names its entry file as the prerequisite.
+FRONTEND_BUILD ?= frontend-build
+
+test-dashboard-browser-smoke: $(FRONTEND_BUILD) frontend-playwright-chromium
 	uv sync --dev --frozen
 	uv run python scripts/run_dashboard_browser_smoke.py --frontend-built
 
@@ -150,20 +154,20 @@ rust-audit:
 .PHONY: test-unit test-integration-core test-integration-core-shard \
 	test-integration-core-1 test-integration-core-2 test-integration-core-3 \
 	test-integration-bridge test-e2e test-postgres
-test-unit: frontend-build
+test-unit: $(FRONTEND_BUILD)
 	uv sync --dev --frozen
 	PYTHONFAULTHANDLER=1 uv run pytest $(PYTEST_ARGS) tests/unit tests/simulation tests/test_request_logs_options_api.py
 
-test-integration-core: frontend-build
+test-integration-core: $(FRONTEND_BUILD)
 	uv sync --dev --frozen
 	PYTHONFAULTHANDLER=1 uv run pytest $(PYTEST_ARGS) tests/integration \
 	  --ignore=tests/integration/test_http_responses_bridge.py \
 	  --ignore=tests/integration/test_proxy_websocket_responses.py
 
-# CI splits integration-core into deterministic shards (test-count-weighted
+# CI splits integration-core into deterministic shards (case- and migration-weighted
 # greedy assignment; see .github/scripts/pytest_shards.py). The --verify call
 # guards that the shards always partition the full selection exactly.
-test-integration-core-shard: frontend-build
+test-integration-core-shard: $(FRONTEND_BUILD)
 	uv sync --dev --frozen
 	uv run python .github/scripts/pytest_shards.py --shard-count $(INTEGRATION_CORE_SHARD_COUNT) --verify
 	PYTHONFAULTHANDLER=1 uv run pytest $(PYTEST_ARGS) \
@@ -178,13 +182,13 @@ test-integration-core-2:
 test-integration-core-3:
 	$(MAKE) test-integration-core-shard SHARD=3
 
-test-integration-bridge: frontend-build
+test-integration-bridge: $(FRONTEND_BUILD)
 	uv sync --dev --frozen
 	PYTHONFAULTHANDLER=1 uv run pytest $(PYTEST_ARGS) -vv \
 	  tests/integration/test_http_responses_bridge.py \
 	  tests/integration/test_proxy_websocket_responses.py
 
-test-e2e: frontend-build
+test-e2e: $(FRONTEND_BUILD)
 	uv sync --dev --frozen
 	PYTHONFAULTHANDLER=1 uv run pytest $(PYTEST_ARGS) tests/e2e
 
@@ -209,7 +213,7 @@ migration-check-postgres:
 	uv run codex-lb-db --db-url "$(POSTGRES_TEST_DATABASE_URL)" check
 
 .PHONY: package
-package: frontend-build
+package: $(FRONTEND_BUILD)
 	uv sync --frozen --no-dev
 	uv run python -c "import app; import app.main; print('import ok')"
 	rm -rf build dist *.egg-info

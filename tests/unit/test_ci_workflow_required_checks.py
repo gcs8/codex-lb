@@ -37,8 +37,7 @@ def test_pytest_matrix_real_test_steps_still_run_only_for_backend_changes() -> N
     assert "if: needs.changes.outputs.backend == 'true'\n        run: make test-${{ matrix.slice.name }}" in test_job
     for step_name in (
         "Checkout repository",
-        "Set up Bun",
-        "Cache Bun dependencies",
+        "Download built frontend",
         "Set up uv",
     ):
         step = test_job.split(f"- name: {step_name}", maxsplit=1)[1]
@@ -59,10 +58,10 @@ def test_postgres_real_test_steps_still_run_only_for_backend_changes() -> None:
     pg_job = _job_block(_ci_workflow_text(), "test-postgres")
 
     assert "if: needs.changes.outputs.backend == 'true'\n        run: make test-postgres" in pg_job
+    assert "setup-bun" not in pg_job
+    assert "frontend/node_modules" not in pg_job
     for step_name in (
         "Checkout repository",
-        "Set up Bun",
-        "Cache Bun dependencies",
         "Set up uv",
     ):
         step = pg_job.split(f"- name: {step_name}", maxsplit=1)[1]
@@ -75,7 +74,11 @@ def test_dashboard_browser_smoke_covers_both_contract_sides_and_is_required() ->
     required_job = _job_block(workflow, "ci-required")
 
     assert "if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'" in browser_job
-    assert "bun run playwright install --with-deps chromium" in browser_job
+    assert "PLAYWRIGHT_INSTALL_ARGS=--with-deps" in browser_job
+    assert (
+        "bun run playwright install $(PLAYWRIGHT_INSTALL_ARGS) chromium"
+        in (CI_WORKFLOW.parents[2] / "Makefile").read_text()
+    )
     assert "run: make test-dashboard-browser-smoke" in browser_job
     assert "- dashboard-browser-smoke" in required_job
 
@@ -239,3 +242,19 @@ def test_action_dependency_updates_require_explicit_merge() -> None:
     config = json.loads((Path(__file__).parents[2] / "renovate.json").read_text())
     rules = [rule for rule in config["packageRules"] if "github-actions" in rule.get("matchManagers", [])]
     assert rules and all(rule.get("automerge", False) is False for rule in rules)
+
+
+def test_backend_asset_consumers_use_the_same_required_frontend_build() -> None:
+    workflow = _ci_workflow_text()
+    producer = _job_block(workflow, "frontend-build")
+    assert "if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'" in producer
+    assert "run: make frontend-build" in producer
+    assert "name: frontend-static\n          path: app/static\n          if-no-files-found: error" in producer
+    for job in ("test", "test-integration-core", "dashboard-browser-smoke", "package"):
+        consumer = _job_block(workflow, job)
+        assert "needs: [changes, frontend-build]" in consumer
+        assert "name: frontend-static\n          path: app/static" in consumer
+        assert "FRONTEND_BUILD: app/static/index.html" in consumer
+        if job in ("test", "test-integration-core"):
+            assert "!cancelled() && needs.changes.result == 'success'" in consumer
+            assert "setup-bun" not in consumer

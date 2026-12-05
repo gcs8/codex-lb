@@ -234,7 +234,6 @@ export function DashboardPage() {
     }
     return buildDashboardView(
       overview,
-      logPage?.requests ?? [],
       {
         isDark,
         showAccountBurnrate,
@@ -242,7 +241,7 @@ export function DashboardPage() {
       },
       projectionsQuery.data,
     );
-  }, [overview, logPage, blurred, isDark, showAccountBurnrate, projectionsQuery.data, resolvedLanguage]);
+  }, [overview, blurred, isDark, showAccountBurnrate, projectionsQuery.data, resolvedLanguage]);
 
   const accountOptions = useMemo(() => {
     const entries = new Map<string, { label: string; isEmail: boolean }>();
@@ -640,7 +639,7 @@ export function DashboardPage() {
                     ) : null}
                     <div className="transition-opacity duration-200">
                       <RecentRequestsTable
-                        requests={view.requestLogs}
+                        requests={logPage?.requests ?? []}
                         accounts={overview?.accounts ?? []}
                         total={logPage.total}
                         visibleColumns={visibleColumns}

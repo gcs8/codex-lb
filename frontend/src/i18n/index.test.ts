@@ -22,6 +22,20 @@ describe("locale key parity", () => {
   });
 });
 
+it("loads optional bundles when the selected language changes", async () => {
+  expect(i18n.hasResourceBundle("en", "translation")).toBe(true);
+  expect(i18n.hasResourceBundle("ko", "translation")).toBe(false);
+  expect(i18n.hasResourceBundle("zh-CN", "translation")).toBe(false);
+  try {
+    await i18n.changeLanguage("ko");
+    expect(i18n.t("common.language")).toBe(ko["common.language"]);
+    expect(document.documentElement.lang).toBe("ko");
+    expect(i18n.hasResourceBundle("zh-CN", "translation")).toBe(false);
+  } finally {
+    await i18n.changeLanguage("en");
+  }
+});
+
 describe("normalizeSupportedLanguage", () => {
   it("keeps exact supported locales", () => {
     expect(normalizeSupportedLanguage("en")).toBe("en");

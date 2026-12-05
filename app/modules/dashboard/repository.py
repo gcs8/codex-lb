@@ -12,6 +12,7 @@ from app.core.usage.types import BucketConversationAggregate, BucketModelAggrega
 from app.db.models import (
     Account,
     AccountLimitWarmup,
+    AdditionalUsageHistory,
     ApiKey,
     DashboardSettings,
     RequestLog,
@@ -88,6 +89,18 @@ class DashboardRepository:
 
     async def latest_usage_by_account(self, window: str) -> dict[str, UsageHistory]:
         return await self._usage_repo.latest_by_account(window=window)
+
+    async def latest_usage_sync_at(self) -> datetime | None:
+        # Overview reads primary (including legacy NULL), secondary and monthly
+        # windows of existing accounts, plus the latest additional quota sample.
+        usage = (
+            select(func.max(UsageHistory.recorded_at).label("at"))
+            .join(Account)
+            .where(UsageHistory.window.is_(None) | UsageHistory.window.in_(("primary", "secondary", "monthly")))
+        )
+        additional = select(func.max(AdditionalUsageHistory.recorded_at).label("at"))
+        latest = union_all(usage, additional).subquery()
+        return await self._session.scalar(select(func.max(latest.c.at)))
 
     async def bulk_usage_history_since(
         self,

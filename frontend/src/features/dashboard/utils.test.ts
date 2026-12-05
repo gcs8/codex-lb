@@ -14,7 +14,7 @@ import {
   type RemainingItem,
   type WeeklyCreditPace,
 } from "@/features/dashboard/utils";
-import { createDashboardOverview, createDefaultRequestLogs } from "@/test/mocks/factories";
+import { createDashboardOverview } from "@/test/mocks/factories";
 import { formatCompactAccountId } from "@/utils/account-identifiers";
 
 function account(overrides: Partial<AccountSummary> & Pick<AccountSummary, "accountId" | "email">): AccountSummary {
@@ -779,7 +779,7 @@ describe("buildDashboardView", () => {
     );
 
     const overview = DashboardOverviewSchema.parse(rawOverview);
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
 
     const pace = view.weeklyCreditPace;
     expect(pace).not.toBeNull();
@@ -806,7 +806,7 @@ describe("buildDashboardView", () => {
     );
 
     const overview = DashboardOverviewSchema.parse(rawOverview);
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
 
     const pace = view.weeklyCreditPace;
     expect(pace).not.toBeNull();
@@ -825,20 +825,20 @@ describe("buildDashboardView", () => {
       ...base,
       accounts: base.accounts.map((account) => ({ ...account, windowMinutesPrimary: null, windowMinutesSecondary: 10_080 })),
     };
-    expect(buildDashboardView(weeklyOnly, createDefaultRequestLogs(), false).hasPrimaryWindow).toBe(false);
+    expect(buildDashboardView(weeklyOnly, false).hasPrimaryWindow).toBe(false);
 
     const mixed = {
       ...weeklyOnly,
       accounts: weeklyOnly.accounts.map((account, index) => (index === 0 ? { ...account, windowMinutesPrimary: 300 } : account)),
     };
-    expect(buildDashboardView(mixed, createDefaultRequestLogs(), false).hasPrimaryWindow).toBe(true);
+    expect(buildDashboardView(mixed, false).hasPrimaryWindow).toBe(true);
   });
 
   it("keeps the overview weekly pace when the projections refinement is null", () => {
     const overviewPace = serverWeeklyPace({ runwayStatus: "safe" });
     const overview = { ...createDashboardOverview(), weeklyCreditPace: overviewPace };
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false, {
+    const view = buildDashboardView(overview, false, {
       weeklyCreditPace: null,
     });
 
@@ -852,7 +852,7 @@ describe("buildDashboardView", () => {
     const staleProjectionsPace = serverWeeklyPace({ runwayStatus: "safe", headroomPercent: 40, headroomCredits: 40_320 });
     const overview = { ...createDashboardOverview(), weeklyCreditPace: overviewPace };
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false, {
+    const view = buildDashboardView(overview, false, {
       weeklyCreditPace: staleProjectionsPace,
     });
 
@@ -864,7 +864,7 @@ describe("buildDashboardView", () => {
     expect(overview.weeklyCreditPace).toBeUndefined();
     const projectionsPace = serverWeeklyPace({ runwayStatus: "safe", headroomPercent: 40, headroomCredits: 40_320 });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false, {
+    const view = buildDashboardView(overview, false, {
       weeklyCreditPace: projectionsPace,
     });
 
@@ -877,7 +877,7 @@ describe("buildDashboardView", () => {
     const overview = { ...createDashboardOverview(), weeklyCreditPace: null };
     const projectionsPace = serverWeeklyPace({ runwayStatus: "safe", headroomPercent: 40, headroomCredits: 40_320 });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false, {
+    const view = buildDashboardView(overview, false, {
       weeklyCreditPace: projectionsPace,
     });
 
@@ -927,7 +927,7 @@ describe("buildDashboardView", () => {
       ],
     });
 
-    const view = buildDashboardView({ ...overview, weeklyCreditPace: serverPace }, createDefaultRequestLogs(), false);
+    const view = buildDashboardView({ ...overview, weeklyCreditPace: serverPace }, false);
 
     expect(view.weeklyCreditPace).toBe(serverPace);
   });
@@ -956,7 +956,7 @@ describe("buildDashboardView", () => {
     // must still synthesize a pace locally rather than hiding the card.
     expect(buildWeeklyCreditPace(overview.accounts)).not.toBeNull();
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
 
     expect(view.weeklyCreditPace).not.toBeNull();
     expect(view.weeklyCreditPace?.accountCount).toBe(1);
@@ -1022,7 +1022,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
 
     expect(view.primaryUsageItems).toHaveLength(2);
     expect(view.primaryUsageItems[0]?.value).toBeCloseTo(75.6);
@@ -1106,7 +1106,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
 
     expect(view.primaryUsageItems).toHaveLength(1);
     expect(view.primaryUsageItems[0]?.value).toBeCloseTo(202.5);
@@ -1148,7 +1148,7 @@ describe("buildDashboardView", () => {
       ],
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const burn = view.stats[3];
 
     // Without reset times there is nothing to extrapolate: demand = used credits.
@@ -1179,11 +1179,11 @@ describe("buildDashboardView", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     try {
-      const burn = buildDashboardView(overview, createDefaultRequestLogs(), false).stats[3];
+      const burn = buildDashboardView(overview, false).stats[3];
       // Account-count version showed min(0.60 + 2.14 + 2.24, 3) = "3.0".
       // Credits: (0.07x35,280 + 0.25x8,820 + 0.26x8,820) x 168/19.6 = 59.7K of 52.9K.
       expect(burn.label).toBe("Pool burn projection (7d)");
-      const privateBurn = buildDashboardView(overview, [], { blurred: true }).stats[3];
+      const privateBurn = buildDashboardView(overview, { blurred: true }).stats[3];
       expect(privateBurn.meta).toContain("••• runs out");
       expect(privateBurn.meta).not.toContain("lite-b");
       expect(burn.value).toBe("1.13×");
@@ -1196,7 +1196,7 @@ describe("buildDashboardView", () => {
   it("can hide the account burn rate card", () => {
     const overview = createDashboardOverview();
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), {
+    const view = buildDashboardView(overview, {
       isDark: false,
       showAccountBurnrate: false,
     });
@@ -1226,7 +1226,7 @@ describe("buildDashboardView", () => {
       ],
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const burn = view.stats[3];
 
     // Quota-exceeded counts as a fully used weekly window regardless of the sample.
@@ -1261,7 +1261,7 @@ describe("buildDashboardView", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     try {
-      const burn = buildDashboardView(overview, createDefaultRequestLogs(), false).stats[3];
+      const burn = buildDashboardView(overview, false).stats[3];
       expect(burn.meta).toContain("low confidence (<43 min of data)");
       expect(burn.meta).not.toContain("24h");
     } finally {
@@ -1287,7 +1287,7 @@ describe("buildDashboardView", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     try {
-      const burn = buildDashboardView(overview, createDefaultRequestLogs(), false).stats[3];
+      const burn = buildDashboardView(overview, false).stats[3];
       // Hours until reset clamp to 0, so elapsed is the whole window: demand is
       // the used share, nothing can run out before a reset that already passed,
       // and a full window of data is not low confidence.
@@ -1318,7 +1318,7 @@ describe("buildDashboardView", () => {
       ],
     });
 
-    const burn = buildDashboardView(overview, createDefaultRequestLogs(), false).stats[3];
+    const burn = buildDashboardView(overview, false).stats[3];
 
     // Only the active Pro Lite counts: 0.5 x 8,820 of 8,820. The paused Pro's
     // 35,280 of idle capacity and the deactivated account's frozen 100 % are out.
@@ -1361,7 +1361,6 @@ describe("buildDashboardView", () => {
           },
         },
       }),
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1404,7 +1403,6 @@ describe("buildDashboardView", () => {
           },
         },
       }),
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1444,7 +1442,6 @@ describe("buildDashboardView", () => {
           },
         },
       },
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1486,7 +1483,6 @@ describe("buildDashboardView", () => {
           },
         },
       },
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1513,7 +1509,6 @@ describe("buildDashboardView", () => {
           },
         },
       },
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1536,7 +1531,6 @@ describe("buildDashboardView", () => {
           },
         },
       },
-      createDefaultRequestLogs(),
       false,
     );
 
@@ -1570,7 +1564,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const viewWithoutBurn = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const viewWithoutBurn = buildDashboardView(overview, false);
 
     const costIdx = viewWithoutBurn.stats.findIndex((s) => s.label.includes("API-equivalent cost"));
     const convIdx = viewWithoutBurn.stats.findIndex((s) => s.label.includes("Conversations"));
@@ -1581,7 +1575,7 @@ describe("buildDashboardView", () => {
     expect(errorIdx).toBeGreaterThan(convIdx);
 
     // With burn-rate enabled, conversation should still be between cost and burn-rate
-    const viewWithBurn = buildDashboardView(overview, createDefaultRequestLogs(), { isDark: false, showAccountBurnrate: true });
+    const viewWithBurn = buildDashboardView(overview, { isDark: false, showAccountBurnrate: true });
 
     const costIdxB = viewWithBurn.stats.findIndex((s) => s.label.includes("API-equivalent cost"));
     const convIdxB = viewWithBurn.stats.findIndex((s) => s.label.includes("Conversations"));
@@ -1618,7 +1612,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convIdx = view.stats.findIndex((s) => s.label.includes("Conversations"));
     expect(convIdx).toBe(-1);
   });
@@ -1647,7 +1641,7 @@ describe("buildDashboardView", () => {
       },
     } as Parameters<typeof buildDashboardView>[0]);
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convIdx = view.stats.findIndex((s) => s.label.includes("Conversations"));
     expect(convIdx).toBe(-1);
   });
@@ -1677,7 +1671,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convStat = view.stats.find((s) => s.label.includes("Conversations"));
     expect(convStat?.value).toBe("1,200");
     expect(convStat?.meta).toBe("Avg req/conv 0.0 · 0 sessions");
@@ -1708,7 +1702,7 @@ describe("buildDashboardView", () => {
       },
     });
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convStat = view.stats.find((s) => s.label.includes("Conversations"));
     expect(convStat?.value).toBe("1,523");
     // Must not use compact format
@@ -1741,7 +1735,7 @@ describe("buildDashboardView", () => {
       },
     } as Parameters<typeof buildDashboardView>[0]);
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convStat = view.stats.find((s) => s.label.includes("Conversations + sessions"));
     expect(convStat).toBeDefined();
     expect(convStat?.label).toBe("Conversations + sessions (7d)");
@@ -1773,7 +1767,7 @@ describe("buildDashboardView", () => {
       },
     } as Parameters<typeof buildDashboardView>[0]);
 
-    const view = buildDashboardView(overview, createDefaultRequestLogs(), false);
+    const view = buildDashboardView(overview, false);
     const convStat = view.stats.find((s) => s.label.includes("Conversations + sessions"));
     expect(convStat).toBeDefined();
     expect(convStat?.meta).toBe("Avg req/conv — · 0 sessions");

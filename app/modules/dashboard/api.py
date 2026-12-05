@@ -15,6 +15,7 @@ from app.modules.dashboard.schemas import (
     DashboardOverviewResponse,
     DashboardOverviewTimeframeKey,
     DashboardProjectionsResponse,
+    DashboardUsageSyncResponse,
 )
 from app.modules.model_sources.catalog import source_models_to_upstream_models
 from app.modules.model_sources.repository import ModelSourcesRepository
@@ -41,6 +42,14 @@ async def get_overview(
         include_api_key_identity=principal.has(Permission.API_KEYS_READ),
         redact_identity=not principal.has(Permission.ACCOUNTS_WRITE),
     )
+
+
+@router.get(
+    "/dashboard/usage-sync",
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
+)
+async def get_usage_sync(context: DashboardContext = Depends(get_dashboard_context)) -> DashboardUsageSyncResponse:
+    return DashboardUsageSyncResponse(last_sync_at=await context.repository.latest_usage_sync_at())
 
 
 @router.get(

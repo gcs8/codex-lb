@@ -65,6 +65,7 @@ EXPECTED_REQUIREMENTS: dict[tuple[str, str], PermissionRequirement] = {
     ("GET", "/api/conversations/"): PermissionRequirement(Permission.CONVERSATIONS_READ),
     ("GET", "/api/conversations/{conversation_id:path}"): PermissionRequirement(Permission.CONVERSATIONS_READ),
     ("GET", "/api/dashboard/overview"): PermissionRequirement(Permission.ACCOUNTS_READ),
+    ("GET", "/api/dashboard/usage-sync"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/dashboard/projections"): PermissionRequirement(Permission.ACCOUNTS_READ),
     ("GET", "/api/models"): PermissionRequirement(Permission.DASHBOARD_READ),
     ("GET", "/api/usage/summary"): PermissionRequirement(Permission.ACCOUNTS_READ),
