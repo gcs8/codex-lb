@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gzip
 import io
 import zlib
@@ -81,23 +82,7 @@ def _decompress_zstd(data: bytes, max_size: int) -> bytes:
         return _read_limited(reader, max_size)
 
 
-def _decompress_body(data: bytes, encodings: list[str], max_size: int) -> bytes:
-    supported = {"zstd", "gzip", "deflate", "identity"}
-    if any(encoding not in supported for encoding in encodings):
-        raise ValueError("Unsupported content-encoding")
-    result = data
-    for encoding in reversed(encodings):
-        if encoding == "zstd":
-            result = _decompress_zstd(result, max_size)
-        elif encoding == "gzip":
-            result = _decompress_gzip(result, max_size)
-        elif encoding == "deflate":
-            result = _decompress_deflate(result, max_size)
-        elif encoding == "identity":
-            pass
-        if len(result) > max_size:
-            raise _DecompressedBodyTooLarge(max_size)
-    return result
+_DECODERS = {"zstd": _decompress_zstd, "gzip": _decompress_gzip, "deflate": _decompress_deflate}
 
 
 def _rewrite_scope_headers_for_body(scope: Scope, body_length: int) -> None:
@@ -151,34 +136,31 @@ class RequestDecompressionMiddleware:
             await self.app(scope, receive, send)
             return
 
-        content_encoding = Headers(scope=scope).get("content-encoding")
-        if not content_encoding:
+        values = Headers(scope=scope).getlist("content-encoding")
+        if not values:
             await self.app(scope, receive, send)
             return
-        encodings = [enc.strip().lower() for enc in content_encoding.split(",") if enc.strip()]
-        if not encodings:
-            await self.app(scope, receive, send)
+        encoding = values[0].strip().lower()
+        decoder = _DECODERS.get(encoding)
+        if len(values) != 1 or (decoder is None and encoding != "identity"):
+            response = request_ingress_error_response(
+                Request(scope), status_code=400, code="invalid_request", message="Unsupported Content-Encoding"
+            )
+            await response(scope, receive, send)
             return
 
         max_size = request_body_limit_for_path(get_route_path(scope))
         body = await _drain_request_body(receive)
         try:
-            decompressed = _decompress_body(body, encodings, max_size)
+            if len(body) > max_size:
+                raise _DecompressedBodyTooLarge(max_size)
+            decompressed = await asyncio.to_thread(decoder, body, max_size) if decoder else body
         except _DecompressedBodyTooLarge:
             response = request_ingress_error_response(
                 Request(scope),
                 status_code=413,
                 code="payload_too_large",
                 message=REQUEST_BODY_TOO_LARGE_MESSAGE,
-            )
-            await response(scope, receive, send)
-            return
-        except ValueError:
-            response = request_ingress_error_response(
-                Request(scope),
-                status_code=400,
-                code="invalid_request",
-                message="Unsupported Content-Encoding",
             )
             await response(scope, receive, send)
             return

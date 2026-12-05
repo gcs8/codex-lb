@@ -166,6 +166,7 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
 
 @pytest.mark.asyncio
 async def test_dashboard_overview_carries_weekly_runway_fields_and_attribution(
+    app_instance,
     async_client,
     db_setup,
     monkeypatch: pytest.MonkeyPatch,
@@ -238,6 +239,15 @@ async def test_dashboard_overview_carries_weekly_runway_fields_and_attribution(
         }
     ]
     assert pace["scheduledUsedPercent"] == pytest.approx(97.619, abs=0.01)
+
+    from app.core.auth.dashboard_access import guest_principal
+    from app.core.auth.dependencies import validate_dashboard_session
+
+    monkeypatch.setitem(app_instance.dependency_overrides, validate_dashboard_session, guest_principal)
+    for path in ("/api/dashboard/overview", "/api/dashboard/projections"):
+        restricted = await async_client.get(path)
+        assert restricted.status_code == 200
+        assert restricted.json()["weeklyCreditPace"]["topApiKeys"] == []
 
 
 @pytest.mark.asyncio

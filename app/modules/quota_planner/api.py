@@ -6,9 +6,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
-from app.core.auth.dashboard_access import DashboardPrincipal
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
-    require_dashboard_write_access,
+    require_dashboard_permission,
     set_dashboard_error_format,
     validate_dashboard_session,
 )
@@ -149,7 +149,11 @@ def _validate_timezone(value: str | None, current: str) -> str:
     return normalized
 
 
-@router.get("/settings", response_model=QuotaPlannerSettingsResponse)
+@router.get(
+    "/settings",
+    response_model=QuotaPlannerSettingsResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
+)
 async def get_quota_planner_settings(
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
 ) -> QuotaPlannerSettingsResponse:
@@ -161,7 +165,7 @@ async def update_quota_planner_settings(
     request: Request,
     payload: QuotaPlannerSettingsUpdateRequest = Body(...),
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
-    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
 ) -> QuotaPlannerSettingsResponse:
     current = await context.repository.get_settings()
     updated = PlannerSettings(
@@ -210,7 +214,11 @@ async def update_quota_planner_settings(
     return _settings_response(saved)
 
 
-@router.get("/decisions", response_model=list[QuotaPlannerDecisionResponse])
+@router.get(
+    "/decisions",
+    response_model=list[QuotaPlannerDecisionResponse],
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
+)
 async def get_quota_planner_decisions(
     limit: int = Query(default=50, ge=1, le=200),
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
@@ -218,7 +226,11 @@ async def get_quota_planner_decisions(
     return [_decision_response(row) for row in await context.repository.recent_decisions(limit=limit)]
 
 
-@router.get("/forecast", response_model=QuotaPlannerForecastResponse)
+@router.get(
+    "/forecast",
+    response_model=QuotaPlannerForecastResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
+)
 async def get_quota_planner_forecast(
     horizon_hours: int = Query(default=36, ge=1, le=168, alias="horizonHours"),
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
@@ -251,9 +263,10 @@ async def get_quota_planner_forecast(
 
 @router.post("/warm-now", response_model=QuotaPlannerWarmupActionResponse)
 async def quota_planner_warm_now(
+    request: Request,
     payload: QuotaPlannerWarmNowRequest = Body(...),
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
 ) -> QuotaPlannerWarmupActionResponse:
     result = await QuotaWarmupService(context.session).warm_now(
         account_id=payload.account_id,
@@ -261,16 +274,29 @@ async def quota_planner_warm_now(
         api_key_id=payload.api_key_id,
         force_probe=payload.force_probe,
     )
+    AuditService.log_async(
+        "quota_planner_warm_requested",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("quota_planner_decision", result.decision_id),
+    )
     return _warmup_action_response(result)
 
 
 @router.post("/decisions/{decision_id}/cancel", response_model=QuotaPlannerWarmupActionResponse)
 async def quota_planner_cancel_decision(
+    request: Request,
     decision_id: str,
     context: QuotaPlannerContext = Depends(get_quota_planner_context),
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
 ) -> QuotaPlannerWarmupActionResponse:
     result = await QuotaWarmupService(context.session).cancel_decision(decision_id)
     if result is None:
         raise DashboardBadRequestError("Decision not found", code="quota_planner_decision_not_found")
+    AuditService.log_async(
+        "quota_planner_decision_cancelled",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("quota_planner_decision", decision_id),
+    )
     return _warmup_action_response(result)

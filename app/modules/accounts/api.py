@@ -101,7 +101,7 @@ _ACCOUNT_IMPORT_OPENAPI_EXTRA = {
 
 @router.get("", response_model=AccountsResponse)
 async def list_accounts(
-    principal: DashboardPrincipal = Depends(validate_dashboard_session),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)),
     context: AccountsContext = Depends(get_accounts_context),
 ) -> AccountsResponse:
     accounts = await context.service.list_accounts(
@@ -110,7 +110,11 @@ async def list_accounts(
     return AccountsResponse(accounts=accounts)
 
 
-@router.get("/{account_id}/trends", response_model=AccountTrendsResponse)
+@router.get(
+    "/{account_id}/trends",
+    response_model=AccountTrendsResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
+)
 async def get_account_trends(
     account_id: str,
     context: AccountsContext = Depends(get_accounts_context),
@@ -121,7 +125,14 @@ async def get_account_trends(
     return result
 
 
-@router.get("/{account_id}/usage-reset-credits", response_model=AccountUsageResetCreditsResponse)
+@router.get(
+    "/{account_id}/usage-reset-credits",
+    response_model=AccountUsageResetCreditsResponse,
+    dependencies=[
+        Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)),
+        Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
+    ],
+)
 async def get_account_usage_reset_credits(
     account_id: str,
     context: AccountsContext = Depends(get_accounts_context),

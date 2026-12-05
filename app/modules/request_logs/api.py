@@ -30,7 +30,7 @@ from app.modules.request_logs.service import RequestLogModelOption as ServiceReq
 router = APIRouter(
     prefix="/api/request-logs",
     tags=["dashboard"],
-    dependencies=[Depends(validate_dashboard_session), Depends(set_dashboard_error_format)],
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)), Depends(set_dashboard_error_format)],
 )
 
 conversations_router = APIRouter(
@@ -38,6 +38,7 @@ conversations_router = APIRouter(
     tags=["dashboard"],
     dependencies=[
         Depends(require_dashboard_permission(Permission.CONVERSATIONS_READ)),
+        Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)),
         Depends(set_dashboard_error_format),
     ],
 )
@@ -75,7 +76,7 @@ def _resolve_request_log_since(
 async def list_request_logs(
     limit: int = Query(50, ge=1, le=1000),
     offset: int = Query(0, ge=0),
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     conversation_id: str | None = Query(default=None),
     account_id: list[str] | None = Query(default=None, alias="accountId"),
     api_key_id: list[str] | None = Query(default=None, alias="apiKeyId"),
@@ -89,6 +90,8 @@ async def list_request_logs(
     principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: RequestLogsContext = Depends(get_request_logs_context),
 ) -> RequestLogsResponse:
+    if api_key_id is not None:
+        ensure_dashboard_permission(principal, Permission.API_KEYS_READ)
     if conversation_id is not None:
         ensure_dashboard_permission(principal, Permission.CONVERSATIONS_READ)
 
@@ -138,6 +141,8 @@ async def list_request_log_filter_options(
     principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: RequestLogsContext = Depends(get_request_logs_context),
 ) -> RequestLogFilterOptionsResponse:
+    if api_key_id is not None:
+        ensure_dashboard_permission(principal, Permission.API_KEYS_READ)
     _ = status  # Keep input backward compatible but do not self-filter status facet.
     parsed_options: list[ServiceRequestLogModelOption] | None = None
     if model_option:
@@ -145,6 +150,7 @@ async def list_request_log_filter_options(
         parsed_options = [value for value in parsed if value is not None] or None
     effective_since, _ = _resolve_request_log_since(timeframe, since)
     options = await context.service.list_filter_options(
+        include_api_key_identity=principal.has(Permission.API_KEYS_READ),
         since=effective_since,
         until=until,
         account_ids=account_id,
@@ -175,9 +181,10 @@ async def list_request_log_filter_options(
 async def list_conversations(
     limit: int = Query(50, ge=1, le=1000),
     offset: int = Query(0, ge=0),
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     since: datetime | None = Query(default=None),
     timeframe: str | None = Query(default=None, pattern="^(1d|7d|30d)$"),
+    principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: RequestLogsContext = Depends(get_request_logs_context),
 ) -> ConversationsResponse:
     if timeframe is not None and since is not None:
@@ -195,6 +202,7 @@ async def list_conversations(
         offset=offset,
         search=search,
         since=effective_since,
+        include_api_key_identity=principal.has(Permission.API_KEYS_READ),
         cache_mode="timeframe" if timeframe else "since",
         timeframe=timeframe,
     )

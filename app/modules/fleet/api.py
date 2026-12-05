@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, Security
 
 from app.core.auth.dependencies import set_dashboard_error_format, validate_usage_api_key
 from app.core.config.settings_cache import get_settings_cache
-from app.core.exceptions import DashboardServiceUnavailableError
+from app.core.exceptions import DashboardPermissionError, DashboardServiceUnavailableError
+from app.core.rate_limiter.db_rate_limiter import DatabaseRateLimiter
 from app.core.shutdown import is_control_plane_task_admission_open, wait_for_tasks_to_drain
 from app.core.utils.time import utcnow
 from app.db.models import AccountStatus
@@ -31,6 +32,7 @@ router = APIRouter(
     dependencies=[Depends(set_dashboard_error_format)],
 )
 
+_REFRESH_LIMITER = DatabaseRateLimiter(max_attempts=1, window_seconds=30, type="fleet_refresh")
 _REFRESH_SKIP_STATUSES = {AccountStatus.PAUSED, AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED}
 # Every route-owned refresh is registered at creation. Caller cancellation only
 # changes who observes its outcome; it does not establish task ownership.
@@ -47,6 +49,12 @@ def _usage_sections(raw: str) -> set[str]:
     return {section.strip() for section in raw.split(",") if section.strip()}
 
 
+async def _require_fleet_key(api_key: ApiKeyData = Security(validate_usage_api_key)) -> ApiKeyData:
+    if "fleet" not in _usage_sections(api_key.usage_sections):
+        raise DashboardPermissionError("Fleet access is required", code="fleet_access_required")
+    return api_key
+
+
 async def _can_view_fleet_usage(api_key: ApiKeyData) -> bool:
     sections = _usage_sections(api_key.usage_sections)
     if "account_pool_usage" not in sections or "upstream_limits" not in sections:
@@ -58,7 +66,7 @@ async def _can_view_fleet_usage(api_key: ApiKeyData) -> bool:
 @router.get("/summary", response_model=FleetSummaryResponse)
 async def get_fleet_summary(
     context: AccountsContext = Depends(get_accounts_context),
-    api_key: ApiKeyData = Security(validate_usage_api_key),
+    api_key: ApiKeyData = Depends(_require_fleet_key),
 ) -> FleetSummaryResponse:
     """Read-only, minimal per-account capacity summary for fleet consumers."""
 
@@ -85,7 +93,7 @@ async def get_fleet_summary(
 @router.get("/observability", response_model=FleetObservabilityResponse)
 async def get_fleet_observability(
     context: AccountsContext = Depends(get_accounts_context),
-    api_key: ApiKeyData = Security(validate_usage_api_key),
+    api_key: ApiKeyData = Depends(_require_fleet_key),
 ) -> FleetObservabilityResponse:
     """Read-only pressure and sticky-session summary for fleet consumers."""
 
@@ -93,19 +101,20 @@ async def get_fleet_observability(
         context.session,
         visible_account_ids=_visible_account_ids(api_key),
         include_usage=await _can_view_fleet_usage(api_key),
+        scoped_key_id=api_key.id if api_key.account_assignment_scope_enabled else None,
     )
 
 
 @router.post("/refresh", response_model=FleetRefreshResponse)
 async def refresh_fleet_usage(
-    api_key: ApiKeyData = Security(validate_usage_api_key),
+    api_key: ApiKeyData = Depends(_require_fleet_key),
 ) -> FleetRefreshResponse:
     """Request a bounded usage refresh using codex-lb's normal refresh rules."""
 
     if not is_control_plane_task_admission_open():
         raise DashboardServiceUnavailableError("Server is draining")
     task = asyncio.create_task(
-        _refresh_fleet_usage_with_owned_session(_visible_account_ids(api_key)),
+        _refresh_fleet_usage_with_owned_session(api_key),
         name="fleet-usage-refresh",
     )
     _BACKGROUND_REFRESH_TASKS.add(task)
@@ -117,8 +126,11 @@ async def refresh_fleet_usage(
         raise
 
 
-async def _refresh_fleet_usage_with_owned_session(visible_account_ids: list[str] | None) -> FleetRefreshResponse:
+async def _refresh_fleet_usage_with_owned_session(api_key: ApiKeyData) -> FleetRefreshResponse:
     async with get_background_session() as session:
+        visible_account_ids = _visible_account_ids(api_key)
+        limit_key = f"key:{api_key.id}" if visible_account_ids is not None else "pool"
+        await _REFRESH_LIMITER.check_and_increment(limit_key, session)
         accounts_repo = AccountsRepository(session)
         usage_repo = UsageRepository(session)
         additional_usage_repo = AdditionalUsageRepository(session)

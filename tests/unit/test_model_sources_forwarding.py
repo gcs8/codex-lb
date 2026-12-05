@@ -441,18 +441,17 @@ class _FakeResponse:
         json_gate: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self.status = status
-        self.content = content if content is not None else _FakeContent(b"")
         self.headers = headers or {}
-        self._json_body = json_body
-        self._json_gate = json_gate
         self.json_calls = 0
 
-    async def json(self, content_type: str | None = None) -> object:
-        del content_type
-        self.json_calls += 1
-        if self._json_gate is not None:
-            await self._json_gate()
-        return self._json_body
+        async def read_json_bytes() -> None:
+            self.json_calls += 1
+            if json_gate is not None:
+                await json_gate()
+
+        self.content = (
+            content if content is not None else _FakeContent(json.dumps(json_body).encode(), first_gate=read_json_bytes)
+        )
 
 
 class _PostContext:
@@ -2539,3 +2538,18 @@ async def test_source_stream_preserves_fragmented_utf8_bytes_and_terminal_observ
 @pytest.mark.parametrize("value", [b"1e309", b"NaN", b"Infinity", b"9" * 320])
 def test_audio_duration_requires_finite_seconds(value):
     assert _audio_seconds_from_body(b'{"duration":' + value + b"}", "application/json") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "cap"), [(200, "SOURCE_RESPONSE_MAX_BYTES"), (503, "SOURCE_ERROR_MAX_BYTES")])
+async def test_buffered_source_response_enforces_streamed_byte_limit(monkeypatch, status, cap):
+    monkeypatch.setattr(forwarding_module, cap, 4)
+    response = _FakeResponse(status=status, content=_FakeContent(b"1234", [b"5"]))
+    _, context, lease = _install_session(monkeypatch, response)
+    with pytest.raises(ModelSourceForwardingError) as error:
+        await forwarding_module.forward_chat_completion(_responses_source(), {"model": "m"})
+    assert error.value.status_code == 502
+    detail = error.value.payload["error"]
+    assert isinstance(detail, dict)
+    assert detail["code"] == "invalid_upstream_response"
+    assert context.exited == lease.released == 1

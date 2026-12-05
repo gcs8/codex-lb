@@ -377,7 +377,11 @@ async def test_quota_planner_scheduler_tick_builds_states_from_the_dashboard_sna
 
 
 @pytest.mark.asyncio
-async def test_quota_planner_warm_now_defaults_to_safe_skip(async_client, db_setup):
+async def test_quota_planner_warm_now_defaults_to_safe_skip(async_client, db_setup, monkeypatch):
+    from unittest.mock import Mock
+
+    audit = Mock()
+    monkeypatch.setattr("app.modules.quota_planner.api.AuditService.log_async", audit)
     del db_setup
 
     response = await async_client.post(
@@ -389,6 +393,9 @@ async def test_quota_planner_warm_now_defaults_to_safe_skip(async_client, db_set
     payload = response.json()
     assert payload["status"] == "skipped"
     assert payload["reason"] == "account_not_found"
+    assert audit.call_args.args == ("quota_planner_warm_requested",)
+    assert audit.call_args.kwargs["target"].id == payload["decisionId"]
+    assert audit.call_args.kwargs["actor"] is not None
 
 
 @pytest.mark.asyncio
@@ -623,7 +630,11 @@ async def test_quota_planner_warm_now_refuses_superseded_short_window(async_clie
 
 
 @pytest.mark.asyncio
-async def test_quota_planner_cancel_decision(async_client, db_setup):
+async def test_quota_planner_cancel_decision(async_client, db_setup, monkeypatch):
+    from unittest.mock import Mock
+
+    audit = Mock()
+    monkeypatch.setattr("app.modules.quota_planner.api.AuditService.log_async", audit)
     del db_setup
     async with SessionLocal() as session:
         repo = QuotaPlannerRepository(session)
@@ -645,6 +656,9 @@ async def test_quota_planner_cancel_decision(async_client, db_setup):
     assert payload["decisionId"] == decision.id
     assert payload["status"] == "canceled"
     assert payload["reason"] == "admin_canceled"
+    assert audit.call_args.args == ("quota_planner_decision_cancelled",)
+    assert audit.call_args.kwargs["target"].id == payload["decisionId"]
+    assert audit.call_args.kwargs["actor"] is not None
 
 
 @pytest.mark.asyncio

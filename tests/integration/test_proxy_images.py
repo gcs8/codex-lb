@@ -2322,3 +2322,59 @@ async def test_transparent_images_propagate_upstream_rejection(async_client, mon
     assert len(calls) == 1
     assert cast(dict[str, Any], calls[0].tools[0])["model"] == "gpt-image-2"
     assert cast(dict[str, Any], calls[0].tools[0])["background"] == "transparent"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "budget", "expected"), [(17, 64, 400), (2, 5, 413)])
+async def test_native_image_edit_limits(async_client, monkeypatch, count, budget, expected):
+    monkeypatch.setattr(proxy_api_module, "_JSON_IMAGE_BYTES_LIMIT", budget)
+    image = {"image_url": "data:image/png;base64,YWJj"}
+    response = await async_client.post(
+        "/backend-api/codex/images/edits", json={"prompt": "crop", "images": [image] * count}
+    )
+    assert response.status_code == expected
+    assert response.json()["error"]["param"] == "images"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["generations", "edits"])
+async def test_image_work_requires_host_model_admission(async_client, monkeypatch, route):
+    await _enable_api_key_auth(async_client)
+    created = await async_client.post("/api/api-keys/", json={"name": "image monitor", "trafficClass": "opportunistic"})
+    headers = {"Authorization": f"Bearer {created.json()['key']}"}
+    from app.modules.proxy.load_balancer import AccountSelection
+
+    async def defer(self, *, api_key, model, lease_kind):
+        assert model == proxy_api_module.resolve_image_host_model()
+        assert lease_kind == "stream"
+        return AccountSelection(account=None, error_code="usage_limit_reached", error_message="Capacity unavailable")
+
+    monkeypatch.setattr(proxy_module.ProxyService, "check_opportunistic_admission", defer)
+    if route == "edits":
+        response = await async_client.post(
+            "/v1/images/edits",
+            headers=headers,
+            data={"prompt": "crop"},
+            files={"image": ("a.png", b"abc", "image/png")},
+        )
+    else:
+        response = await async_client.post("/v1/images/generations", headers=headers, json={"prompt": "sketch"})
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "usage_limit_reached"
+
+
+@pytest.mark.asyncio
+async def test_native_image_edit_body_budget_applies_before_json_parsing(async_client, monkeypatch):
+    import app.core.middleware.request_body_limit as body_limit
+
+    monkeypatch.setattr(body_limit, "MAX_DECOMPRESSED_BODY_BYTES", 32)
+
+    async def chunks():
+        yield b" " * 32
+        yield b" "
+
+    response = await async_client.post(
+        "/backend-api/codex/images/edits", content=chunks(), headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"

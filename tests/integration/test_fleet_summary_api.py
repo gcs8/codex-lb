@@ -97,6 +97,7 @@ async def _create_api_key(
     name: str,
     *,
     assigned_account_ids: list[str] | None = None,
+    fleet: bool = True,
     usage_sections: str = "upstream_limits,account_pool_usage",
 ) -> str:
     async with SessionLocal() as session:
@@ -107,7 +108,7 @@ async def _create_api_key(
                 allowed_models=None,
                 limits=[],
                 assigned_account_ids=assigned_account_ids,
-                usage_sections=usage_sections,
+                usage_sections=f"{usage_sections},fleet" if fleet else usage_sections,
             )
         )
     return created.key
@@ -852,15 +853,23 @@ async def test_fleet_observability_respects_account_scoped_api_key(async_client,
         primary_reset_at=1735862400,
         secondary_reset_at=1736467200,
     )
-    now = utcnow()
-    await _seed_request_log("acc_observe_visible", "req-visible", requested_at=now - timedelta(minutes=5))
-    await _seed_request_log("acc_observe_hidden", "req-hidden", requested_at=now - timedelta(minutes=5))
-    await _seed_sticky_session("acc_observe_visible", "sticky-visible", updated_at=now - timedelta(minutes=5))
-    await _seed_sticky_session("acc_observe_hidden", "sticky-hidden", updated_at=now - timedelta(minutes=5))
     plain_key = await _create_api_key(
         "fleet-observability-scoped-key",
         assigned_account_ids=["acc_observe_visible"],
     )
+
+    async with SessionLocal() as session:
+        owner = await ApiKeysService(ApiKeysRepository(session)).validate_key(plain_key)
+    now = utcnow()
+    await _seed_request_log(
+        "acc_observe_visible", "req-visible", api_key_id=owner.id, requested_at=now - timedelta(minutes=5)
+    )
+    await _seed_request_log(
+        "acc_observe_hidden", "req-hidden", api_key_id=owner.id, requested_at=now - timedelta(minutes=5)
+    )
+    await _seed_sticky_session("acc_observe_visible", "sticky-visible", updated_at=now - timedelta(minutes=5))
+    await _seed_sticky_session("acc_observe_hidden", "sticky-hidden", updated_at=now - timedelta(minutes=5))
+    await _seed_request_log("acc_observe_visible", "other-key", api_key_id="other", requested_at=now)
 
     response = await async_client.get(
         "/api/fleet/observability",
@@ -871,8 +880,9 @@ async def test_fleet_observability_respects_account_scoped_api_key(async_client,
     payload = response.json()
     assert _window(payload, "30m")["requestCount"] == 1
     assert _window(payload, "30m")["byAccount"][0]["accountId"] == "acc_observe_visible"
-    assert payload["sticky"]["total"] == 1
-    assert payload["sticky"]["byAccount"][0]["accountId"] == "acc_observe_visible"
+    assert payload["sticky"]["available"] is False
+    assert payload["sticky"]["total"] == 0
+    assert payload["sticky"]["byAccount"] == []
     raw = json.dumps(payload)
     assert "acc_observe_hidden" not in raw
     assert "observe-hidden@example.com" not in raw
@@ -1337,3 +1347,20 @@ async def test_fleet_refresh_drain_reports_overdue_task(caplog: pytest.LogCaptur
     allow_refresh_finish.set()
     assert await fleet_api.drain_background_refresh_tasks(timeout_seconds=1) is True
     assert fleet_api._BACKGROUND_REFRESH_TASKS == set()
+
+
+@pytest.mark.asyncio
+async def test_fleet_routes_require_explicit_grant(async_client, db_setup):
+    key = await _create_api_key("ordinary", fleet=False)
+    for method, route in [("GET", "summary"), ("GET", "observability"), ("POST", "refresh")]:
+        response = await async_client.request(method, f"/api/fleet/{route}", headers={"Authorization": f"Bearer {key}"})
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "fleet_access_required"
+
+
+@pytest.mark.asyncio
+async def test_pool_refreshes_share_admission_across_monitor_keys(async_client, db_setup):
+    for name, expected in [("first-monitor", 200), ("second-monitor", 429)]:
+        key = await _create_api_key(name)
+        response = await async_client.post("/api/fleet/refresh", headers={"Authorization": f"Bearer {key}"})
+        assert response.status_code == expected

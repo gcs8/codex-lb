@@ -557,6 +557,9 @@ _V1_AUDIO_TRANSCRIPTIONS_OPENAPI_EXTRA: Final[dict[str, Any]] = {
     },
     "responses": {"422": _OPENAPI_VALIDATION_ERROR_RESPONSE},
 }
+_JSON_IMAGE_BYTES_LIMIT = 16 * 1024 * 1024
+_IMAGE_EDIT_COUNT_LIMIT = 16
+
 _V1_IMAGES_EDITS_OPENAPI_EXTRA: Final[dict[str, Any]] = {
     "requestBody": {
         "required": True,
@@ -3098,7 +3101,7 @@ async def v1_images_edits(
             )
 
         merged_images = ordered_uploads(form, ("image", "image[]"))
-        if len(merged_images) > 16:
+        if len(merged_images) > _IMAGE_EDIT_COUNT_LIMIT:
             return _images_edit_invalid_request_response(
                 request,
                 message="At most 16 image parts are allowed.",
@@ -3315,6 +3318,18 @@ async def codex_images_edits(
             ),
         )
 
+    if len(raw_images) > _IMAGE_EDIT_COUNT_LIMIT:
+        _record_images_edit_early_rejection(
+            model=form_payload.model, stream=bool(form_payload.stream), started_at=started_at
+        )
+        return _logged_error_json_response(
+            request,
+            400,
+            images_service_module.make_invalid_request_error(
+                f"At most {_IMAGE_EDIT_COUNT_LIMIT} images are supported.", param="images"
+            ),
+        )
+    remaining_bytes = _JSON_IMAGE_BYTES_LIMIT
     images: list[tuple[bytes, str | None]] = []
     for index, raw_image in enumerate(raw_images):
         if not is_json_mapping(raw_image) or not isinstance(image_url := raw_image.get("image_url"), str):
@@ -3332,7 +3347,23 @@ async def codex_images_edits(
                 ),
             )
         try:
-            images.append(images_service_module.decode_data_url(image_url))
+            image = images_service_module.decode_data_url(image_url, max_bytes=remaining_bytes)
+            remaining_bytes -= len(image[0])
+            images.append(image)
+        except images_service_module.ImageBytesExceeded as exc:
+            record_images_route_observability(
+                route="edits",
+                model=form_payload.model,
+                stream=bool(form_payload.stream),
+                status=413,
+                outcome="payload_too_large",
+                started_at=started_at,
+            )
+            return _logged_error_json_response(
+                request,
+                413,
+                images_service_module.make_invalid_request_error(str(exc), param="images", code="payload_too_large"),
+            )
         except ValueError as exc:
             _record_images_edit_early_rejection(
                 model=form_payload.model,
@@ -3519,6 +3550,19 @@ async def _proxy_images_generation_request(
         )
         raise
 
+    admission_denial = await _opportunistic_admission_denial(
+        request, context, api_key, model=effective_model, host_model=host_model
+    )
+    if admission_denial is not None:
+        record_images_route_observability(
+            route=route,
+            model=public_model,
+            stream=stream_requested,
+            status=admission_denial.status_code,
+            outcome="admission_denied",
+            started_at=started_at,
+        )
+        return admission_denial
     rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
     try:
         reservation = await _enforce_request_limits(
@@ -3825,6 +3869,19 @@ async def _proxy_images_edit_request(
         )
         raise
 
+    admission_denial = await _opportunistic_admission_denial(
+        request, context, api_key, model=effective_model, host_model=host_model
+    )
+    if admission_denial is not None:
+        record_images_route_observability(
+            route=route,
+            model=public_model,
+            stream=stream_requested,
+            status=admission_denial.status_code,
+            outcome="admission_denied",
+            started_at=started_at,
+        )
+        return admission_denial
     rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
     try:
         reservation = await _enforce_request_limits(
@@ -8927,13 +8984,14 @@ async def _opportunistic_admission_denial(
     api_key: ApiKeyData | None,
     *,
     model: str | None,
+    host_model: str | None = None,
     lease_kind: Literal["response_create", "stream"] | None = "stream",
 ) -> JSONResponse | None:
     if api_key is None or api_key.traffic_class != TRAFFIC_CLASS_OPPORTUNISTIC:
         return None
     selection = await context.service.check_opportunistic_admission(
         api_key=api_key,
-        model=_effective_optional_model_for_api_key(api_key, model),
+        model=host_model or _effective_optional_model_for_api_key(api_key, model),
         lease_kind=lease_kind,
     )
     if selection.account is not None:

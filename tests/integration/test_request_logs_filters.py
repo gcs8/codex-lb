@@ -656,7 +656,7 @@ async def test_request_logs_search_preserves_wildcard_behavior(async_client, db_
     now = utcnow()
     async with SessionLocal() as session:
         logs_repo = RequestLogsRepository(session)
-        for request_id in ("req_wildcard_a", "req_wildcard_b"):
+        for request_id in ("req%literal", "req_literal", r"req\literal", "reqXliteral"):
             await logs_repo.add_log(
                 account_id=None,
                 request_id=request_id,
@@ -669,13 +669,10 @@ async def test_request_logs_search_preserves_wildcard_behavior(async_client, db_
                 requested_at=now,
             )
 
-    response = await async_client.get("/api/request-logs?search=%25&limit=50")
-
-    assert response.status_code == 200
-    assert {entry["requestId"] for entry in response.json()["requests"]} == {
-        "req_wildcard_a",
-        "req_wildcard_b",
-    }
+    for literal in ("%", "_", "\\"):
+        response = await async_client.get("/api/request-logs", params={"search": literal, "limit": 50})
+        assert response.status_code == 200
+        assert [entry["requestId"] for entry in response.json()["requests"]] == [f"req{literal}literal"]
 
 
 @pytest.mark.asyncio
