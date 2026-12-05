@@ -2636,3 +2636,85 @@ async def test_resolve_reset_evidence_keeps_warmup_evidence_out_of_recovery() ->
 
     assert account.id in evidence.warmup
     assert account.id not in evidence.recovery
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra_window", "extra_offset", "has_primary_baseline", "expect_recovery"),
+    [
+        pytest.param("primary", 0.999999, True, True, id="later-primary-baseline"),
+        pytest.param("secondary", 0.999999, True, True, id="block-second-sibling"),
+        pytest.param("secondary", 1.0, True, False, id="next-second-unreset-sibling"),
+        pytest.param("primary", 0.000001, False, False, id="only-block-second-baseline"),
+    ],
+)
+async def test_reset_recovery_uses_whole_second_baselines(
+    monkeypatch: pytest.MonkeyPatch,
+    extra_window: str,
+    extra_offset: float,
+    has_primary_baseline: bool,
+    expect_recovery: bool,
+) -> None:
+    blocked_at = 1_700_000_000
+    now = blocked_at + 60
+    weekly_reset_at = now + 3 * 24 * 3600
+    monkeypatch.setattr(refresh_scheduler_module.time, "time", lambda: now)
+    account = _make_account(
+        "acc_block_precision",
+        status=AccountStatus.RATE_LIMITED,
+        plan_type="pro",
+        reset_at=weekly_reset_at,
+        blocked_at=blocked_at,
+    )
+    before = _make_usage(
+        account.id,
+        window="primary",
+        used_percent=100.0,
+        reset_at=weekly_reset_at,
+        recorded_at=_epoch_to_naive_utc(blocked_at + 1),
+        window_minutes=10_080,
+    )
+    after = _make_usage(
+        account.id,
+        window="primary",
+        used_percent=0.0,
+        reset_at=blocked_at + 1 + 10_080 * 60,
+        recorded_at=_epoch_to_naive_utc(blocked_at + 1.25),
+        window_minutes=10_080,
+    )
+    extra = _make_usage(
+        account.id,
+        window=extra_window,
+        used_percent=100.0,
+        reset_at=weekly_reset_at + 2,
+        recorded_at=_epoch_to_naive_utc(blocked_at + extra_offset),
+        window_minutes=10_080,
+    )
+    history = {"primary": [before, after] if has_primary_baseline else [after]}
+    history.setdefault(extra_window, []).insert(0, extra)
+    usage_repo = StubHistoryUsageRepository(
+        history=history,
+        primary={account.id: after},
+        secondary={account.id: extra} if extra_window == "secondary" else {},
+    )
+
+    evidence = await refresh_scheduler_module._resolve_reset_evidence(
+        accounts=[account], usage_repo=cast(Any, usage_repo), before_monthly={}, after_monthly={}
+    )
+    if expect_recovery:
+        assert evidence.recovery[account.id].baseline is before
+    else:
+        assert account.id not in evidence.recovery
+    recovered = await refresh_scheduler_module.reconcile_recoverable_account_statuses(
+        accounts_repo=StubAccountsRepository([account]),
+        usage_repo=usage_repo,
+        accounts=[account],
+        reset_evidence=evidence.recovery,
+    )
+    assert recovered == int(expect_recovery)
+    expected = (
+        (AccountStatus.ACTIVE, None, None)
+        if expect_recovery
+        else (AccountStatus.RATE_LIMITED, weekly_reset_at, blocked_at)
+    )
+    assert (account.status, account.reset_at, account.blocked_at) == expected

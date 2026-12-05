@@ -572,6 +572,16 @@ async def test_scheduler_recovers_rate_limited_pro_after_early_weekly_reset(
 
     async with SessionLocal() as session:
         await AccountsRepository(session).upsert(account)
+        # Both slots reported this deadline during the unknown fraction of the block second.
+        for window in ("primary", "secondary"):
+            await UsageRepository(session).add_entry(
+                account.id,
+                100.0,
+                window=window,
+                recorded_at=datetime.fromtimestamp(blocked_at + 0.5, timezone.utc).replace(tzinfo=None),
+                reset_at=weekly_reset_at,
+                window_minutes=10_080,
+            )
         # The exhausted 7d window that produced the 429, still carrying the
         # deadline persisted on the account.
         await UsageRepository(session).add_entry(
