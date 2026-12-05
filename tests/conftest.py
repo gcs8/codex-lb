@@ -248,6 +248,11 @@ def _disable_background_loop_schedulers(monkeypatch) -> tuple[str, ...]:
     """
     import app.main as main_module
 
+    async def _noop_lag_monitor(*, warn_threshold_seconds: float) -> None:
+        return None
+
+    # The lifespan schedules this coroutine directly, outside the scheduler builders.
+    monkeypatch.setattr(main_module, "run_event_loop_lag_monitor", _noop_lag_monitor)
     for builder_name in BACKGROUND_LOOP_BUILDERS:
         monkeypatch.setattr(main_module, builder_name, lambda: _NoopScheduler())
     return BACKGROUND_LOOP_BUILDERS
