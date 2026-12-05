@@ -250,16 +250,16 @@ async def _read_bounded(content: aiohttp.StreamReader) -> bytes:
     return b"".join(chunks)
 
 
-async def _public_destination(url: str) -> tuple[str, str, str]:
-    endpoint = URL(validate_https_url(url, field="endpoint"))
+async def _public_addresses(url: str) -> tuple[str, tuple[str, ...]]:
+    validated = validate_https_url(url, field="endpoint")
+    endpoint = URL(validated)
     hostname = endpoint.raw_host
-    authority = endpoint.host_port_subcomponent
-    if not hostname or not authority:
+    if not hostname or not endpoint.host_port_subcomponent:
         raise ValueError("OIDC endpoint requires a hostname")
     addresses = await resolve_global_ips(hostname, timeout_seconds=_FETCH_TIMEOUT_SECONDS)
     if not addresses:
         raise ValueError("OIDC endpoint requires public addresses")
-    return str(endpoint.with_host(addresses[0])), hostname, authority
+    return validated, tuple(addresses)
 
 
 async def _fetch_json(url: str, *, stage: str) -> dict[str, Any]:
@@ -267,15 +267,17 @@ async def _fetch_json(url: str, *, stage: str) -> dict[str, Any]:
 
     timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
     try:
-        async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS), oidc_http_session(url) as session:
-            target, hostname, authority = await _public_destination(url)
-            async with session.get(
-                target,
-                server_hostname=hostname,
-                allow_redirects=False,
-                timeout=timeout,
-                headers={"Accept": "application/json", "Host": authority},
-            ) as response:
+        async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS):
+            target, addresses = await _public_addresses(url)
+            async with (
+                oidc_http_session(target, addresses=addresses) as session,
+                session.get(
+                    target,
+                    allow_redirects=False,
+                    timeout=timeout,
+                    headers={"Accept": "application/json"},
+                ) as response,
+            ):
                 if response.status != 200:
                     # A redirect lands here too, deliberately: a redirect is how
                     # a host that passed validation becomes one that would not.
@@ -816,17 +818,18 @@ class OidcProvider:
             headers["Authorization"] = "Basic " + b64encode(":".join(parts).encode()).decode("ascii")
         timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
         try:
-            async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS), oidc_http_session(metadata.token_endpoint) as session:
-                target, hostname, authority = await _public_destination(metadata.token_endpoint)
-                headers["Host"] = authority
-                async with session.post(
-                    target,
-                    server_hostname=hostname,
-                    data=form,
-                    headers=headers,
-                    allow_redirects=False,
-                    timeout=timeout,
-                ) as response:
+            async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS):
+                target, addresses = await _public_addresses(metadata.token_endpoint)
+                async with (
+                    oidc_http_session(target, addresses=addresses) as session,
+                    session.post(
+                        target,
+                        data=form,
+                        headers=headers,
+                        allow_redirects=False,
+                        timeout=timeout,
+                    ) as response,
+                ):
                     status = response.status
                     # Read to EOF, not "whatever arrived": a token response
                     # split across two writes would otherwise fail to parse and

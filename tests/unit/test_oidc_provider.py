@@ -888,7 +888,7 @@ async def test_oidc_socks_tunnel_preserves_validated_address_and_tls_name(monkey
     from app.core.clients import oidc as transport
 
     sock = Mock()
-    connect = AsyncMock(return_value=sock)
+    connect = AsyncMock(side_effect=[OSError("ipv6 unreachable"), sock])
     settings = SimpleNamespace(upstream_websocket_proxy_env=lambda: {"SOCKS_PROXY": "socks5://proxy.test:1080"})
     monkeypatch.setattr(transport, "get_settings", lambda: settings)
     monkeypatch.setattr(transport.Proxy, "from_url", lambda url: SimpleNamespace(connect=connect))
@@ -898,8 +898,8 @@ async def test_oidc_socks_tunnel_preserves_validated_address_and_tls_name(monkey
         start_tls.side_effect = OSError("TLS unavailable")
     loop = asyncio.get_running_loop()
     monkeypatch.setattr(loop, "create_connection", start_tls)
-    async with transport.oidc_http_session("https://idp.test:8443") as session:
-        request = aiohttp.ClientRequest("GET", URL("https://192.0.2.1:8443"), loop=loop, server_hostname="idp.test")
+    async with transport.oidc_http_session("https://idp.test:8443", addresses=("2001:db8::1", "192.0.2.1")) as session:
+        request = aiohttp.ClientRequest("GET", URL("https://idp.test:8443"), loop=loop)
         connector = session.connector
         assert isinstance(connector, transport._OidcSocksConnector)
         connection = connector._create_connection(request, [], aiohttp.ClientTimeout(total=5))
@@ -909,16 +909,51 @@ async def test_oidc_socks_tunnel_preserves_validated_address_and_tls_name(monkey
             with pytest.raises(OSError):
                 await connection
             sock.close.assert_called_once()
-        connect.assert_awaited_once_with("192.0.2.1", 8443, timeout=5)
+        assert [call.args for call in connect.await_args_list] == [
+            ("2001:db8::1", 8443),
+            ("192.0.2.1", 8443),
+        ]
         assert start_tls.await_args is not None
         assert start_tls.await_args.kwargs["server_hostname"] == "idp.test"
         assert start_tls.await_args.kwargs["ssl"].check_hostname
 
 
-async def test_oidc_http_proxy_selection_uses_original_authority(monkeypatch):
+async def test_oidc_direct_session_pins_all_validated_addresses_for_fallback(monkeypatch):
+    import socket
     from types import SimpleNamespace
     from unittest.mock import Mock
 
+    import aiohttp
+
+    from app.core.clients import oidc as transport
+
+    settings = SimpleNamespace(upstream_websocket_proxy_env=lambda: {})
+    monkeypatch.setattr(transport, "get_settings", lambda: settings)
+    monkeypatch.setattr(transport, "get_env_proxy_for_url", Mock(return_value=(None, None)))
+    async with transport.oidc_http_session(
+        "https://idp.test:8443/jwks",
+        addresses=("2001:db8::1", "192.0.2.1"),
+    ) as session:
+        connector = session.connector
+        assert isinstance(connector, aiohttp.TCPConnector)
+        assert isinstance(connector._resolver, transport._PinnedAddressResolver)
+        resolved = await connector._resolver.resolve("idp.test", 8443, socket.AF_UNSPEC)
+        assert [(item["host"], item["port"], item["family"]) for item in resolved] == [
+            ("2001:db8::1", 8443, socket.AF_INET6),
+            ("192.0.2.1", 8443, socket.AF_INET),
+        ]
+        ipv4_only = await connector._resolver.resolve("idp.test", 8443, socket.AF_INET)
+        assert [item["host"] for item in ipv4_only] == ["192.0.2.1"]
+        with pytest.raises(OSError):
+            await connector._resolver.resolve("other.test", 8443, socket.AF_UNSPEC)
+
+
+async def test_oidc_http_proxy_selection_and_validated_address_fallback(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import aiohttp
     from yarl import URL
 
     from app.core.clients import oidc as transport
@@ -928,7 +963,29 @@ async def test_oidc_http_proxy_selection_uses_original_authority(monkeypatch):
     monkeypatch.setattr(transport, "get_settings", lambda: settings)
     lookup = Mock(return_value=(URL("http://proxy.test:8080"), None))
     monkeypatch.setattr(transport, "get_env_proxy_for_url", lookup)
-    async with transport.oidc_http_session(original) as session:
+    attempted_hosts: list[tuple[str | None, str | None]] = []
+    expected_result = (Mock(), Mock())
+
+    async def fake_proxy_connect(self, req, traces, timeout):
+        attempted_hosts.append((req.url.raw_host, req.server_hostname))
+        if req.url.raw_host == "2001:db8::1":
+            raise aiohttp.ClientHttpProxyError(
+                request_info=Mock(),
+                history=(),
+                status=502,
+                message="Bad Gateway",
+            )
+        return expected_result
+
+    monkeypatch.setattr(aiohttp.TCPConnector, "_create_proxy_connection", fake_proxy_connect)
+    async with transport.oidc_http_session(original, addresses=("2001:db8::1", "192.0.2.1")) as session:
         assert session.trust_env is False
         assert session._default_proxy == URL("http://proxy.test:8080")
+        assert isinstance(session.connector, transport._OidcHttpProxyConnector)
+        request = aiohttp.ClientRequest("POST", URL(original), loop=asyncio.get_running_loop())
+        result = await session.connector._create_proxy_connection(request, [], aiohttp.ClientTimeout(total=5))
+        assert result is expected_result
+        assert request.url == URL(original)
+        assert request.server_hostname is None
+    assert attempted_hosts == [("2001:db8::1", "idp.test"), ("192.0.2.1", "idp.test")]
     lookup.assert_called_once_with(URL(original))

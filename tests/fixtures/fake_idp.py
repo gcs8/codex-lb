@@ -236,13 +236,6 @@ class FakeIdp:
     # --- transport ---
 
     def _answer(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
-        from urllib.parse import urlsplit
-
-        target = urlsplit(url)
-        assert target.hostname == "192.0.2.1"
-        authority = kwargs["headers"]["Host"]
-        url = target._replace(netloc=authority).geturl()
-        assert kwargs["server_hostname"] == urlsplit(url).hostname
         self.requests.append(
             RecordedRequest(
                 method=method,
@@ -281,8 +274,9 @@ class FakeIdp:
         import app.core.auth.providers.oidc as oidc_module
 
         @contextlib.asynccontextmanager
-        async def _lease(session: Any = None) -> AsyncIterator[_FakeSession]:
-            del session
+        async def _lease(url: str = "", *, addresses: tuple[str, ...] | list[str] = ()) -> AsyncIterator[_FakeSession]:
+            assert url.startswith("https://")
+            assert list(addresses) == ["192.0.2.1"]
             yield self.session()
 
         async def resolve_ips(host: str, *, timeout_seconds: float) -> list[str]:
