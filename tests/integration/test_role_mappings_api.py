@@ -637,3 +637,21 @@ async def test_two_rules_of_one_provider_cannot_share_a_priority() -> None:
         with pytest.raises(IntegrityError):
             await session.commit()
         await session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_reordering_preserves_relative_precedence_of_protected_rules(
+    async_client: AsyncClient, monkeypatch
+) -> None:
+    admin = await _admin(async_client, monkeypatch)
+    first = await _create(async_client, admin, claimValue="first", roleId=VIEWER_ROLE)
+    middle = await _create(async_client, admin, claimValue="middle", roleId=ADMIN_ROLE)
+    last = await _create(async_client, admin, claimValue="last", roleId=VIEWER_ROLE)
+    headers = await _sec_officer(async_client, monkeypatch)
+    response = await async_client.put(
+        f"{MAPPINGS}/order",
+        json={"provider": "trusted_header", "providerKey": "default", "ids": [last["id"], middle["id"], first["id"]]},
+        headers=headers,
+    )
+    assert response.status_code == 403 and _error(response) == "insufficient_delegation"
+    assert await _priorities() == [("first", 3), ("middle", 2), ("last", 1)]

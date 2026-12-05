@@ -176,39 +176,20 @@ class DashboardAuthRepository:
 
     # --- users: writes ---
 
-    async def create_first_admin(self, password_hash: str) -> DashboardUser | None:
-        """First-run setup: give the install its bootstrap account.
+    async def create_first_admin(self, password_hash: str, *, delegated: bool) -> DashboardUser | None:
+        """Create or re-arm the designated administrator and consume its bootstrap token together.
 
-        Refused (``None``) when an active user already holds a password. The
-        users table is the only authority and the write is compare-and-set: a
-        missing row is inserted (deterministic id + unique username make a
-        concurrent insert fail), an existing row is re-armed only while it is
-        not an *active password holder*; zero rows means another setup won the
-        race and this one is refused.
-
-        "Not an active password holder" is the whole condition because that is
-        the same fact the gate above tests: anything else the bootstrap row may
-        have been edited into -- disabled, demoted, credential-less -- is a
-        leftover the install is entitled to bootstrap over, and the write puts
-        the row back into the state setup promises (active, admin preset,
-        manually sourced). A narrower ``password_hash IS NULL`` would leave a
-        *disabled* row holding its old hash unmatched, so the install could
-        neither sign in nor ever set a password again.
-
-        The row that may be re-armed is found by its deterministic id and its
-        break-glass designation, never by its name: the account is renameable,
-        and a lookup by ``admin`` would miss a renamed row, collide on the id
-        and refuse every re-bootstrap of that install forever. The bootstrap
-        token is cleared in the same transaction, so the token that was meant
-        to create this credential cannot outlive it.
+        Every attempt checks the current sign-in state. An established identity requires
+        delegated setup, and an active local password holder precludes setup entirely.
+        The deterministic id preserves a renamed account. The conditional update
+        restores an inactive break-glass row only while it remains eligible.
         """
 
         await self._settings_repository.get_or_create()
         user_id: str | None = None
         for attempt in range(2):
-            # Identity-only accounts (reverse-proxy users) do not count: the
-            # local break-glass password login remains creatable.
-            if (await self._users.local_auth_state()).active_local_password_users > 0:
+            state = await self._users.local_auth_state()
+            if state.active_local_password_users or (state.requires_auth and not delegated):
                 return None
             existing = (
                 await self._session.execute(select(DashboardUser).where(DashboardUser.id == COMPAT_ADMIN_USER_ID))

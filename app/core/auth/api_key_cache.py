@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import anyio
+
+from app.core.cache.invalidation import NAMESPACE_API_KEY, bump_cache_invalidation
 
 _CacheValueT = TypeVar("_CacheValueT")
 
@@ -63,3 +66,11 @@ _api_key_cache: ApiKeyCache[object] = ApiKeyCache(ttl_seconds=60)
 
 def get_api_key_cache() -> ApiKeyCache[object]:
     return _api_key_cache
+
+
+async def invalidate_api_keys(key_hashes: Sequence[str]) -> None:
+    if key_hashes:
+        cache = get_api_key_cache()
+        for key_hash in key_hashes:
+            await cache.invalidate(key_hash)
+        await bump_cache_invalidation(NAMESPACE_API_KEY)

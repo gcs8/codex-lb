@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.audit.service import AuditActor, AuditService, AuditSeverity, AuditTarget
-from app.core.auth.dashboard_access import DashboardPrincipal, DashboardRole, Permission
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
     ensure_dashboard_permission,
     ensure_step_up,
@@ -172,12 +172,9 @@ def _clears_dashboard_value(payload: DashboardSettingsUpdateRequest, name: str) 
 
 def _dashboard_settings_response(settings, *, principal: DashboardPrincipal) -> DashboardSettingsResponse:
     environment_settings = get_app_settings()
-    # M5 conversation archive: the T1 directory is this replica's local shard;
-    # a filesystem path is admin-only information. ``getattr``: startup-settings
-    # fakes in tests may carry only the fields they exercise.
     archive_dir = getattr(environment_settings, "conversation_archive_dir", None)
     conversation_archive_dir = (
-        str(archive_dir) if archive_dir is not None and principal.role == DashboardRole.ADMIN else None
+        str(archive_dir) if archive_dir is not None and principal.has(Permission.SECURITY_WRITE) else None
     )
     additional_quota_policies = [
         AdditionalQuotaPolicy(
@@ -623,6 +620,7 @@ async def put_account_proxy_binding(
     payload: AccountProxyBindingRequest,
     request: Request,
     _write_access=Depends(require_dashboard_write_access),
+    _security_access=Depends(require_dashboard_permission(Permission.SECURITY_WRITE)),
     context: SettingsContext = Depends(get_settings_context),
 ) -> AccountProxyBindingResponse:
     account = await _get_account_or_error(context, account_id)
@@ -1040,8 +1038,21 @@ async def update_settings(
     security_changes = {
         name
         for name in payload.model_fields_set & SECURITY_SETTINGS_FIELDS
-        if getattr(payload, name) is not None and getattr(payload, name) != getattr(current, name)
+        if (getattr(payload, name) is not None or name == "upstream_proxy_default_pool_id")
+        and getattr(payload, name) != getattr(current, name)
     }
+    archive_supplied = CONVERSATION_ARCHIVE_SETTING in payload.model_fields_set
+    if archive_supplied:
+        # The archive override has three stored states. Compare against the column, including inheritance.
+        archive_stored = current.provenance[CONVERSATION_ARCHIVE_SETTING].source == "dashboard"
+        stored_override = current.conversation_archive_enabled if archive_stored else None
+        if (
+            not principal.has(Permission.SECURITY_WRITE)
+            and payload.conversation_archive_enabled == current.conversation_archive_enabled
+        ):
+            archive_supplied = False  # A full-form echo preserves the existing override.
+        elif payload.conversation_archive_enabled != stored_override:
+            security_changes.add(CONVERSATION_ARCHIVE_SETTING)
     if security_changes:
         ensure_dashboard_permission(principal, Permission.SECURITY_WRITE)
         await ensure_step_up(request, principal, Permission.SECURITY_WRITE)
@@ -1432,16 +1443,8 @@ async def update_settings(
                     payload, "rate_limit_reset_credits_refresh_enabled"
                 ),
                 # end M2 background jobs
-                # M5 conversation archive: tri-state via model_fields_set.
-                conversation_archive_enabled=(
-                    payload.conversation_archive_enabled
-                    if CONVERSATION_ARCHIVE_SETTING in payload.model_fields_set
-                    else None
-                ),
-                clear_conversation_archive_enabled=(
-                    CONVERSATION_ARCHIVE_SETTING in payload.model_fields_set
-                    and payload.conversation_archive_enabled is None
-                ),
+                conversation_archive_enabled=payload.conversation_archive_enabled if archive_supplied else None,
+                clear_conversation_archive_enabled=archive_supplied and payload.conversation_archive_enabled is None,
                 # end M5 conversation archive
                 # R2 spool retention: tri-state via model_fields_set.
                 http_responses_session_bridge_operation_spool_retention_seconds=_dashboard_value(

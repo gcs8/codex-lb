@@ -14,6 +14,7 @@ from app.core.auth.dashboard_access import (
     DashboardPrincipal,
     DashboardRole,
     Permission,
+    assert_can_delegate,
     permission_strings,
 )
 from app.core.auth.dashboard_mode import (
@@ -25,6 +26,7 @@ from app.core.auth.dashboard_session_ttl import resolve_dashboard_session_ttl_se
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.dependencies import (
     ensure_dashboard_permission,
+    ensure_step_up,
     recorded_step_up,
     require_dashboard_permission,
     set_dashboard_error_format,
@@ -596,14 +598,16 @@ async def setup_password(
             "Password management is disabled while dashboard auth is bypassed",
             code="password_management_disabled",
         )
-    if settings.dashboard_auth_mode == DashboardAuthMode.TRUSTED_HEADER:
-        # Behind the proxy the break-glass admin is created by an account that
-        # manages users (a header-resolved account or a password session), never
-        # by a bare request: without the header this is proxy_auth_required, with
-        # a refused identity identity_not_provisioned, as for every other route.
+    delegated_setup = settings.dashboard_auth_mode == DashboardAuthMode.TRUSTED_HEADER or auth_state.requires_auth
+    if delegated_setup:
         principal = await validate_dashboard_session(request)
+        if principal.user_id is None:
+            raise DashboardAuthError("An authenticated dashboard account is required")
         ensure_dashboard_permission(principal, Permission.USERS_MANAGE)
-    elif not auth_state.requires_auth and not is_local_request(request):
+        await ensure_step_up(request, principal, Permission.USERS_MANAGE)
+        with mapped_user_errors():
+            assert_can_delegate(principal.grants, ADMIN_GRANTS)
+    elif not is_local_request(request):
         submitted_bootstrap_token = (payload.bootstrap_token or "").strip()
         validation_status = await get_bootstrap_validation_status(submitted_bootstrap_token)
         if validation_status == "unavailable":
@@ -618,7 +622,7 @@ async def setup_password(
     password = payload.password.strip()
     _validate_password_length(password)
     try:
-        user = await context.service.setup_password(password)
+        user = await context.service.setup_password(password, delegated=delegated_setup)
     except PasswordAlreadyConfiguredError as exc:
         raise DashboardConflictError(str(exc), code="password_already_configured") from exc
 

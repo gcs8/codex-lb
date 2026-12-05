@@ -208,6 +208,7 @@ async def test_proxy_user_named_admin_never_inherits_the_migrated_row(async_clie
     assert session.json()["user"]["username"] == "admin-2"
     assert await _user_by_username("admin") is None
 
+    await _stepped_up(async_client, _as("admin"))
     # The break-glass local admin stays creatable next to proxy-created accounts...
     setup = await async_client.post(
         "/api/dashboard-auth/password/setup", json={"password": "password123"}, headers=_as("admin")
@@ -522,6 +523,10 @@ async def test_provider_api_lists_and_edits_the_resolver_knobs(async_client: Asy
     )
     assert extra.status_code == 422
 
+    await _set_provider(unknown_identity_role_id=None)
+    waiting = await async_client.get(SESSION, headers=_as("newcomer"))
+    assert waiting.json()["authenticated"] is False
+
     patched = await async_client.patch(
         f"{PROVIDERS}/{TRUSTED_HEADER_PROVIDER_ID}",
         json={"unknownIdentityRoleId": VIEWER_ROLE, "idpMfaEnforced": True, "label": "Authelia"},
@@ -569,12 +574,16 @@ async def test_provider_role_handout_is_bounded_by_the_callers_grants(async_clie
         session.add(DashboardRoleRecord(id=manager_id, slug="sec", name="Sec", kind="custom"))
         session.add_all(
             DashboardRoleGrant(role_id=manager_id, permission=permission, scope="all")
-            for permission in ("dashboard:read", "accounts:read", "ops:write", "security:write")
+            for permission in ("dashboard:read", "accounts:read", "ops:write", "security:write", "users:manage")
         )
         await session.commit()
     await _seed_legacy_account("sec-officer", "sec@example.com", manager_id)
     await _stepped_up(async_client, _as("sec@example.com"))
 
+    setup = await async_client.post(
+        "/api/dashboard-auth/password/setup", json={"password": "password123"}, headers=_as("sec@example.com")
+    )
+    assert setup.status_code == 403 and _error(setup) == "insufficient_delegation"
     too_wide = await async_client.patch(
         f"{PROVIDERS}/{TRUSTED_HEADER_PROVIDER_ID}",
         json={"unknownIdentityRoleId": ADMIN_ROLE},
@@ -677,6 +686,11 @@ async def test_break_glass_setup_needs_a_managing_account_behind_the_proxy(
     assert viewer.status_code == 403 and _error(viewer) == "permission_required"
     assert await _user_by_username("admin") is None
 
+    pending = await async_client.post(
+        "/api/dashboard-auth/password/setup", json={"password": "password123"}, headers=_as("alice")
+    )
+    assert pending.status_code == 403 and _error(pending) == "step_up_unavailable"
+    await _stepped_up(async_client, _as("alice"))
     allowed = await async_client.post(
         "/api/dashboard-auth/password/setup", json={"password": "password123"}, headers=_as("alice")
     )
@@ -885,6 +899,7 @@ async def test_break_glass_cookie_stays_valid_while_the_proxy_asserts_a_refused_
 ) -> None:
     _trusted_header_mode(monkeypatch)
     assert (await async_client.get(SESSION, headers=_as("alice"))).status_code == 200
+    await _stepped_up(async_client, _as("alice"))
     setup = await async_client.post(
         "/api/dashboard-auth/password/setup", json={"password": "password123"}, headers=_as("alice")
     )

@@ -22,14 +22,18 @@ from sqlalchemy import select
 
 import app.modules.dashboard_users.identity_resolver as identity_resolver
 from app.core.audit.service import drain_audit_log_tasks
+from app.core.auth.api_key_cache import get_api_key_cache
 from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
 from app.core.auth.dashboard_mode import DashboardAuthMode
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.providers.registry import get_auth_provider_registry
+from app.core.cache.invalidation import NAMESPACE_API_KEY
 from app.core.config.settings import get_settings
 from app.db.models import (
+    ApiKey,
     AuditLog,
     AuthProviderKind,
+    CacheInvalidation,
     DashboardAuthProvider,
     DashboardIdentity,
     DashboardRoleMapping,
@@ -446,3 +450,31 @@ async def test_a_new_rule_admits_an_identity_that_was_refused(async_client: Asyn
     admitted = await async_client.get(SESSION, headers=_as("frank@example.com", "platform"))
     assert admitted.json()["authenticated"] is True
     assert admitted.json()["user"]["role"]["slug"] == "viewer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [VIEWER_ROLE, None])
+async def test_no_match_deactivates_owned_keys_and_invalidates_cached_credentials(
+    async_client: AsyncClient, monkeypatch, fallback: str | None
+) -> None:
+    _trusted_header_mode(monkeypatch)
+    owner = await _seed_account("staff", "staff.example", OPERATOR_ROLE, role_source="mapping")
+    await _set_provider(no_match_role_id=fallback)
+    await _add_rule("platform", OPERATOR_ROLE)
+    key_hash = str(uuid.uuid4())
+    async with SessionLocal() as session:
+        session.add(ApiKey(id="owned", name="owned", key_prefix="test", key_hash=key_hash, owner_user_id=owner))
+        await session.commit()
+        version = await session.get(CacheInvalidation, NAMESPACE_API_KEY)
+        previous = version.version if version is not None else 0
+    cache = get_api_key_cache()
+    await cache.set(key_hash, object())
+
+    response = await async_client.get("/api/settings", headers=_as("staff.example", "staff"))
+    assert response.status_code == (200 if fallback is not None else 401)
+    async with SessionLocal() as session:
+        key = await session.get(ApiKey, "owned")
+        assert key is not None and not key.is_active and key.deactivated_reason == "owner_disabled"
+        version = await session.get(CacheInvalidation, NAMESPACE_API_KEY)
+        assert version is not None and version.version > previous
+    assert await cache.get(key_hash) is None

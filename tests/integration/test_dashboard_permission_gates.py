@@ -8,6 +8,7 @@ gated by its own permission rather than by the generic write gate.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -128,6 +129,11 @@ async def test_full_form_save_with_unchanged_security_fields_does_not_require_se
     response = await async_client.put("/api/settings", json=full_form)
     assert response.status_code == 200, response.text
     assert response.json()["stickyThreadsEnabled"] is full_form["stickyThreadsEnabled"]
+
+    assert (
+        response.json()["provenance"]["conversation_archive_enabled"]
+        == current["provenance"]["conversation_archive_enabled"]
+    )
 
     changed_form = dict(current)
     changed_form["guestAccessEnabled"] = not current["guestAccessEnabled"]
@@ -443,3 +449,36 @@ async def test_guest_cannot_read_inventory_and_topology_surfaces(
     for path in ("/api/usage/summary", "/api/reports", "/api/request-logs", "/api/models"):
         response = await async_client.get(path)
         assert response.status_code == 200, (path, response.text)
+
+
+@pytest.mark.asyncio
+async def test_archive_and_proxy_settings_require_security_write_and_step_up(
+    app_instance: FastAPI, async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "/api/settings"
+    pool = await async_client.post(f"{path}/upstream-proxy/pools", json={"name": "staff", "endpointIds": []})
+    assert pool.status_code == 200, pool.text
+    pool_id = pool.json()["id"]
+    stored = await async_client.put(
+        path, json={"conversationArchiveEnabled": True, "upstreamProxyDefaultPoolId": pool_id}
+    )
+    assert stored.status_code == 200 and stored.json()["conversationArchiveDir"]
+    changes = [
+        {"conversationArchiveEnabled": False},
+        {"conversationArchiveEnabled": None},
+        {"upstreamProxyDefaultPoolId": None},
+        {"upstreamProxyRoutingEnabled": True},
+    ]
+    for principal, error in [
+        (_principal_without(Permission.SECURITY_WRITE), "permission_required"),
+        (replace(_principal_without(), user_id="awaiting-verification"), "step_up_unavailable"),
+    ]:
+        _use_principal(app_instance, monkeypatch, principal)
+        for body in changes:
+            response = await async_client.put(path, json=body)
+            assert response.status_code == 403 and response.json()["error"]["code"] == error
+        binding = await async_client.put(f"{path}/upstream-proxy/accounts/staff/binding", json={"poolId": pool_id})
+        assert binding.status_code == 403 and binding.json()["error"]["code"] == error
+        current = (await async_client.get(path)).json()
+        assert bool(current["conversationArchiveDir"]) == principal.has(Permission.SECURITY_WRITE)
+        assert current["upstreamProxyDefaultPoolId"] == pool_id and current["conversationArchiveEnabled"] is True
