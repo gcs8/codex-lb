@@ -26919,6 +26919,22 @@ async def test_prepare_websocket_response_create_request_releases_reservation_on
     assert exc_info.value.status_code == 400
     release_usage.assert_awaited_once_with(reservation)
 
+    release_usage.reset_mock()
+    monkeypatch.setattr(
+        service, "_prepare_response_bridge_request_state", MagicMock(side_effect=RuntimeError("prepare"))
+    )
+    with pytest.raises(RuntimeError, match="prepare"):
+        await service._prepare_websocket_response_create_request(
+            {"type": "response.create", "model": reservation.model, "input": "hello"},
+            headers={},
+            codex_session_affinity=False,
+            openai_cache_affinity=True,
+            sticky_threads_enabled=False,
+            openai_cache_affinity_max_age_seconds=300,
+            api_key=api_key,
+        )
+    release_usage.assert_awaited_once_with(reservation)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -48310,7 +48326,7 @@ async def test_create_http_bridge_session_required_preferred_does_not_fall_back_
     assert exc_info.value.status_code == 503
     assert exc_info.value.payload["error"]["code"] == "no_accounts"
     assert seen_excluded_account_ids == [set(), set()]
-    assert release_account_lease.await_count == 2
+    release_account_lease.assert_awaited_once()
 
 
 @pytest.mark.asyncio

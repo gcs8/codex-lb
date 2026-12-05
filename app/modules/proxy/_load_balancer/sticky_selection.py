@@ -1106,8 +1106,6 @@ async def run_sticky_selection_path(
                     selected_reset_at = selected.reset_at
                     for state in selected_states:
                         if state.account_id == result.account.account_id:
-                            state.status = result.account.status
-                            state.deactivation_reason = result.account.deactivation_reason
                             selected_reset_at = int(state.reset_at) if state.reset_at else None
                             break
                     selected_snapshot = _clone_account(selected)

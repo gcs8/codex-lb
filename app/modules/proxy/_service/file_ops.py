@@ -34,6 +34,7 @@ from app.modules.proxy._service.support import (
     _RequestLogFailureMetadata,
 )
 from app.modules.proxy.continuity import resolve_required_account_id
+from app.modules.proxy.deferred_health import record_permanent_failure
 from app.modules.proxy.file_pin_repository import (
     FileAccountPinOwnershipConflict,
     FileAccountPinRepository,
@@ -595,7 +596,7 @@ class _FileOpsMixin:
                 if refresh_exc.is_permanent:
                     failed_account = _refresh_error_failed_account(refresh_exc, account)
                     account_id_value = failed_account.id
-                    await proxy._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                    await record_permanent_failure(proxy._load_balancer, failed_account, refresh_exc.code)
                 raise ProxyResponseError(
                     401,
                     openai_error(
@@ -654,7 +655,7 @@ class _FileOpsMixin:
                     if refresh_exc.is_permanent:
                         failed_account = _refresh_error_failed_account(refresh_exc, account)
                         account_id_value = failed_account.id
-                        await proxy._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                        await record_permanent_failure(proxy._load_balancer, failed_account, refresh_exc.code)
                     raise exc
                 except (aiohttp.ClientError, asyncio.TimeoutError) as timeout_exc:
                     logger.warning(

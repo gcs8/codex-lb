@@ -1428,10 +1428,12 @@ async def test_images_generations_propagates_upstream_error_before_first_chunk(a
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["generations", "edits"])
+@pytest.mark.parametrize("after_partial", [False, True])
 async def test_image_routes_cancel_before_first_upstream_frame_release_reservation(
     async_client,
     monkeypatch,
     route,
+    after_partial,
 ):
     await _enable_api_key_auth(async_client)
     created = await async_client.post(
@@ -1471,10 +1473,10 @@ async def test_image_routes_cancel_before_first_upstream_frame_release_reservati
         **kwargs,
     ):
         del payload, headers, access_token, account_id, base_url, raise_for_status, kwargs
-        upstream_entered.set()
         try:
-            if False:  # pragma: no cover - generator marker only
-                yield ""
+            if after_partial:
+                yield 'data: {"type":"response.image_generation_call.partial_image","partial_image_b64":"sample"}\n\n'
+            upstream_entered.set()
             await asyncio.Event().wait()
         finally:
             upstream_closed.set()

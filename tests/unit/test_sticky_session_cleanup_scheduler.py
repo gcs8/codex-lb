@@ -512,8 +512,8 @@ async def test_full_cleanup_lease_loss_during_session_teardown_preserves_confirm
         yield lease_session
 
     class SessionThatBlocksOnExit:
-        async def __aenter__(self) -> object:
-            return object()
+        async def __aenter__(self) -> SimpleNamespace:
+            return SimpleNamespace(expunge=lambda _obj: None)
 
         async def __aexit__(self, *_args: object) -> None:
             teardown_started.set()
@@ -1191,3 +1191,78 @@ class TestNoStickyThreadKeyPrefixSweep:
         scheduler = cleanup_scheduler.StickySessionCleanupScheduler(interval_seconds=300, enabled=True)
         assert not hasattr(scheduler, "_sweep_legacy_derived_sticky_threads")
         assert not hasattr(scheduler, "_purge_expired_anchored_sticky_threads")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_once_reads_settings_after_session_rollback(monkeypatch) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.db.models import Base
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+        @asynccontextmanager
+        async def background_session():
+            async with session_factory() as session:
+                yield session
+
+        observed_cutoffs: list[object] = []
+
+        class _RollingBackBridgeRepo:
+            def __init__(self, session: AsyncSession) -> None:
+                self._session = session
+
+            async def retire_stale_unavailable_bridge_owners(self, _cutoff: object, *, now: object) -> int:
+                return 0
+
+            async def purge_closed_before(self, _cutoff: object) -> int:
+                await self._session.rollback()
+                return 0
+
+            async def purge_abandoned_before(self, cutoff: object) -> int:
+                observed_cutoffs.append(cutoff)
+                return 0
+
+            async def purge_retry_circuits_before(self, _cutoff: object, *, tombstone_cutoff_epoch: object) -> int:
+                return 0
+
+        async def _fake_purge_spool(_bridge_repo: object, *, cutoff: object):
+            observed_cutoffs.append(cutoff)
+            return cleanup_scheduler.OperationRetentionCleanupResult(
+                deleted_operations=0,
+                batches=0,
+                backlog_likely=False,
+                outcome="completed",
+                duration_seconds=0.0,
+            )
+
+        ring_service = AsyncMock()
+        ring_service.purge_stale_before = AsyncMock(return_value=0)
+
+        monkeypatch.setattr(cleanup_scheduler, "get_background_session", background_session)
+        monkeypatch.setattr(cleanup_scheduler, "DurableBridgeRepository", _RollingBackBridgeRepo)
+        monkeypatch.setattr(cleanup_scheduler, "RingMembershipService", lambda _sf: ring_service)
+        monkeypatch.setattr(cleanup_scheduler, "_purge_operation_spool_with_budget", _fake_purge_spool)
+        monkeypatch.setattr(cleanup_scheduler, "_get_leader_election", lambda: _FakeLeader())
+        monkeypatch.setattr(cleanup_scheduler.startup_module, "_bridge_durable_schema_ready", True)
+        monkeypatch.setattr(
+            cleanup_scheduler,
+            "get_settings",
+            lambda: SimpleNamespace(
+                http_responses_session_bridge_operation_spool_retention_seconds=604800.0,
+                metrics_enabled=False,
+            ),
+        )
+
+        scheduler = cleanup_scheduler.StickySessionCleanupScheduler(interval_seconds=300, enabled=True)
+        backlog_likely = await scheduler._cleanup_once()
+
+        assert backlog_likely is False
+        assert scheduler._operation_retention_attempt_failed is False
+        assert len(observed_cutoffs) == 2
+    finally:
+        await engine.dispose()

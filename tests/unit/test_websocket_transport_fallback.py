@@ -96,7 +96,10 @@ class _DecisionHarness(ws_mixin._WebSocketMixin):
 
 def _request_state() -> Any:
     return SimpleNamespace(
-        request_log_id="req-transport-fallback", request_id="req-transport-fallback", replay_required_account_id=None
+        request_log_id="req-transport-fallback",
+        request_id="req-transport-fallback",
+        replay_required_account_id=None,
+        api_key_reservation=None,
     )
 
 

@@ -6,6 +6,7 @@ import json
 import logging
 import sys
 from dataclasses import replace
+from functools import partial
 from typing import Any, AsyncGenerator, AsyncIterator, Mapping, cast
 
 import aiohttp
@@ -51,7 +52,7 @@ from app.core.resilience.toggles import bind_resilience_toggles, set_resilience_
 from app.core.upstream_proxy import UpstreamProxyRouteError
 from app.core.utils.request_id import ensure_request_id
 from app.core.utils.retry import backoff_seconds
-from app.core.utils.shared_future import _await_task_deferring_cancellation
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation, _await_task_deferring_cancellation
 from app.core.utils.sse import format_sse_event
 from app.db.models import Account
 from app.modules.api_keys.service import ApiKeyData, ApiKeyUsageReservationData
@@ -98,6 +99,7 @@ from app.modules.proxy.affinity import (
 from app.modules.proxy.affinity_observation import AffinityObservation
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.continuity import resolve_required_account_id
+from app.modules.proxy.deferred_health import DeferredAccountHealth, apply_account_health, record_permanent_failure
 from app.modules.proxy.helpers import (
     _apply_error_metadata,
     _is_account_model_unsupported_error,
@@ -576,6 +578,7 @@ class _StreamingRetryMixin:
         pending_post_refresh_transient_penalties: list[
             tuple[Account, UpstreamError, str, int | None, int, float | None, bool]
         ] = []
+        permanent_health = DeferredAccountHealth(scheduler) if api_key_reservation is not None else None
         deferred_account_error_backoffs: dict[str, Account] = {}
         post_refresh_transient_replacement_selected = False
         require_security_work_authorized = False
@@ -702,6 +705,8 @@ class _StreamingRetryMixin:
             )
             wait_for_health_write = (
                 settlement_order_required
+                or bool(permanent_health and permanent_health.writes)
+                or current_settlement.account_health_error
                 or current_settlement.settlement_order_required
                 or apply_pending_penalty
                 or bool(deferred_account_error_backoffs)
@@ -721,6 +726,8 @@ class _StreamingRetryMixin:
             # ``usage_settlement_transferred`` is already true — that combination
             # skips both reservation cleanup and retained-queue flush.
             settled = True
+            if permanent_health is not None:
+                await permanent_health.flush()
             try:
                 await proxy._drain_deferred_account_error_backoffs(deferred_account_error_backoffs)
             finally:
@@ -735,7 +742,7 @@ class _StreamingRetryMixin:
             if api_key is not None and api_key_reservation is not None:
                 deferred_account_error_backoffs.setdefault(account.id, account)
                 return
-            await proxy._load_balancer.record_error_backoff(account)
+            await apply_account_health(partial(proxy._load_balancer.record_error_backoff, account))
 
         async def _handle_or_defer_keyed_stream_health(
             failed_account: Account,
@@ -796,7 +803,9 @@ class _StreamingRetryMixin:
                 **_retry_after_kwargs(retry_after_seconds),
             )
             if transient_retry_count > 1:
-                await proxy._load_balancer.record_errors(failed_account, transient_retry_count - 1)
+                await apply_account_health(
+                    partial(proxy._load_balancer.record_errors, failed_account, transient_retry_count - 1)
+                )
             return classified
 
         def _stream_owner_bound_to(account: Account) -> bool:
@@ -856,6 +865,10 @@ class _StreamingRetryMixin:
                     post_refresh_transient_replacement_selected = True
                 settled = await _settle_stream_usage_before_pending_penalty(current_settlement)
                 return settled
+            if api_key_reservation is not None and not settled:
+                return await _settle_stream_usage_before_pending_penalty(
+                    current_settlement, settlement_order_required=True
+                )
             return True
 
         async def _write_post_terminal_health(
@@ -2123,7 +2136,9 @@ class _StreamingRetryMixin:
                         selected_account_model_replacement = account.id == account_model_replacement_account_id
                         if isinstance(exc, RefreshError):
                             if exc.is_permanent:
-                                await proxy._load_balancer.mark_permanent_failure(account, exc.code)
+                                await record_permanent_failure(
+                                    proxy._load_balancer, account, exc.code, permanent_health
+                                )
                                 # Keep the warning account routable for later
                                 # requests, but do not immediately reselect it in
                                 # this request after its refresh material failed.
@@ -2414,9 +2429,13 @@ class _StreamingRetryMixin:
                                     if register_payload_owner:
                                         payload_replay_required_account_id = account.id
                                 except BaseException as exc:
-                                    if register_payload_owner and not (
-                                        isinstance(exc, ProxyResponseError)
-                                        and is_confirmed_pre_dispatch_transport_error(exc)
+                                    if (
+                                        register_payload_owner
+                                        and settlement.dispatched is not False
+                                        and not (
+                                            isinstance(exc, ProxyResponseError)
+                                            and is_confirmed_pre_dispatch_transport_error(exc)
+                                        )
                                     ):
                                         payload_replay_required_account_id = account.id
                                     raise
@@ -2697,7 +2716,7 @@ class _StreamingRetryMixin:
                                         raise
                                     last_transient_exc = tex
                                     last_pre_dispatch_transport_error = tex
-                                    transient_failed_account_id = account.id
+                                    transient_failed_account_id = None
                                     excluded_account_ids.add(account.id)
                                     if not verified_owner_replay_moved:
                                         affinity = replace(affinity, reallocate_sticky=True)
@@ -2815,7 +2834,9 @@ class _StreamingRetryMixin:
                                         retry_after_seconds=tex.retry_after_seconds,
                                     )
                                     last_transient_exc = tex
-                                    transient_failed_account_id = account.id
+                                    transient_failed_account_id = (
+                                        account.id if classified["failure_class"] == "retryable_transient" else None
+                                    )
                                     await _release_tracked_stream_lease(current_account_lease)
                                     current_account_lease = None
                                     excluded_account_ids.add(account.id)
@@ -2832,25 +2853,13 @@ class _StreamingRetryMixin:
                                             outcome="owner_previsible_quota_rejection",
                                         )
                                     break
-                                # Workspace failures are terminal for this
-                                # owner; defer keyed health until settlement.
-                                # Preserve the existing policy for other codes.
-                                if classified["failure_class"] == "account_unavailable":
-                                    await _handle_or_defer_keyed_stream_health(
-                                        account,
-                                        _upstream_error_from_openai(error),
-                                        code,
-                                        http_status=tex.status_code,
-                                        retry_after_seconds=tex.retry_after_seconds,
-                                    )
-                                else:
-                                    await proxy._handle_stream_error(
-                                        account,
-                                        _upstream_error_from_openai(error),
-                                        code,
-                                        http_status=tex.status_code,
-                                        **_retry_after_kwargs(tex.retry_after_seconds),
-                                    )
+                                await _handle_or_defer_keyed_stream_health(
+                                    account,
+                                    _upstream_error_from_openai(error),
+                                    code,
+                                    http_status=tex.status_code,
+                                    retry_after_seconds=tex.retry_after_seconds,
+                                )
                                 setattr(tex, _STREAM_HEALTH_RECORDED_ATTR, True)
                                 if burst:
                                     _stamp_surfaced_burst_retry_after(tex)
@@ -3099,7 +3108,9 @@ class _StreamingRetryMixin:
                         except (RefreshError, aiohttp.ClientError, asyncio.TimeoutError) as refresh_exc:
                             if isinstance(refresh_exc, RefreshError):
                                 if refresh_exc.is_permanent:
-                                    await proxy._load_balancer.mark_permanent_failure(account, refresh_exc.code)
+                                    await record_permanent_failure(
+                                        proxy._load_balancer, account, refresh_exc.code, permanent_health
+                                    )
                                     # Keep the warning account routable for later
                                     # requests, but exclude it from this request's
                                     # retry pool after upstream rejected its token.
@@ -3615,8 +3626,8 @@ class _StreamingRetryMixin:
                             yield format_sse_event(event)
                             return
                         current_account_penalty_queued = any(
-                            failed_account is account
-                            for failed_account, *_rest in pending_post_refresh_transient_penalties
+                            failed_account is account and failed_code == settlement.error_code
+                            for failed_account, _, failed_code, *_rest in pending_post_refresh_transient_penalties
                         )
                         ordered_settlement_required = bool(
                             pending_post_refresh_transient_penalties or deferred_account_error_backoffs
@@ -3706,7 +3717,7 @@ class _StreamingRetryMixin:
                     return
                 except RefreshError as exc:
                     if exc.is_permanent:
-                        await proxy._load_balancer.mark_permanent_failure(account, exc.code)
+                        await record_permanent_failure(proxy._load_balancer, account, exc.code, permanent_health)
                         await _release_tracked_stream_lease(current_account_lease)
                         current_account_lease = None
                         excluded_account_ids.add(account.id)
@@ -3839,8 +3850,12 @@ class _StreamingRetryMixin:
         finally:
             if not upstream_transport_metric_recorded:
                 _record_upstream_transport_metric_once(upstream_transport_metric_status or "error")
+            cancellation = None
             for account_lease in account_leases:
-                await proxy._load_balancer.release_account_lease(account_lease)
+                lease_cancel = await _await_cleanup_deferring_cancellation(
+                    proxy._load_balancer.release_account_lease(account_lease), scheduler=scheduler
+                )
+                cancellation = cancellation or lease_cancel
             if (
                 not settled
                 and not settlement.usage_settlement_transferred
@@ -3863,6 +3878,8 @@ class _StreamingRetryMixin:
                         request_id=request_id,
                     )
                     if released:
+                        if permanent_health is not None:
+                            await permanent_health.flush()
                         try:
                             await proxy._drain_deferred_account_error_backoffs(deferred_account_error_backoffs)
                         finally:
@@ -3879,7 +3896,8 @@ class _StreamingRetryMixin:
                         request_id=request_id,
                     )
                 else:
-                    await release_coro
+                    release_cancel = await _await_cleanup_deferring_cancellation(release_coro, scheduler=scheduler)
+                    cancellation = cancellation or release_cancel
             elif settled and deferred_account_error_backoffs:
                 try:
                     await proxy._drain_deferred_account_error_backoffs(deferred_account_error_backoffs)
@@ -3891,3 +3909,5 @@ class _StreamingRetryMixin:
                 # Finish penalties left behind if a prior flush was cancelled
                 # mid-loop after settlement already closed the reservation.
                 await _flush_or_schedule_pending_post_refresh_penalties()
+            if cancellation is not None:
+                raise cancellation

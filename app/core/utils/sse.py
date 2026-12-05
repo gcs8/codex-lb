@@ -4,7 +4,10 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from typing import cast
+
+import anyio
 
 from app.core.errors import ResponseFailedEvent
 from app.core.types import JsonValue
@@ -14,6 +17,18 @@ from app.core.utils.shared_future import (
     _await_task_deferring_cancellation,
     wait_on_shared_future,
 )
+
+
+@asynccontextmanager
+async def closing_stream(stream: AsyncIterator[str]) -> AsyncIterator[AsyncIterator[str]]:
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            with anyio.CancelScope(shield=True):
+                await close()
+
 
 type JsonPayload = Mapping[str, JsonValue] | ResponseFailedEvent
 

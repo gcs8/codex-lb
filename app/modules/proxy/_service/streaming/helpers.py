@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, AsyncIterator, Literal, Mapping, TypedDict, cast
 
 from app.core.balancer import PERMANENT_FAILURE_CODES
@@ -410,6 +411,7 @@ from app.modules.proxy._service.websocket.helpers import (
 from app.modules.proxy.affinity import (
     _sticky_key_from_session_header,  # noqa: F401
 )
+from app.modules.proxy.deferred_health import current_account_health
 from app.modules.proxy.durable_bridge_coordinator import (
     DurableBridgeLookup as DurableBridgeLookup,
 )
@@ -1260,6 +1262,23 @@ async def _handle_stream_error(
         http_status=http_status,
         phase="first_event",
     )
+    deferred = current_account_health()
+    if deferred is not None:
+        deferred.writes.append(
+            partial(
+                _handle_stream_error,
+                proxy,
+                account,
+                error,
+                code,
+                http_status,
+                privacy_policy=privacy_policy,
+                retry_after_seconds=retry_after_seconds,
+                burst_cooldown_recorded=burst_cooldown_recorded,
+                upstream_http_status=upstream_http_status,
+            )
+        )
+        return classified
     # Terminal frames are counted where they are classified
     # (``_observe_terminal_stream_error_frame``); only HTTP status rejections
     # reach the counter from here, so a failure is never counted twice.

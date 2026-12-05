@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
+import anyio
 import pytest
 
 import app.modules.proxy.load_balancer as load_balancer_module
@@ -49,12 +50,12 @@ def test_selected_probe_timestamps_use_injected_clock() -> None:
     clock = VirtualClock(epoch_value=1_700_000_123.0)
     balancer = LoadBalancer(cast(Any, None), clock=clock)
     account = _make_account("acc-virtual-clock")
-    balancer._runtime[account.id] = RuntimeState(last_selected_at=10.0)
+    balancer._runtime[account.id] = RuntimeState(last_selected_at=10.0, version=1)
     reservation = load_balancer_module.ProbeReservation(
         account_id=account.id,
         previous_last_selected_at=None,
         reserved_at=10.0,
-        expected_runtime_version=0,
+        expected_health_version=0,
     )
 
     assert balancer._commit_due_probe_reservation_locked(reservation)
@@ -5587,3 +5588,23 @@ async def test_shared_owner_lookup_session_reads_each_owner_key_exactly_once() -
     # session-per-lookup flow would have recorded three distinct ids here.
     assert len(lookup_context_ids) == 1
     assert None not in lookup_context_ids
+
+
+@pytest.mark.asyncio
+async def test_contended_lease_release_completes_under_level_cancellation() -> None:
+    balancer = LoadBalancer(cast(Any, None))
+    lease = await balancer.acquire_account_lease("account", kind="stream")
+    started = asyncio.Event()
+
+    async def release():
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            started.set()
+            await balancer.release_account_lease(lease)
+
+    async with balancer._runtime_lock:
+        task = asyncio.create_task(release())
+        await started.wait()
+        assert not task.done()
+    await asyncio.wait_for(task, timeout=2)
+    assert await balancer.account_pressure_snapshot("account") == (0, 0, 0.0)

@@ -1146,6 +1146,11 @@ async def test_burn_first_reallocation_only_when_burn_first_is_selectable():
     repo.delete.assert_not_called()
     repo.upsert.assert_called_once_with("key1", "a", kind=StickySessionKind.PROMPT_CACHE)
 
+    normal = _active("c", used_percent=10.0)
+    result = await _invoke_stickiness([pinned, blocked_burn_first, normal], "key1", repo, reallocate_sticky=False)
+    assert result.account is not None
+    assert result.account.account_id == "a"
+
 
 # ---------------------------------------------------------------------------
 # Same-owner refresh skip: hot (key, kind) rows must not be rewritten on every

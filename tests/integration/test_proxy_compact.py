@@ -1680,12 +1680,9 @@ async def test_proxy_compact_preflight_permanent_refresh_settles_reservation(asy
     monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", settle_compact_usage)
 
     payload = {"model": "gpt-5.1", "instructions": "hi", "input": []}
-    # The permanent preflight failure keeps its prior escalation (it propagates
-    # to the caller). Crucially the reservation is settled BEFORE that raise (the
-    # fix): pre-fix the permanent preflight branch re-raised without settling,
-    # leaking API-key quota on the bridge/forwarded path.
-    with pytest.raises(RefreshError):
-        await async_client.post("/backend-api/codex/responses/compact", json=payload)
+    response = await async_client.post("/backend-api/codex/responses/compact", json=payload)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "invalid_grant"
 
     settle_compact_usage.assert_awaited_once()
 
@@ -1821,6 +1818,18 @@ async def test_proxy_compact_forwarded_bridge_preflight_budget_exhausted_settles
     )
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "bridge_forward_invalid"
+
+    # A rejected selection leaves cleanup with the origin, which may retry.
+    with monkeypatch.context() as rejected_selection:
+        rejected_selection.setattr(
+            proxy_module.ProxyService,
+            "_select_account_with_budget_compatible",
+            AsyncMock(side_effect=ProxyResponseError(503, openai_error("no_accounts", "No accounts available"))),
+        )
+        rejected = await async_client.post(
+            "/internal/bridge/responses", json=forwarded_payload.model_dump_for_forwarding(), headers=headers
+        )
+    assert rejected.status_code == 503
     async with SessionLocal() as session:
         row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
         assert row is not None and row.status == "reserved"

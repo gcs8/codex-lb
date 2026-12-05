@@ -7,12 +7,16 @@ import logging
 import math
 import sys
 import time
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import wraps
 from hashlib import sha256
 from ipaddress import ip_address
-from typing import Any, Final, Literal, Mapping, TypeVar, cast
+from typing import Any, Concatenate, Final, Literal, Mapping, ParamSpec, TypeVar, cast
 from urllib.parse import urlparse
+
+import anyio
 
 from app.core import shutdown as shutdown_state
 from app.core.balancer.rendezvous_hash import select_node
@@ -1632,14 +1636,18 @@ async def _close_http_bridge_session_resources(
         if upstream_reader is asyncio.current_task():
             session.upstream_reader = None
         else:
-            await _await_cancelled_task(
-                upstream_reader,
-                label="http bridge upstream reader",
-                cleanup_tasks=service._background_cleanup_tasks,
-                scheduler=scheduler_for(service),
-            )
-            if session.upstream_reader is upstream_reader:
-                session.upstream_reader = None
+            try:
+                await _await_cancelled_task(
+                    upstream_reader,
+                    label="http bridge upstream reader",
+                    cleanup_tasks=service._background_cleanup_tasks,
+                    scheduler=scheduler_for(service),
+                )
+            except Exception:
+                logger.warning("HTTP bridge upstream reader failed during close", exc_info=True)
+            finally:
+                if session.upstream_reader is upstream_reader:
+                    session.upstream_reader = None
     try:
         await session.upstream.close()
     except Exception:
@@ -1668,6 +1676,31 @@ async def _close_http_bridge_session_resources(
         cache_key_family=session.key.affinity_kind,
         model_class=_extract_model_class(session.request_model) if session.request_model else None,
     )
+
+
+_ReconnectParams = ParamSpec("_ReconnectParams")
+
+
+@asynccontextmanager
+async def hold_bridge_lifecycle_lock(session: "_HTTPBridgeSession") -> AsyncIterator[None]:
+    if session.lifecycle_lock.statistics().owner == anyio.get_current_task():
+        yield
+        return
+    async with session.lifecycle_lock:
+        yield
+
+
+def serialized_bridge_reconnect(
+    reconnect: Callable[Concatenate[Any, "_HTTPBridgeSession", _ReconnectParams], Coroutine[Any, Any, None]],
+) -> Callable[Concatenate[Any, "_HTTPBridgeSession", _ReconnectParams], Coroutine[Any, Any, None]]:
+    @wraps(reconnect)
+    async def locked(
+        service: Any, session: "_HTTPBridgeSession", /, *args: _ReconnectParams.args, **kwargs: _ReconnectParams.kwargs
+    ) -> None:
+        async with hold_bridge_lifecycle_lock(session):
+            await reconnect(service, session, *args, **kwargs)
+
+    return locked
 
 
 async def _close_http_bridge_session(

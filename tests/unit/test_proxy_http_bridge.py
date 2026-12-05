@@ -16246,7 +16246,8 @@ async def test_local_terminal_reset_tracks_detached_generation_during_pending_se
 
 
 @pytest.mark.asyncio
-async def test_close_http_bridge_session_fails_pending_downstream_requests() -> None:
+@pytest.mark.parametrize("reader_failed", [False, True])
+async def test_close_http_bridge_session_fails_pending_downstream_requests(reader_failed: bool) -> None:
     service = proxy_service.ProxyService(cast(Any, nullcontext()))
     event_queue: asyncio.Queue[str | None] = asyncio.Queue()
     request_state = proxy_service._WebSocketRequestState(
@@ -16278,6 +16279,14 @@ async def test_close_http_bridge_session_fails_pending_downstream_requests() -> 
         last_used_at=time.monotonic(),
         idle_ttl_seconds=120.0,
     )
+
+    if reader_failed:
+
+        async def read() -> None:
+            raise RuntimeError("upstream reader ended")
+
+        session.upstream_reader = asyncio.create_task(read())
+        await asyncio.wait({session.upstream_reader})
 
     service._http_bridge_detached_sessions[id(session)] = session
 
@@ -18948,7 +18957,14 @@ async def test_stream_via_http_bridge_reacquires_api_key_reservation_for_local_p
             raise ProxyResponseError(400, proxy_service.openai_error("previous_response_not_found", "missing"))
         yield 'data: {"type":"response.completed"}\n\n'
 
-    reserve_retry = AsyncMock(return_value=retried_reservation)
+    release_initial = AsyncMock()
+    monkeypatch.setattr(service, "_release_websocket_reservation", release_initial)
+
+    async def reserve_after_release(*args, **kwargs):
+        release_initial.assert_awaited_once_with(initial_reservation)
+        return retried_reservation
+
+    reserve_retry = AsyncMock(side_effect=reserve_after_release)
     capacity_unavailable = ProxyResponseError(
         503,
         proxy_service.openai_error("no_accounts", "Rate limit exceeded. Try again in 120s"),
@@ -23862,8 +23878,10 @@ async def test_get_or_create_http_bridge_session_capacity_scan_does_not_wait_on_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("force_refresh", [False, True])
 async def test_create_http_bridge_session_cancellation_before_connect_handoff_releases_stream_lease(
     monkeypatch: pytest.MonkeyPatch,
+    force_refresh: bool,
 ) -> None:
     service = proxy_service.ProxyService(cast(Any, nullcontext()))
     account = cast(
@@ -23879,11 +23897,20 @@ async def test_create_http_bridge_session_cancellation_before_connect_handoff_re
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def blocking_ensure_fresh(*_: object, **__: object) -> Any:
+    async def blocking_ensure_fresh(*_: object, **kwargs: object) -> Any:
+        if force_refresh and not kwargs.get("force"):
+            return account
         started.set()
         await release.wait()
         return account
 
+    monkeypatch.setattr(
+        service,
+        "_open_upstream_websocket_with_budget",
+        AsyncMock(
+            side_effect=ProxyResponseError(401, proxy_service.openai_error("invalid_api_key", "refresh required"))
+        ),
+    )
     monkeypatch.setattr(
         service,
         "_select_account_with_budget",
@@ -48076,3 +48103,146 @@ async def test_http_bridge_reader_stamps_the_upstream_terminal_when_it_parses_th
 
     assert observed == {"terminal_at": 112.0, "finalizer_entered_at": 122.0}
     assert request_state.upstream_terminal_at == 112.0
+
+
+@pytest.mark.asyncio
+async def test_reconnect_releases_handoff_and_lease_during_forced_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    session = _make_bridge_session()
+    service._http_bridge_sessions[session.key] = session
+    state = _make_relay_parity_request_state()
+    lease = await service._load_balancer.acquire_account_lease(session.account.id, kind="stream")
+    refreshing = asyncio.Event()
+
+    async def refresh(account, **kwargs):
+        if kwargs.get("force"):
+            refreshing.set()
+            await asyncio.Future()
+        return account
+
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
+    monkeypatch.setattr(
+        service,
+        "_select_account_with_budget_for_stream",
+        AsyncMock(return_value=proxy_service.AccountSelection(session.account, None, lease=lease)),
+    )
+    monkeypatch.setattr(
+        service,
+        "_open_upstream_websocket_with_budget",
+        AsyncMock(
+            side_effect=ProxyResponseError(401, proxy_service.openai_error("invalid_api_key", "refresh required"))
+        ),
+    )
+    monkeypatch.setattr(service, "_ensure_fresh_with_budget", refresh)
+    task = asyncio.create_task(
+        service._reconnect_http_bridge_session(
+            session,
+            request_state=state,
+            dashboard_settings=cast(Any, SimpleNamespace(prefer_earlier_reset_accounts=False, routing_strategy=None)),
+        )
+    )
+    try:
+        await asyncio.wait_for(refreshing.wait(), timeout=2)
+        handoff = service._http_bridge_inflight_sessions[session.key]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert handoff.done()
+    assert session.key not in service._http_bridge_inflight_sessions
+    assert not session.handoff_in_progress
+    assert await service._load_balancer.account_pressure_snapshot(session.account.id) == (0, 0, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_websocket_relays_only_remaining_parallel_tool_calls() -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    state = _make_relay_parity_request_state()
+    session = _make_bridge_session(pending_requests=deque([state]))
+    for call_id, inputs, expected in [("first", ["A", "B"], ["A", "B"]), ("next", ["A", "C"], ["C"])]:
+        frame = await service._process_upstream_websocket_text(
+            _relay_parity_parallel_tool_call_done_text(call_id, inputs),
+            account=session.account,
+            account_id_value=session.account.id,
+            pending_requests=session.pending_requests,
+            pending_lock=session.pending_lock,
+            upstream_control=session.upstream_control,
+            api_key=None,
+            response_create_gate=session.response_create_gate,
+        )
+        assert _relay_parity_parallel_patch_inputs(f"data: {frame}\n\n") == expected
+
+
+@pytest.mark.asyncio
+async def test_interrupted_submit_preserves_pending_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    sibling = _make_relay_parity_request_state()
+    interrupted = _make_relay_parity_request_state(response_id=None)
+    session = _make_bridge_session(pending_requests=deque([sibling, interrupted]), queued_request_count=2)
+    session.closed = True
+    retire = AsyncMock()
+    monkeypatch.setattr(service, "_retire_stale_pending_http_bridge_session", retire)
+    await service._cleanup_http_bridge_submit_interruption(
+        session, request_state=interrupted, gate_acquired=False, request_enqueued=True, counted_in_queue=True
+    )
+    assert list(session.pending_requests) == [sibling]
+    assert session.queued_request_count == 1
+    retire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_durable_security_retry_claim_succeeds_while_lifecycle_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.db.models import HttpBridgeSessionState
+    from app.modules.proxy.durable_bridge_coordinator import DurableBridgeLookup
+
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    session = _make_bridge_session()
+    session.durable_session_id = "durable-session-1"
+    session.durable_owner_epoch = 1
+    claimed = DurableBridgeLookup(
+        session_id="durable-session-1",
+        canonical_kind=session.key.affinity_kind,
+        canonical_key=session.key.affinity_key,
+        api_key_scope="",
+        owner_instance_id="instance-local",
+        owner_epoch=2,
+        account_id="acc-replacement",
+        model=session.request_model,
+        state=HttpBridgeSessionState.ACTIVE,
+        latest_turn_state=None,
+        latest_response_id=None,
+        lease_expires_at=proxy_service.utcnow(),
+        owner_process_epoch=None,
+    )
+    coordinator = SimpleNamespace(
+        claim_live_session=AsyncMock(return_value=claimed),
+        register_session_header=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        proxy_service,
+        "get_settings",
+        lambda: _make_app_settings(http_responses_session_bridge_instance_id="instance-local"),
+    )
+    monkeypatch.setattr(service, "_durable_bridge", coordinator)
+    upstream = SimpleNamespace(close=AsyncMock())
+    release_lease = AsyncMock()
+    affinity = proxy_service._AffinityPolicy(
+        kind=proxy_service.StickySessionKind.PROMPT_CACHE,
+        key=session.key.affinity_key,
+    )
+
+    async with session.lifecycle_lock:
+        await service._claim_http_bridge_replacement_before_swap(
+            session,
+            account_id="acc-replacement",
+            upstream=upstream,
+            release_selected_account_lease=release_lease,
+            owner_rebind_affinity=affinity,
+        )
+
+    assert session.durable_session_id == "durable-session-1"
+    assert session.durable_owner_epoch == 2
+    upstream.close.assert_not_awaited()
+    release_lease.assert_not_awaited()

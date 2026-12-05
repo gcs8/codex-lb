@@ -728,6 +728,7 @@ from app.modules.proxy.affinity import (
     _sticky_key_for_responses_request as _sticky_key_for_responses_request,
 )
 from app.modules.proxy.capability_routing import CapabilityRouter
+from app.modules.proxy.deferred_health import record_permanent_failure
 from app.modules.proxy.durable_bridge_coordinator import (
     DurableBridgeLookup as DurableBridgeLookup,
 )
@@ -1115,7 +1116,7 @@ class ProxyService(
                 if refresh_exc.is_permanent:
                     failed_account = _refresh_error_failed_account(refresh_exc, account)
                     account_id_value = failed_account.id
-                    await self._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                    await record_permanent_failure(self._load_balancer, failed_account, refresh_exc.code)
                 raise ProxyResponseError(
                     401,
                     openai_error(
@@ -1205,7 +1206,7 @@ class ProxyService(
                         if refresh_exc.is_permanent:
                             failed_account = _refresh_error_failed_account(refresh_exc, account)
                             account_id_value = failed_account.id
-                            await self._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                            await record_permanent_failure(self._load_balancer, failed_account, refresh_exc.code)
                         raise exc
                     except (aiohttp.ClientError, asyncio.TimeoutError) as timeout_exc:
                         logger.warning(
@@ -1312,10 +1313,7 @@ class ProxyService(
         try:
             await scheduler.wait_for(response_create_gate.acquire(), timeout=timeout_seconds)
         except TimeoutError as exc:
-            await self._release_request_state_account_response_create_lease(request_state)
-            request_state.response_create_gate = None
-            request_state.response_create_gate_acquired = False
-            request_state.awaiting_response_created = False
+            await _release_websocket_response_create_gate(request_state, response_create_gate, scheduler=scheduler)
             pending_count = None
             queued_count = None
             pending_request_ids: list[str] | None = None
@@ -1399,10 +1397,7 @@ class ProxyService(
                 code="response_create_gate_timeout",
             ) from exc
         except BaseException:
-            await self._release_request_state_account_response_create_lease(request_state)
-            request_state.response_create_gate = None
-            request_state.response_create_gate_acquired = False
-            request_state.awaiting_response_created = False
+            await _release_websocket_response_create_gate(request_state, response_create_gate, scheduler=scheduler)
             raise
         request_state.response_create_gate_acquired = True
         request_state.awaiting_response_created = True
@@ -1415,7 +1410,6 @@ class ProxyService(
                 compact=compact
             )
         except BaseException:
-            await self._release_request_state_account_response_create_lease(request_state)
             await _release_websocket_response_create_gate(request_state, response_create_gate, scheduler=scheduler)
             raise
         # The global response-create admission is a queue wait too, and a direct
@@ -1694,14 +1688,12 @@ class ProxyService(
                     failed_account,
                 )
             if refresh_exc.transport_error:
-                # Genuine OAuth transport failure (NOT claim contention): keeps its
-                # penalizable retryable ``upstream_unavailable``.
                 _raise_proxy_unavailable_for_account(
                     refresh_exc.message or str(refresh_exc) or "Request to upstream timed out",
                     failed_account,
                 )
             if refresh_exc.is_permanent:
-                await self._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                await record_permanent_failure(self._load_balancer, failed_account, refresh_exc.code)
             raise ProxyResponseError(
                 401,
                 openai_error(

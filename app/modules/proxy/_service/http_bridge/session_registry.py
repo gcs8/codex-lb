@@ -40,6 +40,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _renew_durable_http_bridge_lease,
     _service_get_settings_cache,
     _track_alias_registration,
+    hold_bridge_lifecycle_lock,
 )
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
 from app.modules.proxy._service.http_bridge.service_stubs import (
@@ -647,6 +648,7 @@ class _HTTPBridgeSessionRegistryMixin:
         session: _HTTPBridgeSession,
         *,
         allow_takeover: bool,
+        takeover_owner: tuple[str, int] | None = None,
         force_owner_epoch_advance: bool = False,
         claim_account_id: str | None = None,
         clear_latest_turn_state: bool = False,
@@ -670,6 +672,7 @@ class _HTTPBridgeSessionRegistryMixin:
                     latest_turn_state=None if clear_latest_turn_state else session.downstream_turn_state,
                     latest_response_id=None,
                     allow_takeover=allow_takeover,
+                    **({"takeover_owner": takeover_owner} if takeover_owner is not None else {}),
                     force_owner_epoch_advance=force_owner_epoch_advance or claim_attempt > 0,
                 )
                 if lookup.owner_instance_id == current_instance:
@@ -717,7 +720,7 @@ class _HTTPBridgeSessionRegistryMixin:
                         error_type="server_error",
                     ),
                 )
-            async with session.lifecycle_lock:
+            async with hold_bridge_lifecycle_lock(session):
                 previous_durable_session_id = session.durable_session_id
                 previous_durable_owner_epoch = session.durable_owner_epoch
                 next_owner_changed = (
@@ -751,6 +754,9 @@ class _HTTPBridgeSessionRegistryMixin:
                     session_id=lookup.session_id,
                     api_key_id=session.key.api_key_id,
                     session_header=session.key.affinity_key,
+                    instance_id=current_instance,
+                    owner_epoch=lookup.owner_epoch,
+                    lease_ttl_seconds=_http_bridge_durable_lease_ttl_seconds(),
                 )
         except Exception as exc:
             if _is_missing_durable_bridge_table_error(exc):

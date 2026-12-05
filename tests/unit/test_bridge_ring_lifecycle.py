@@ -117,6 +117,7 @@ async def _claim(
     lease_ttl_seconds: float = 120.0,
     latest_turn_state: str | None = None,
     allow_takeover: bool = False,
+    takeover_owner: tuple[str, int] | None = None,
     session_key_value: str = "sid-fence",
 ):
     return await repository.claim_session(
@@ -132,6 +133,7 @@ async def _claim(
         latest_turn_state=latest_turn_state,
         latest_response_id=None,
         allow_takeover=allow_takeover,
+        takeover_owner=takeover_owner,
     )
 
 
@@ -162,7 +164,12 @@ async def test_stale_epoch_renewal_is_fenced_against_concurrent_takeover(
             instance_id="instance-b",
             latest_turn_state="turn-b",
             allow_takeover=True,
+            takeover_owner=(claimed.id, claimed.owner_epoch),
         )
+        stale_takeover = await _claim(
+            repo_a, instance_id="instance-a", allow_takeover=True, takeover_owner=(claimed.id, claimed.owner_epoch)
+        )
+        assert (stale_takeover.owner_instance_id, stale_takeover.owner_epoch) == ("instance-b", taken_over.owner_epoch)
         assert taken_over.owner_instance_id == "instance-b"
         assert taken_over.owner_epoch == claimed.owner_epoch + 1
 
@@ -203,7 +210,9 @@ async def test_stale_epoch_release_is_fenced_and_reports_current_owner(
         repo_a = DurableBridgeRepository(session_a)
         repo_b = DurableBridgeRepository(session_b)
         claimed = await _claim(repo_a, instance_id="instance-a")
-        taken_over = await _claim(repo_b, instance_id="instance-b", allow_takeover=True)
+        taken_over = await _claim(
+            repo_b, instance_id="instance-b", allow_takeover=True, takeover_owner=(claimed.id, claimed.owner_epoch)
+        )
 
         released = await repo_a.release_session(
             session_id=claimed.id,
@@ -1583,6 +1592,7 @@ async def test_chunk_writer_persists_batch_and_terminal_atomically(
     try:
 
         async def encode_off_loop(function, *args):
+            assert not session.in_transaction()
             return function(*args)
 
         encode = AsyncMock(side_effect=encode_off_loop)
