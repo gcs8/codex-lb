@@ -6,7 +6,6 @@ import type {
   DashboardOverview,
   DashboardProjections,
   Depletion,
-  RequestLog,
   ServerWeeklyCreditPace,
   TrendPoint,
   UsageWindow,
@@ -84,7 +83,6 @@ export type DashboardView = {
   primaryTotal: number;
   /** Sum of visible secondary remaining items shown in the donut center label. */
   secondaryTotal: number;
-  requestLogs: RequestLog[];
   safeLinePrimary: SafeLineView | null;
   safeLineSecondary: SafeLineView | null;
   weeklyCreditPace: WeeklyCreditPace | null;
@@ -737,7 +735,6 @@ export function buildWeeklyCreditPace(
 
 export function buildDashboardView(
   overview: DashboardOverview,
-  requestLogs: RequestLog[],
   optionsOrIsDark: DashboardViewOptions | boolean = false,
   projections?: DashboardProjections,
 ): DashboardView {
@@ -893,7 +890,6 @@ export function buildDashboardView(
     secondaryUsageItems,
     primaryTotal: sumRemaining(primaryUsageItems),
     secondaryTotal: sumRemaining(secondaryUsageItems),
-    requestLogs,
     safeLinePrimary: buildDepletionView(projections?.depletionPrimary ?? overview.depletionPrimary),
     safeLineSecondary: buildDepletionView(projections?.depletionSecondary ?? overview.depletionSecondary),
     // A present overview pace is the freshest verdict and always wins.

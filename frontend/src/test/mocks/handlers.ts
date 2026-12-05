@@ -917,6 +917,8 @@ export const handlers = [
     });
   }),
 
+  http.get("/api/dashboard/usage-sync", () => HttpResponse.json({ lastSyncAt: null })),
+
   http.get("/api/dashboard/overview", () => {
     return HttpResponse.json(
       createDashboardOverview({

@@ -2,8 +2,8 @@
 
 The integration-core slice is ``tests/integration`` minus the files owned by
 the integration-bridge slice. To keep CI wallclock down the slice is split
-into ``--shard-count`` shards: every file's weight is its number of test
-functions (a cheap static proxy for runtime) and files are greedily assigned
+into ``--shard-count`` shards: files are weighted by estimated parameter cases
+and migration work. Each file is greedily assigned
 to the lightest shard. Assignment is a pure function of the file tree, so
 every test file maps to exactly one shard by construction and files added
 later are picked up automatically.
@@ -19,8 +19,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import re
+import ast
 import sys
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -36,8 +37,6 @@ BRIDGE_FILES = (
 # Default pytest collection globs (`python_files`); pyproject.toml does not override them.
 TEST_FILE_GLOBS = ("test_*.py", "*_test.py")
 
-TEST_FUNCTION_RE = re.compile(r"^\s*(?:async\s+)?def\s+test_", re.MULTILINE)
-
 
 def integration_core_files() -> list[Path]:
     root = REPO_ROOT / INTEGRATION_ROOT
@@ -47,10 +46,51 @@ def integration_core_files() -> list[Path]:
     return sorted(files - set(BRIDGE_FILES))
 
 
+def _parametrize_cases(decorators: list[ast.expr], literals: dict[str, ast.expr]) -> int:
+    cases = 1
+    for call in decorators:
+        if (
+            not isinstance(call, ast.Call)
+            or not isinstance(call.func, ast.Attribute)
+            or call.func.attr != "parametrize"
+        ):
+            continue
+        values = (
+            call.args[1]
+            if len(call.args) >= 2
+            else next((kw.value for kw in call.keywords if kw.arg == "argvalues"), None)
+        )
+        if isinstance(values, ast.Name):
+            values = literals.get(values.id)
+        if isinstance(values, (ast.List, ast.Tuple)):
+            cases *= max(1, len(values.elts))
+    return cases
+
+
+@cache
 def file_weight(path: Path) -> int:
-    text = (REPO_ROOT / path).read_text(encoding="utf-8")
-    # Weight 1 minimum so empty/new files still get a deterministic shard.
-    return max(1, len(TEST_FUNCTION_RE.findall(text)))
+    module = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    literals = {
+        target.id: stmt.value
+        for stmt in module.body
+        if isinstance(stmt, ast.Assign)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    }
+
+    def cases(nodes: list[ast.stmt]) -> int:
+        return sum(
+            _parametrize_cases(node.decorator_list, literals)
+            for node in nodes
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        )
+
+    count = cases(module.body)
+    for node in module.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            count += _parametrize_cases(node.decorator_list, literals) * cases(node.body)
+    # Migration cases repeatedly replay revision chains, often in subprocesses.
+    return max(1, count) * (4 if "migration" in path.stem else 1)
 
 
 def shard_files(files: list[Path], shard: int, shard_count: int) -> list[Path]:

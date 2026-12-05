@@ -133,8 +133,11 @@ class WeeklyCreditPaceResponse(DashboardModel):
     confidence: WeeklyCreditPaceConfidence = "low"
 
 
-class DashboardOverviewResponse(DashboardModel):
+class DashboardUsageSyncResponse(DashboardModel):
     last_sync_at: datetime | None = None
+
+
+class DashboardOverviewResponse(DashboardUsageSyncResponse):
     timeframe: DashboardOverviewTimeframe
     accounts: List[AccountSummary] = Field(default_factory=list)
     summary: DashboardOverviewSummary

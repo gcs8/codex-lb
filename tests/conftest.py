@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import Connection, create_engine, text
 
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="codex-lb-tests-"))
 atexit.register(shutil.rmtree, TEST_DB_DIR)
@@ -41,7 +41,7 @@ os.environ["CODEX_LB_UPSTREAM_ROUTE_CACHE_TTL_SECONDS"] = "0"
 # ``_disable_leader_election_startup`` (see their docstrings below).
 
 from app.db.models import Base  # noqa: E402
-from app.db.session import engine  # noqa: E402
+from app.db.session import close_db, engine  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.modules.auth_providers.seed import seed_default_auth_providers  # noqa: E402
 from app.modules.dashboard_roles.seed import seed_preset_dashboard_roles  # noqa: E402
@@ -131,27 +131,94 @@ def _drop_test_migration_tables(sync_conn) -> None:
     sync_conn.execute(text("DROP TABLE IF EXISTS schema_migrations"))
 
 
-def _recreate_test_schema(sync_conn) -> None:
-    _drop_test_migration_tables(sync_conn)
-    Base.metadata.drop_all(sync_conn)
-    Base.metadata.create_all(sync_conn)
-    # Production seeds these through the migration and at startup; the test
-    # schema is built with create_all, so seed the preset role rows here too.
-    seed_preset_dashboard_roles(sync_conn)
-    seed_default_auth_providers(sync_conn)
+def _seed_test_schema(conn: Connection) -> None:
+    seed_preset_dashboard_roles(conn)
+    seed_default_auth_providers(conn)
 
 
-def _reset_test_database(sync_conn) -> None:
-    _recreate_test_schema(sync_conn)
+def _recreate_test_schema(conn: Connection) -> None:
+    _drop_test_migration_tables(conn)
+    Base.metadata.drop_all(conn)
+    Base.metadata.create_all(conn)
+    _seed_test_schema(conn)
+
+
+@pytest.fixture(scope="session")
+def _test_db_template(tmp_path_factory) -> Path | None:
+    # Replace only our worker-owned SQLite file. Explicit database URLs may
+    # name in-memory databases, URI connections, or caller-managed files.
+    if engine.dialect.name == "sqlite" and engine.url.database == str(TEST_DB_PATH):
+        template = tmp_path_factory.mktemp("schema") / "template.db"
+        template_engine = create_engine(f"sqlite:///{template}")
+        try:
+            with template_engine.begin() as conn:
+                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+                Base.metadata.create_all(conn)
+                _seed_test_schema(conn)
+        finally:
+            template_engine.dispose()
+        return template
+    return None
+
+
+def _postgres_schema_state(conn: Connection) -> list:
+    # TRUNCATE changes physical storage, but preserves the definitions of the
+    # tables, columns, indexes, constraints and triggers. A test can change
+    # those directly without running Alembic or creating a migration ledger.
+    rows = conn.exec_driver_sql("""
+        WITH relations AS (
+            SELECT oid, relname, reloptions FROM pg_class WHERE relnamespace = current_schema()::regnamespace
+        )
+        SELECT 'relation', oid, relname::text, reloptions::text FROM relations
+        UNION ALL SELECT 'column', attrelid, attnum::text, xmin::text FROM pg_attribute
+            WHERE attrelid IN (SELECT oid FROM relations) AND attnum > 0
+        UNION ALL SELECT 'index', indexrelid, '', xmin::text FROM pg_index
+            WHERE indrelid IN (SELECT oid FROM relations)
+        UNION ALL SELECT 'constraint', oid, '', xmin::text FROM pg_constraint
+            WHERE conrelid IN (SELECT oid FROM relations)
+        UNION ALL SELECT 'default', oid, '', xmin::text FROM pg_attrdef
+            WHERE adrelid IN (SELECT oid FROM relations)
+        UNION ALL SELECT 'trigger', oid, '', xmin::text FROM pg_trigger
+            WHERE tgrelid IN (SELECT oid FROM relations)
+        ORDER BY 1, 2, 3
+    """)
+    return list(rows)
+
+
+@pytest_asyncio.fixture(scope="session")
+async def _postgres_schema():
+    if engine.dialect.name != "postgresql":
+        return None
+    async with engine.begin() as conn:
+        await conn.run_sync(_recreate_test_schema)
+        return await conn.run_sync(_postgres_schema_state)
+
+
+def _reset_postgres(conn: Connection, baseline: list) -> None:
+    if _postgres_schema_state(conn) != baseline:
+        _recreate_test_schema(conn)
+        baseline[:] = _postgres_schema_state(conn)
+        return
+    quote = conn.dialect.identifier_preparer.format_table
+    tables = ", ".join(quote(table) for table in Base.metadata.tables.values())
+    conn.exec_driver_sql(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE")
+    _seed_test_schema(conn)
 
 
 @pytest_asyncio.fixture
-async def _reset_db_state():
-    from app.db.session import close_db
-
-    await close_db()
-    async with engine.begin() as conn:
-        await conn.run_sync(_reset_test_database)
+async def _reset_db_state(_test_db_template, _postgres_schema):
+    if not await close_db():
+        raise RuntimeError("Database teardown did not drain before test reset")
+    if _test_db_template is not None:
+        for suffix in ("-wal", "-shm", "-journal"):
+            TEST_DB_PATH.with_name(TEST_DB_PATH.name + suffix).unlink(missing_ok=True)
+        shutil.copyfile(_test_db_template, TEST_DB_PATH)
+    else:
+        async with engine.begin() as conn:
+            if _postgres_schema is None:
+                await conn.run_sync(_recreate_test_schema)
+            else:
+                await conn.run_sync(_reset_postgres, _postgres_schema)
     return True
 
 

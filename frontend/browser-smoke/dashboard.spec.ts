@@ -17,6 +17,7 @@ import {
 const REQUIRED_API_PATHS = [
   "/api/dashboard-auth/session",
   "/api/dashboard/overview",
+  "/api/dashboard/usage-sync",
   "/api/dashboard/projections",
   "/api/request-logs/options",
   "/api/request-logs",
@@ -39,6 +40,7 @@ async function installMobileContainmentFixtures(page: Page, accounts = [
   ]): Promise<void> {
   const fixtures: Record<string, unknown> = {
     "/api/dashboard-auth/session": createDashboardAuthSession({ authenticated: true, passwordRequired: true }),
+    "/api/dashboard/usage-sync": { lastSyncAt: null },
     "/api/dashboard/overview": createDashboardOverview({ accounts }),
     "/api/dashboard/projections": createDashboardProjections(),
     "/api/request-logs/options": createRequestLogFilterOptions({ accountIds: accounts.map((account) => account.accountId) }),

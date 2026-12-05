@@ -288,7 +288,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     return overview;
@@ -708,7 +707,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);
@@ -775,7 +773,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);
@@ -876,7 +873,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);
@@ -947,7 +943,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);
@@ -1008,7 +1003,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);
@@ -1069,7 +1063,6 @@ describe("DashboardPage", () => {
       secondaryTotal: 0,
       safeLinePrimary: null,
       safeLineSecondary: null,
-      requestLogs: [],
     } as ReturnType<typeof buildDashboardView>);
 
     renderWithProviders(<DashboardPage />);

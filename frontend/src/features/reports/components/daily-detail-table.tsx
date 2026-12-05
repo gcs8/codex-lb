@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Download } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -34,8 +34,8 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
     key: "date",
     direction: "desc",
   });
-  const rows = sortRows(buildContinuousDailyRows(startDate, endDate, data), sort);
-  const csvRows = sortRows(rows, { key: "date", direction: "asc" });
+  const dailyRows = useMemo(() => buildContinuousDailyRows(startDate, endDate, data), [startDate, endDate, data]);
+  const rows = useMemo(() => sortRows(dailyRows, sort), [dailyRows, sort]);
 
   const toggleSort = (key: SortKey) => {
     setSort((current) =>
@@ -53,7 +53,7 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
           variant="outline"
           size="sm"
           className="h-7 gap-1 text-xs"
-          onClick={() => exportCSV(csvRows, t)}
+          onClick={() => exportCSV(sortRows(dailyRows, { key: "date", direction: "asc" }), t)}
         >
           <Download className="h-3 w-3" />
           {t("reports.dailyBreakdown.csv")}

@@ -213,7 +213,13 @@ async def test_account_window_projections_require_accounts_read(
 ) -> None:
     _use_principal(app_instance, monkeypatch, _principal_with_only(dashboard__read=Scope.ALL))
 
-    for path in ("/api/dashboard/overview", "/api/dashboard/projections", "/api/usage/summary", "/api/usage/window"):
+    for path in (
+        "/api/dashboard/overview",
+        "/api/dashboard/usage-sync",
+        "/api/dashboard/projections",
+        "/api/usage/summary",
+        "/api/usage/window",
+    ):
         _assert_permission_required(await async_client.get(path), Permission.ACCOUNTS_READ)
 
     response = await async_client.get("/api/models")

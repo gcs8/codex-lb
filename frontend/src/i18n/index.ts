@@ -1,21 +1,26 @@
-import i18n from "i18next";
+import i18n, { type BackendModule } from "i18next";
 import LanguageDetector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 
 import en from "./locales/en.json";
-import ko from "./locales/ko.json";
-import zhCN from "./locales/zh-CN.json";
 
 export const SUPPORTED_LANGUAGES = ["en", "zh-CN", "ko"] as const;
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
 export const LANGUAGE_STORAGE_KEY = "codex-lb-language";
 
-const resources = {
-  en: { translation: en },
-  "zh-CN": { translation: zhCN },
-  ko: { translation: ko },
-} as const;
+const localeBackend: BackendModule = {
+  type: "backend",
+  init() {},
+  read(language, _namespace, callback) {
+    if (language !== "ko" && language !== "zh-CN") {
+      callback(null, en);
+      return;
+    }
+    const load = language === "ko" ? import("./locales/ko.json") : import("./locales/zh-CN.json");
+    void load.then(({ default: messages }) => callback(null, messages), (error: Error) => callback(error, false));
+  },
+};
 
 export function normalizeSupportedLanguage(lng: string | null | undefined): SupportedLanguage {
   if (!lng) {
@@ -39,10 +44,12 @@ export function normalizeSupportedLanguage(lng: string | null | undefined): Supp
 }
 
 void i18n
+  .use(localeBackend)
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
-    resources,
+    resources: { en: { translation: en } },
+    partialBundledLanguages: true,
     supportedLngs: [...SUPPORTED_LANGUAGES],
     fallbackLng: "en",
     load: "currentOnly",

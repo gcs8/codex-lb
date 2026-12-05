@@ -6,10 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StatusBar, type StatusBarProps } from "@/components/layout/status-bar";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import i18n from "@/i18n";
-import {
-  createDashboardOverview,
-  createDashboardSettings,
-} from "@/test/mocks/factories";
+import { createDashboardSettings } from "@/test/mocks/factories";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { formatTimeLong } from "@/utils/formatters";
 import { server } from "@/test/mocks/server";
@@ -46,12 +43,8 @@ describe("StatusBar", () => {
   it("shows ready service independently from stale usage", async () => {
     server.use(
       http.get("/health/ready", () => HttpResponse.json({ status: "ok" })),
-      http.get("/api/dashboard/overview", () =>
-        HttpResponse.json(
-          createDashboardOverview({
-            lastSyncAt: new Date(Date.now() - 120_000).toISOString(),
-          }),
-        ),
+      http.get("/api/dashboard/usage-sync", () =>
+        HttpResponse.json({ lastSyncAt: new Date(Date.now() - 120_000).toISOString() }),
       ),
     );
 
@@ -66,12 +59,8 @@ describe("StatusBar", () => {
       http.get("/health/ready", () =>
         HttpResponse.json({ detail: "Service unavailable" }, { status: 503 }),
       ),
-      http.get("/api/dashboard/overview", () =>
-        HttpResponse.json(
-          createDashboardOverview({
-            lastSyncAt: new Date().toISOString(),
-          }),
-        ),
+      http.get("/api/dashboard/usage-sync", () =>
+        HttpResponse.json({ lastSyncAt: new Date().toISOString() }),
       ),
     );
 
@@ -85,8 +74,8 @@ describe("StatusBar", () => {
     const lastSyncAt = "2026-08-09T14:30:45.000Z";
     server.use(
       http.get("/health/ready", () => HttpResponse.json({ status: "ok" })),
-      http.get("/api/dashboard/overview", () =>
-        HttpResponse.json(createDashboardOverview({ lastSyncAt })),
+      http.get("/api/dashboard/usage-sync", () =>
+        HttpResponse.json({ lastSyncAt }),
       ),
     );
     useDateDisplayFormatStore.setState({ dateDisplayFormat: "default" });
@@ -107,21 +96,19 @@ describe("StatusBar", () => {
   });
 
   it("shows checking while readiness is pending without blocking usage status", async () => {
+    const overview = vi.fn(() => HttpResponse.json({}));
     let resolveReadiness!: () => void;
     const pendingReadiness = new Promise<void>((resolve) => {
       resolveReadiness = resolve;
     });
     server.use(
+      http.get("/api/dashboard/overview", overview),
       http.get("/health/ready", async () => {
         await pendingReadiness;
         return HttpResponse.json({ status: "ok" });
       }),
-      http.get("/api/dashboard/overview", () =>
-        HttpResponse.json(
-          createDashboardOverview({
-            lastSyncAt: new Date().toISOString(),
-          }),
-        ),
+      http.get("/api/dashboard/usage-sync", () =>
+        HttpResponse.json({ lastSyncAt: new Date().toISOString() }),
       ),
     );
 
@@ -129,6 +116,7 @@ describe("StatusBar", () => {
 
     expect(await screen.findByText("Synced")).toBeInTheDocument();
     expect(screen.getByText("Checking")).toBeInTheDocument();
+    expect(overview).not.toHaveBeenCalled();
 
     await act(async () => {
       resolveReadiness();

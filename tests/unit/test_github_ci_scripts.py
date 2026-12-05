@@ -145,3 +145,22 @@ def test_rust_workspace_paths_trigger_docker_build(path: str, tmp_path: Path, mo
 
     assert detect_changed_areas.main() == 0
     assert {"docker=true", "backend=true", "rust=true"} <= set(output.read_text().splitlines())
+
+
+def test_shards_weight_parameter_products_and_migrations(tmp_path, monkeypatch) -> None:
+    shards = _load_script_module("pytest_shards")
+    monkeypatch.setattr(shards, "REPO_ROOT", tmp_path)
+    source = """
+CASES = [1, 2, 3]
+@pytest.mark.parametrize("x", CASES)
+class TestCases:
+    @pytest.mark.parametrize("y", (True, False))
+    async def test_product(self, x, y): ...
+def test_plain(): ...
+"""
+    normal = Path("test_values.py")
+    migration = Path("test_values_migration.py")
+    for path in (normal, migration):
+        (tmp_path / path).write_text(source)
+    assert shards.file_weight(normal) == 7
+    assert shards.file_weight(migration) > shards.file_weight(normal)

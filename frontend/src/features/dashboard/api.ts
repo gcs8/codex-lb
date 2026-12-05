@@ -61,6 +61,12 @@ export function getDashboardOverview(params: DashboardOverviewParams = {}) {
   return get(`${DASHBOARD_PATH}/overview?${query.toString()}`, DashboardOverviewSchema);
 }
 
+const UsageSyncSchema = DashboardOverviewSchema.pick({ lastSyncAt: true });
+
+export function getDashboardUsageSync() {
+  return get(`${DASHBOARD_PATH}/usage-sync`, UsageSyncSchema);
+}
+
 export function getDashboardProjections() {
   return get(`${DASHBOARD_PATH}/projections`, DashboardProjectionsSchema);
 }
