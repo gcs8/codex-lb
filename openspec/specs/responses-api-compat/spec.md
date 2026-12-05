@@ -1125,6 +1125,32 @@ The proxy MUST configure direct and routed upstream Responses WebSocket transpor
 - **THEN** its idle timeout and the derived upstream ping/pong liveness window use 45 seconds
 - **AND** connections accepted before the change keep the value they were bound with
 
+### Requirement: Idle upstream loss invalidates the Codex downstream transport
+When an ordinary Codex WebSocket upstream ends after completed work and there are no pending or replay-owned requests, the proxy MUST close the downstream with reconnect code 1012 and retire only the continuity anchor belonging to that physical upstream. It MUST NOT silently attach a later delta to a new physical upstream. Durable account ownership MUST remain unchanged. Active request termination and public OpenAI-compatible WebSocket behavior MUST retain their existing contracts.
+
+#### Scenario: Completed upstream disappears
+- **WHEN** an upstream closes or fails after a completed Codex response with no pending request
+- **THEN** the downstream receives close code 1012 before a subsequent turn
+- **AND** a full-context reconnect does not receive an injected anchor from the lost socket
+
+#### Scenario: Preparation overlaps the idle close
+- **WHEN** a new turn is received but request preparation or admission has not completed when the idle close commits
+- **THEN** that turn MUST NOT be dispatched upstream after the downstream reconnect notification
+- **AND** its reservation and admission ownership MUST be finalized
+
+#### Scenario: A downstream send overlaps the idle close
+- **WHEN** a downstream disconnect or a late validation error overlaps the idle reconnect notification
+- **THEN** the proxy MUST finish cleanup without propagating a downstream disconnect or send-after-close error
+- **AND** the idle loss MUST NOT penalize the account
+
+#### Scenario: Another connection owns the newer anchor
+- **WHEN** an idle upstream ends after another connection has established the shared continuity anchor
+- **THEN** the newer connection's anchor remains intact
+
+#### Scenario: Active work or public route
+- **WHEN** an upstream ends while work is pending, replay-owned, or on the public OpenAI-compatible route
+- **THEN** its existing terminal and replay behavior is preserved
+
 ### Requirement: Upstream websocket drops penalize affected accounts
 
 When an upstream websocket closes while one or more streamed response requests
@@ -11093,10 +11119,11 @@ Retaining ingress MUST NOT change account ownership, explicit caller, file, MCP 
 
 - **GIVEN** the first turn has completed on an upstream connection
 - **AND** the next valid create has left the downstream transport but has not entered request preparation
-- **WHEN** a poll deadline and upstream clean close occur in either coordinated order
+- **WHEN** a poll deadline and upstream clean close occur in either coordinated order on `/v1/responses` (where clean idle close preserves the downstream connection)
 - **THEN** the same receive owner retains the queued frame
 - **AND** the next turn is dispatched once through its correct fresh owner and connection or receives the existing documented terminal error
 - **AND** no frame is lost and no old owner settles the new turn
+- **AND** on `/backend-api/codex/responses` after a completed response, idle upstream loss instead closes the downstream with code `1012` and joins the remaining receive owner at teardown without creating a second reservation or upstream dispatch
 
 #### Scenario: Cancellation while a receive is blocked
 
