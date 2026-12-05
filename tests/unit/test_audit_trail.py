@@ -240,3 +240,63 @@ async def test_get_audit_logs_returns_entries(async_client) -> None:
     assert payload[0]["action"] == "settings_changed"
     assert payload[0]["details"] == {"changed_fields": ["routing_strategy"]}
     assert payload[0]["requestId"] == "audit-1"
+
+
+@pytest.mark.asyncio
+async def test_direct_audit_inherits_request_id_and_omits_compound_credentials(db_setup):
+    from app.core.utils.request_id import reset_request_id, set_request_id
+
+    marker = set_request_id("audit-update")
+    try:
+        await audit_service_module.AuditService.log(
+            "metadata_updated",
+            details={
+                "client_SECRET_value": "private",
+                "myTokenHint": "private",
+                "priorPassword": "private",
+                "provider_api_key_hint": "private",
+                "proxyAuthorization": "private",
+                "phase": "ready",
+            },
+        )
+    finally:
+        reset_request_id(marker)
+    row = await _wait_for_audit_log("metadata_updated")
+    assert row.request_id == "audit-update"
+    assert json.loads(row.details or "{}") == {"phase": "ready"}
+
+
+@pytest.mark.asyncio
+async def test_async_audit_has_finite_admission(monkeypatch):
+    events = []
+
+    async def write(event):
+        events.append(event.action)
+
+    monkeypatch.setattr(audit_service_module, "_MAX_AUDIT_TASKS", 1)
+    monkeypatch.setattr(audit_service_module, "_write_audit_log", write)
+    for action in ("first", "second"):
+        audit_service_module.AuditService.log_async(action)
+    assert await audit_service_module.drain_audit_log_tasks(1)
+    assert events == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_audit_database_write_uses_background_session(db_setup, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.db.session import get_background_session
+
+    used = []
+
+    @asynccontextmanager
+    async def background():
+        async with get_background_session() as session:
+            used.append(session)
+            yield session
+
+    monkeypatch.setattr(audit_service_module, "get_background_session", background)
+    audit_service_module.AuditService.log_async("session_selected")
+    assert await audit_service_module.drain_audit_log_tasks(2)
+    assert len(used) == 1
+    assert (await _wait_for_audit_log("session_selected")).action == "session_selected"

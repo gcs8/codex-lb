@@ -67,3 +67,33 @@ def test_invalid_ttl_rejected() -> None:
 def teardown_module(_module: object) -> None:
     """Reset the singleton so other test modules see the default state."""
     reset_firewall_ip_cache_for_testing()
+
+
+@pytest.mark.asyncio
+async def test_firewall_cache_evicts_oldest_decision_after_refresh():
+    cache = FirewallIPCache(max_entries=2)
+    await cache.set("192.0.2.1", True)
+    await cache.set("192.0.2.2", True)
+    await cache.set("192.0.2.1", False)
+    await cache.set("192.0.2.3", True)
+    assert await cache.is_allowed("192.0.2.1") is False
+    assert await cache.is_allowed("192.0.2.2") is None
+    assert await cache.is_allowed("192.0.2.3") is True
+
+
+@pytest.mark.asyncio
+async def test_firewall_fill_releases_expired_decisions(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core.cache import bounded
+
+    now = 0
+    monkeypatch.setattr(bounded, "time", SimpleNamespace(monotonic=lambda: now))
+    cache = FirewallIPCache(ttl_seconds=5, max_entries=3)
+    await cache.set("192.0.2.1", True)
+    now = 3
+    await cache.set("192.0.2.2", False)
+    now = 5
+    await cache.set("192.0.2.3", True)
+    assert set(cache._cache) == {"192.0.2.2", "192.0.2.3"}
+    assert await cache.is_allowed("192.0.2.2") is False

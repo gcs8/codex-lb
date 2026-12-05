@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import re
-import time
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -40,6 +39,7 @@ from app.core.auth.api_key_cache import invalidate_api_keys
 from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.providers import ExternalIdentity
+from app.core.cache.bounded import ExpiringEntries
 from app.core.utils.time import utcnow
 from app.db.models import (
     COMPAT_ADMIN_USERNAME,
@@ -627,26 +627,26 @@ class IdentityResolutionCache:
     identity from spending a database round-trip and an audit row per request.
     """
 
-    def __init__(self, *, ttl_seconds: float = 5.0) -> None:
+    def __init__(self, *, ttl_seconds: float = 5.0, max_entries: int = 4096) -> None:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
         self._ttl_seconds = ttl_seconds
-        self._entries: dict[tuple[str, str, str], tuple[Resolution, float]] = {}
+        self._entries = ExpiringEntries[tuple[str, str, str], Resolution](max_entries)
+        self._generation = 0
         self._lock = anyio.Lock()
 
     async def resolve(
         self, identity: ExternalIdentity, provider: DashboardAuthProvider, *, actor_ip: str | None
     ) -> Resolution:
         key = (identity.provider, identity.provider_key, identity.subject)
-        now = time.monotonic()
-        entry = self._entries.get(key)
-        if entry is not None and now - entry[1] < self._ttl_seconds:
+        entry = self._entries.lookup(key)
+        if entry is not None:
             return entry[0]
         async with self._lock:
-            now = time.monotonic()
-            entry = self._entries.get(key)
-            if entry is not None and now - entry[1] < self._ttl_seconds:
+            entry = self._entries.lookup(key)
+            if entry is not None:
                 return entry[0]
+            generation = self._generation
             async with SessionLocal() as session:
                 resolver = IdentityResolver(
                     DashboardUsersRepository(session),
@@ -654,10 +654,12 @@ class IdentityResolutionCache:
                     RoleMappingsRepository(session),
                 )
                 result = await resolver.resolve(identity, provider, actor_ip=actor_ip)
-            self._entries[key] = (result, now)
+            if generation == self._generation:
+                self._entries.store(key, result, self._ttl_seconds)
             return result
 
     def clear(self) -> None:
+        self._generation += 1
         self._entries.clear()
 
 

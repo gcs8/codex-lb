@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from httpx import ASGITransport, AsyncClient
 
 from app.core.middleware.request_id import add_request_id_middleware
@@ -84,3 +84,24 @@ async def test_request_id_middleware_uses_distinct_server_scopes_for_duplicate_c
     assert second.headers["x-request-id"] == "duplicate-client-id"
     assert request_ids == ["duplicate-client-id", "duplicate-client-id"]
     assert len(set(scope_ids)) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("candidate", [b"x" * 101, b"id" + bytes([31])])
+async def test_request_id_context_and_echo_use_bounded_visible_ascii(candidate):
+    app = FastAPI()
+    add_request_id_middleware(app)
+
+    @app.get("/health")
+    async def echo(request: Request):
+        return {
+            "context": get_request_id(),
+            "forwarded": request.headers.get("x-request-id"),
+            "legacy": request.headers.get("request-id"),
+        }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://service.test") as client:
+        response = await client.get("/health", headers=[(b"x-request-id", candidate), (b"request-id", candidate)])
+    echoed = response.headers["x-request-id"]
+    assert response.json() == {"context": echoed, "forwarded": echoed, "legacy": None}
+    assert echoed.isascii() and echoed.isprintable() and 0 < len(echoed) <= 100

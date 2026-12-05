@@ -59,7 +59,7 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def atomic_write_text(path: str | Path, text: str, *, mode: int = 0o644) -> None:
+def atomic_write_text(path: str | Path, text: str, *, mode: int = 0o600) -> None:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -88,7 +88,7 @@ def atomic_write_json(
     path: str | Path,
     value: Mapping[str, Any],
     *,
-    mode: int = 0o644,
+    mode: int = 0o600,
 ) -> None:
     atomic_write_text(
         path,

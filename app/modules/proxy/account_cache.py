@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import anyio
 from sqlalchemy import select
 
+from app.core.cache.bounded import ExpiringEntries
 from app.core.cache.invalidation import (
     NAMESPACE_ACCOUNT_ROUTING,
     NAMESPACE_ACCOUNT_SELECTION,
@@ -34,14 +33,8 @@ _AssignedAccountsKey = tuple[str, ...] | None
 _CacheKey = tuple[str | None, str | None, str | None, str, _AssignedAccountsKey]
 
 
-@dataclass(slots=True)
-class _CachedSelectionInputs:
-    data: SelectionInputs
-    expires_at: float
-
-
 class AccountSelectionCache:
-    def __init__(self, ttl_seconds: int | None = None) -> None:
+    def __init__(self, ttl_seconds: int | None = None, *, max_entries: int = 256) -> None:
         if ttl_seconds is None:
             import sys
 
@@ -49,7 +42,7 @@ class AccountSelectionCache:
         if ttl_seconds < 0:
             raise ValueError("ttl_seconds must be non-negative")
         self._ttl_seconds = ttl_seconds
-        self._cache: dict[_CacheKey, _CachedSelectionInputs] = {}
+        self._cache: ExpiringEntries[_CacheKey, SelectionInputs] = ExpiringEntries(max_entries)
         self._lock = anyio.Lock()
         self._generation: int = 0
 
@@ -60,12 +53,8 @@ class AccountSelectionCache:
     async def get(self, key: _CacheKey = (None, None, None, "", None)) -> SelectionInputs | None:
         if self._ttl_seconds == 0:
             return None
-        entry = self._cache.get(key)
-        if entry is None:
-            return None
-        if time.monotonic() >= entry.expires_at:
-            return None
-        return entry.data
+        entry = self._cache.lookup(key)
+        return entry[0] if entry is not None else None
 
     async def set(
         self,
@@ -75,12 +64,9 @@ class AccountSelectionCache:
         generation: int | None = None,
     ) -> None:
         async with self._lock:
-            if generation is not None and generation != self._generation:
+            if self._ttl_seconds == 0 or (generation is not None and generation != self._generation):
                 return
-            self._cache[key] = _CachedSelectionInputs(
-                data=data,
-                expires_at=time.monotonic() + self._ttl_seconds,
-            )
+            self._cache.store(key, data, self._ttl_seconds)
 
     def invalidate(self, *, propagate: bool = True) -> None:
         """Invalidate the local cache and, unless ``propagate`` is False, enqueue a

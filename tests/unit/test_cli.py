@@ -561,3 +561,17 @@ def test_utc_default_formatter_formats_without_converter_binding_error():
     record.created = 0.0
 
     assert formatter.format(record) == "1970-01-01T00:00:00Z hello"
+
+
+def test_cli_passes_selected_host_to_the_metrics_listener(monkeypatch):
+    import os
+
+    monkeypatch.setenv("HOST", "192.0.2.10")
+    hosts = []
+
+    def record(_app, **options):
+        hosts.extend((options["host"], os.environ["HOST"]))
+
+    monkeypatch.setattr(cli, "_run_server", record)
+    cli.main(["--host", "192.0.2.11"])
+    assert hosts == ["192.0.2.11", "192.0.2.11"]

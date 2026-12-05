@@ -14,6 +14,7 @@ import time
 
 import anyio
 
+from app.core.cache.bounded import ExpiringEntries
 from app.core.cache.invalidation import NAMESPACE_DASHBOARD_USERS, get_cache_invalidation_poller
 from app.db.models import DashboardUser
 from app.db.session import SessionLocal
@@ -34,64 +35,62 @@ __all__ = [
 
 
 class DashboardUsersCache:
-    def __init__(self, *, ttl_seconds: float = 5.0) -> None:
+    def __init__(self, *, ttl_seconds: float = 5.0, max_entries: int = 4096) -> None:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
         self._ttl_seconds = ttl_seconds
-        self._users_by_id: dict[str, tuple[DashboardUser | None, float]] = {}
-        self._users_by_username: dict[str, tuple[DashboardUser | None, float]] = {}
+        self._users_by_id: ExpiringEntries[str, DashboardUser | None] = ExpiringEntries(max_entries)
+        self._users_by_username: ExpiringEntries[str, DashboardUser | None] = ExpiringEntries(max_entries)
         self._state: tuple[LocalAuthState, float] | None = None
-        self._lock = anyio.Lock()
+        self._state_lock = anyio.Lock()
+        self._user_locks = tuple(anyio.Lock() for _ in range(32))
+        self._generation = 0
 
     def _fresh(self, cached_at: float, now: float) -> bool:
         return now - cached_at < self._ttl_seconds
 
     async def get_user(self, user_id: str) -> DashboardUser | None:
-        now = time.monotonic()
-        entry = self._users_by_id.get(user_id)
-        if entry is not None and self._fresh(entry[1], now):
-            return entry[0]
-        async with self._lock:
-            now = time.monotonic()
-            entry = self._users_by_id.get(user_id)
-            if entry is not None and self._fresh(entry[1], now):
-                return entry[0]
-            async with SessionLocal() as session:
-                user = await DashboardUsersRepository(session).get_by_id(user_id)
-            self._users_by_id[user_id] = (user, now)
-            return user
+        return await self._lookup_user(user_id, by_username=False)
 
     async def get_user_by_username(self, normalized_username: str) -> DashboardUser | None:
-        now = time.monotonic()
-        entry = self._users_by_username.get(normalized_username)
-        if entry is not None and self._fresh(entry[1], now):
+        return await self._lookup_user(normalized_username, by_username=True)
+
+    async def _lookup_user(self, key: str, *, by_username: bool) -> DashboardUser | None:
+        entries = self._users_by_username if by_username else self._users_by_id
+        entry = entries.lookup(key)
+        if entry is not None:
             return entry[0]
-        async with self._lock:
-            now = time.monotonic()
-            entry = self._users_by_username.get(normalized_username)
-            if entry is not None and self._fresh(entry[1], now):
+        async with self._user_locks[hash((by_username, key)) % len(self._user_locks)]:
+            entry = entries.lookup(key)
+            if entry is not None:
                 return entry[0]
+            generation = self._generation
             async with SessionLocal() as session:
-                user = await DashboardUsersRepository(session).get_by_username(normalized_username)
-            self._users_by_username[normalized_username] = (user, now)
+                repo = DashboardUsersRepository(session)
+                user = await (repo.get_by_username(key) if by_username else repo.get_by_id(key))
+            if generation == self._generation:
+                entries.store(key, user, self._ttl_seconds)
             return user
 
     async def local_auth_state(self) -> LocalAuthState:
         now = time.monotonic()
         if self._state is not None and self._fresh(self._state[1], now):
             return self._state[0]
-        async with self._lock:
+        async with self._state_lock:
             now = time.monotonic()
             if self._state is not None and self._fresh(self._state[1], now):
                 return self._state[0]
+            generation = self._generation
             async with SessionLocal() as session:
                 state = await DashboardUsersRepository(session).local_auth_state()
-            self._state = (state, now)
+            if generation == self._generation:
+                self._state = (state, now)
             return state
 
     def clear(self) -> None:
         """Drop every cached entry without touching the invalidation bus (tests, pollers)."""
 
+        self._generation += 1
         self._users_by_id.clear()
         self._users_by_username.clear()
         self._state = None
@@ -105,8 +104,7 @@ class DashboardUsersCache:
         callback registers ``propagate=False`` so a remote bump never re-bumps.
         """
 
-        async with self._lock:
-            self.clear()
+        self.clear()
         if propagate:
             poller = get_cache_invalidation_poller()
             if poller is not None:

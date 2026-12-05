@@ -159,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     port = _parse_server_port(args.port)
     timeout_keep_alive = _parse_server_timeout_keep_alive(args.timeout_keep_alive)
     ws_max_size = _parse_server_ws_max_size(args.ws_max_size)
+    os.environ["HOST"] = args.host
     os.environ["PORT"] = str(port)
 
     _run_server(

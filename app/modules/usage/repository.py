@@ -113,6 +113,7 @@ class _BulkHistoryCacheEntry:
     rows_by_account: dict[str, list[UsageHistorySnapshot]]
 
 
+_BULK_HISTORY_SQLITE_MAX_ENTRIES = 64
 _BULK_HISTORY_SQLITE_CACHE: dict[tuple[str, tuple[str, ...], str], _BulkHistoryCacheEntry] = {}
 _BULK_HISTORY_SQLITE_CACHE_LOCK = RLock()
 _EMPTY_BULK_HISTORY_DIGEST = sha256().hexdigest()
@@ -477,6 +478,8 @@ def _bulk_history_since_sqlite(
                 metadata=metadata,
                 rows_by_account=grouped,
             )
+            if len(_BULK_HISTORY_SQLITE_CACHE) > _BULK_HISTORY_SQLITE_MAX_ENTRIES:
+                del _BULK_HISTORY_SQLITE_CACHE[next(iter(_BULK_HISTORY_SQLITE_CACHE))]
             return _clone_filtered_history(grouped, since)
 
 

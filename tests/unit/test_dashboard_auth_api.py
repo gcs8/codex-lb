@@ -389,12 +389,14 @@ async def test_password_change_reissued_cookie_never_outlives_the_replaced_sessi
             session=object(),
         ),
     )
+    limiter = _limiter()
     store = _store()
     settings_cache = SimpleNamespace(
         get=AsyncMock(return_value=SimpleNamespace(dashboard_session_ttl_seconds=7200)), invalidate=AsyncMock()
     )
     runtime = _runtime_settings()
     with (
+        patch("app.modules.dashboard_auth.api.get_password_rate_limiter", return_value=limiter),
         patch("app.modules.dashboard_auth.api.time", return_value=now),
         patch("app.core.auth.dashboard_session_ttl._get_settings", return_value=runtime),
         patch("app.core.request_locality.get_settings", return_value=runtime),
@@ -413,3 +415,4 @@ async def test_password_change_reissued_cookie_never_outlives_the_replaced_sessi
     assert "Max-Age=600" in response.headers["set-cookie"]
     assert store.create_user_session.call_args.kwargs["ttl_seconds"] == 600
     change.assert_awaited_once()
+    limiter.check_and_increment.assert_awaited_once_with("password_management:203.0.113.10", context.session)

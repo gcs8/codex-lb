@@ -249,6 +249,7 @@ from app.modules.proxy.load_balancer import (
     effective_account_concurrency_caps,
     effective_routing_tunables,
 )
+from app.modules.proxy.response_create_limit import write_guarded_response_dump
 from app.modules.proxy.tool_call_dedupe import (
     dedupe_replayed_side_effect_input_items,
 )
@@ -440,7 +441,8 @@ async def _send_http_bridge_request_text_with_archive_id(
     # Operation metadata is added after the initial payload sizing pass. Check
     # the exact frame that will cross the websocket so the metadata cannot
     # push an otherwise-valid response.create over the upstream limit.
-    _enforce_http_bridge_response_create_text_size(request_state, text_data)
+    async with write_guarded_response_dump():
+        _enforce_http_bridge_response_create_text_size(request_state, text_data)
     if on_send_started is not None:
         on_send_started()
     token = set_request_id(request_state.archive_request_id)
@@ -988,7 +990,8 @@ class _HTTPBridgeRequestSubmitMixin:
         if updated_text == text_data:
             return text_data
         request_state.request_text = updated_text
-        _enforce_response_create_size_limit(request_state)
+        async with write_guarded_response_dump():
+            _enforce_response_create_size_limit(request_state)
         return updated_text
 
     async def _submit_http_bridge_request(
@@ -1315,7 +1318,8 @@ class _HTTPBridgeRequestSubmitMixin:
         # Account installation metadata is part of the final upstream frame.
         # Apply and size-check it before recording the operation so a local
         # payload-too-large rejection cannot leave a submitted retry fence.
-        text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
+        async with write_guarded_response_dump():
+            text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
         record_operation = getattr(self._durable_bridge, "record_operation", None)
         if (
             callable(record_operation)
@@ -1355,7 +1359,8 @@ class _HTTPBridgeRequestSubmitMixin:
             # rejection before ``send_text`` leaves a submitted ledger row
             # that fences every identical retry as an unknown in-flight turn.
             operation_tagged_text = _text_with_operation_id(text_data, operation_id)
-            _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
+            async with write_guarded_response_dump():
+                _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
             try:
                 get_operation_by_fingerprint = getattr(self._durable_bridge, "get_operation_by_fingerprint", None)
                 get_operation = getattr(self._durable_bridge, "get_operation", None)
@@ -1418,7 +1423,8 @@ class _HTTPBridgeRequestSubmitMixin:
                             operation_fingerprint,
                         )
                         operation_tagged_text = _text_with_operation_id(text_data, operation_id)
-                        _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
+                        async with write_guarded_response_dump():
+                            _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
                         existing_operation = await lookup_operation()
                         continue
 
@@ -1471,7 +1477,8 @@ class _HTTPBridgeRequestSubmitMixin:
                                     operation_fingerprint,
                                 )
                                 operation_tagged_text = _text_with_operation_id(text_data, operation_id)
-                                _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
+                                async with write_guarded_response_dump():
+                                    _enforce_http_bridge_response_create_text_size(request_state, operation_tagged_text)
                                 existing_operation = await lookup_operation()
                                 continue
                     break
@@ -1636,7 +1643,8 @@ class _HTTPBridgeRequestSubmitMixin:
                 counted_in_queue=False,
             )
 
-        text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
+        async with write_guarded_response_dump():
+            text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
         if request_state.response_id is not None or request_state.response_event_count > 0:
             await _cleanup_unsubmitted_recovery_claim()
             _log_http_bridge_event(
@@ -1740,7 +1748,8 @@ class _HTTPBridgeRequestSubmitMixin:
                             502,
                             openai_error("upstream_unavailable", "HTTP responses session bridge is closed"),
                         )
-        text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
+        async with write_guarded_response_dump():
+            text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
         request_state.session_previous_gap_ms = int(max(0.0, request_state.started_at - session.last_used_at) * 1000)
         gate_acquired = False
         request_enqueued = False
@@ -1868,7 +1877,8 @@ class _HTTPBridgeRequestSubmitMixin:
         try:
             _copy_websocket_route_metadata_from_session(request_state, session)
             text_data = await self._inline_http_bridge_image_urls(text_data, request_state)
-            text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
+            async with write_guarded_response_dump():
+                text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
             self._start_request_state_api_key_reservation_heartbeat(
                 request_state,
                 api_key=request_state.api_key,
@@ -3683,11 +3693,12 @@ class _HTTPBridgeRequestSubmitMixin:
                 require_preferred_account=request_state.file_required_preferred_account,
             )
             if send_request:
-                retry_text_data = self._http_bridge_text_with_account_installation_id(
-                    session,
-                    request_state,
-                    retry_text_data,
-                )
+                async with write_guarded_response_dump():
+                    retry_text_data = self._http_bridge_text_with_account_installation_id(
+                        session,
+                        request_state,
+                        retry_text_data,
+                    )
                 if using_fresh_replay:
                     _bind_http_bridge_proxy_injected_anchor(
                         self,
@@ -4140,7 +4151,8 @@ class _HTTPBridgeRequestSubmitMixin:
                     request_state.response_create_admission = None
                     await self._release_request_state_account_response_create_lease(request_state)
                     return False
-            request_text = self._http_bridge_text_with_account_installation_id(session, request_state, request_text)
+            async with write_guarded_response_dump():
+                request_text = self._http_bridge_text_with_account_installation_id(session, request_state, request_text)
             await _send_http_bridge_request_text_with_archive_id(session, request_state, request_text, clock=clock)
             session.last_used_at = clock.monotonic()
             request_state.clean_close_retry_result = True
@@ -4254,7 +4266,8 @@ class _HTTPBridgeRequestSubmitMixin:
                 ),
                 require_preferred_account=bound_to_current_account,
             )
-            request_text = self._http_bridge_text_with_account_installation_id(session, request_state, request_text)
+            async with write_guarded_response_dump():
+                request_text = self._http_bridge_text_with_account_installation_id(session, request_state, request_text)
             await _send_http_bridge_request_text_with_archive_id(session, request_state, request_text, clock=clock)
             session.last_used_at = clock.monotonic()
             return "retried"
@@ -4446,7 +4459,8 @@ class _HTTPBridgeRequestSubmitMixin:
                         ),
                     )
                 operation_rebound_for_retry = True
-            retry_text = self._http_bridge_text_with_account_installation_id(session, request_state, retry_text)
+            async with write_guarded_response_dump():
+                retry_text = self._http_bridge_text_with_account_installation_id(session, request_state, retry_text)
             await _send_http_bridge_request_text_with_archive_id(
                 session,
                 request_state,

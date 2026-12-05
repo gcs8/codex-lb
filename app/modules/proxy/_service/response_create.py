@@ -3,11 +3,15 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import os
 import re
 import sys
+import threading
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
+from contextlib import ExitStack
+from copy import copy, deepcopy
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -18,6 +22,7 @@ from app.core.clients.proxy import (
     _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE,
     CODEX_INSTALLATION_ID_HEADER,
     UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
+    ImageFetchSession,
     ProxyResponseError,
     _agent_control_tool_output_occurrences,
     _finalize_responses_lite_reasoning_context,
@@ -44,6 +49,7 @@ from app.modules.proxy._service.support import (
     _PENDING_TOOL_CALL_OUTPUT_ITEM_TYPES,
     _WebSocketRequestState,
 )
+from app.modules.proxy.response_create_limit import ResponseCreateTooLarge
 
 logger = logging.getLogger("app.modules.proxy.service")
 T = TypeVar("T")
@@ -59,6 +65,7 @@ _RESPONSE_CREATE_DUMP_SUFFIX = ".response-create.json.gz"
 _RESPONSE_CREATE_META_SUFFIX = ".meta.json"
 _RESPONSE_CREATE_DUMP_SHA_SLUG_LEN = 16
 _RESPONSE_CREATE_DUMP_MAX_PAIRS = 20
+_DUMP_LOCK = threading.Lock()
 _RESPONSE_CREATE_COMPATIBILITY_METADATA_HEADERS = (
     "x-codex-turn-metadata",
     "x-openai-subagent",
@@ -583,24 +590,21 @@ def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -
     if payload_size <= max_bytes:
         return
 
+    writer = _service_global_or("_write_response_create_dump", _write_response_create_dump)
+    # A replay size check restores request_text while the error unwinds.
+    state = copy(request_state)
     payload = _response_create_too_large_error_envelope(payload_size, max_bytes)
-    error = payload["error"]
-    write_response_create_dump = _service_global_or("_write_response_create_dump", _write_response_create_dump)
-    write_response_create_dump(
-        request_state,
-        account_id_value=None,
-        error_code=cast(str, error.get("code") or "payload_too_large"),
-        error_message=error.get("message"),
-        log_prefix="guarded",
-    )
-    # 400, not 413: the Codex client surfaces 400 immediately as a non-retryable
-    # invalid request, while 413 burns five full-payload retries and then pins the
-    # session to HTTP transport.
-    raise ProxyResponseError(
-        400,
+    raise ResponseCreateTooLarge(
+        payload_size,
         payload,
-        failure_phase="validation",
-        failure_detail=f"response.create_bytes={payload_size}",
+        partial(
+            writer,
+            state,
+            account_id_value=None,
+            error_code="payload_too_large",
+            error_message=payload["error"].get("message"),
+            log_prefix="guarded",
+        ),
     )
 
 
@@ -639,6 +643,20 @@ def _write_response_create_dump(
     if not request_text:
         return False
 
+    with _DUMP_LOCK:
+        return _save_response_create_dump(
+            request_state, request_text, account_id_value, error_code, error_message, log_prefix
+        )
+
+
+def _save_response_create_dump(
+    request_state: _WebSocketRequestState,
+    request_text: str,
+    account_id_value: str | None,
+    error_code: str,
+    error_message: str | None,
+    log_prefix: str,
+) -> bool:
     payload_bytes = request_text.encode("utf-8")
     request_sha = sha256(payload_bytes).hexdigest()
     sha_slug = request_sha[:_RESPONSE_CREATE_DUMP_SHA_SLUG_LEN]
@@ -707,15 +725,34 @@ def _write_response_create_dump(
         },
     }
 
+    redacted = False
+
+    def redact_fields(fields: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        nonlocal redacted
+        for key, value in fields.items():
+            if _is_dump_credential(key):
+                fields[key] = "[redacted]"
+                redacted = True
+            elif isinstance(value, dict) and key.casefold().replace("_", "-") in {
+                "headers",
+                "http-headers",
+                "client-metadata",
+            }:
+                for name in value:
+                    if "token" in name.casefold():
+                        value[name] = "[redacted]"
+                        redacted = True
+        return fields
+
     try:
-        parsed_payload = json.loads(request_text)
-    except json.JSONDecodeError as exc:
-        meta["parse_error"] = str(exc)
+        parsed_payload = json.loads(request_text, object_hook=redact_fields)
+    except (ValueError, RecursionError):
+        logger.warning("Response dump omitted because the payload could not be decoded")
+        return False
+    if isinstance(parsed_payload, dict):
+        meta["summary"] = _summarize_response_create_payload(parsed_payload)
     else:
-        if isinstance(parsed_payload, dict):
-            meta["summary"] = _summarize_response_create_payload(parsed_payload)
-        else:
-            meta["summary"] = {"payload_type": type(parsed_payload).__name__}
+        meta["summary"] = {"payload_type": type(parsed_payload).__name__}
 
     max_pairs = _response_create_dump_max_pairs()
     # Trim any pre-existing over-cap backlog before the new write. If the volume
@@ -726,12 +763,18 @@ def _write_response_create_dump(
 
     try:
         dump_dir.mkdir(parents=True, exist_ok=True)
-        with gzip.open(dump_path, "wt", encoding="utf-8") as handle:
-            handle.write(request_text)
-        meta_path.write_text(
-            json.dumps(meta, ensure_ascii=True, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        with ExitStack() as cleanup:
+            with open(dump_path, "xb", opener=_private_opener) as raw:
+                cleanup.callback(dump_path.unlink, missing_ok=True)
+                with gzip.open(raw, "wt", encoding="utf-8") as handle:
+                    if redacted:
+                        json.dump(parsed_payload, handle, ensure_ascii=True, separators=(",", ":"))
+                    else:
+                        handle.write(request_text)
+            with open(meta_path, "x", encoding="utf-8", opener=_private_opener) as handle:
+                cleanup.callback(meta_path.unlink, missing_ok=True)
+                handle.write(json.dumps(meta, ensure_ascii=True, indent=2) + "\n")
+            cleanup.pop_all()
     except Exception:
         logger.exception(
             "Failed to dump %s response.create payload request_id=%s request_log_id=%s",
@@ -753,6 +796,19 @@ def _write_response_create_dump(
         len(payload_bytes),
     )
     return True
+
+
+def _private_opener(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def _is_dump_credential(key: str) -> bool:
+    name = key.casefold().replace("_", "-")
+    return (
+        "authorization" in name
+        or name.endswith(("-token", "api-key"))
+        or name in {"token", "cookie", "set-cookie", "accesstoken", "refreshtoken", "idtoken"}
+    )
 
 
 def _should_dump_oversized_response_create(error_code: str, error_message: str | None) -> bool:

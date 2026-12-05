@@ -8,6 +8,7 @@ admin preset, delegation subset checks, and the credential-required rule.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 import uuid
@@ -41,6 +42,7 @@ from app.db.models import (
     DashboardUserStatus,
 )
 from app.modules.dashboard_auth.repository import DashboardAuthRepository
+from app.modules.dashboard_auth.service import hash_password
 from app.modules.dashboard_roles.repository import DashboardRolesRepository
 from app.modules.dashboard_roles.service import resolve_assignable_role, resolve_role_grants
 from app.modules.dashboard_users.break_glass import (
@@ -903,7 +905,7 @@ class DashboardUsersService:
         token: str,
         *,
         username: str | None,
-        password_hash: str,
+        password: str,
         display_name: str | None,
         actor_ip: str | None,
     ) -> DashboardUser:
@@ -921,7 +923,7 @@ class DashboardUsersService:
                 user.username = normalized
             if display_name is not None:
                 user.display_name = _clean(display_name)
-            user.password_hash = password_hash
+            user.password_hash = await asyncio.to_thread(hash_password, password)
             user.status = DashboardUserStatus.ACTIVE.value
             user.last_login_at = utcnow()
             if not await self._repo.consume_invite(invite.id, token_hash=invite_token_hash(token), now=_now()):

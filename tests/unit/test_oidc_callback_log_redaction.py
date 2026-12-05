@@ -139,3 +139,13 @@ def test_a_callback_url_in_an_error_field_is_masked_too() -> None:
     from app.core.runtime_logging import _redact_log_value
 
     assert _redact_log_value(f"{CALLBACK}?code={CODE}") == f"{CALLBACK}?code=[REDACTED]"
+
+
+def test_callback_directory_form_retains_only_public_parameters():
+    line = _access_line(f"{CALLBACK}/?code={CODE}&state={STATE}&error=denied")
+    assert CODE not in line and STATE not in line
+    assert f"{CALLBACK}/?code=[REDACTED]&state=[REDACTED]&error=denied" in line
+
+
+def test_access_path_uses_printable_characters():
+    assert "section name" in _access_line("/section" + chr(31) + "name")

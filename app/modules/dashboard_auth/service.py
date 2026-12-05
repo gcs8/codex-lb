@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import secrets
@@ -756,7 +757,9 @@ class DashboardAuthService:
     # --- password ---
 
     async def setup_password(self, password: str, *, delegated: bool = False) -> DashboardUser:
-        user = await self._repository.create_first_admin(hash_password(password), delegated=delegated)
+        user = await self._repository.create_first_admin(
+            await asyncio.to_thread(hash_password, password), delegated=delegated
+        )
         if user is None:
             raise PasswordAlreadyConfiguredError("Password is already configured")
         return user
@@ -816,7 +819,8 @@ class DashboardAuthService:
 
         user = target.user
         stored_hash = user.password_hash if user is not None else None
-        matched = _check_password(password, stored_hash if stored_hash is not None else _dummy_password_hash())
+        verification_hash = stored_hash or await asyncio.to_thread(_dummy_password_hash)
+        matched = await asyncio.to_thread(_check_password, password, verification_hash)
         if user is None or stored_hash is None or not matched:
             username_is_valid = target.username is not None and is_valid_username(target.username)
             log_login_failed(
@@ -857,7 +861,7 @@ class DashboardAuthService:
         if current is None:
             AuditService.log_async("login_success", actor_ip=actor_ip, details={"method": "guest"}, actor=_GUEST_ACTOR)
             return GuestVerification(password_verified=False, guest_session_generation=generation)
-        if password is None or not _check_password(password, current):
+        if password is None or not await asyncio.to_thread(_check_password, password, current):
             log_login_failed(actor_ip, AuditAuthMethod.GUEST.value, "bad_password")
             raise InvalidCredentialsError("Invalid credentials")
         AuditService.log_async("login_success", actor_ip=actor_ip, details={"method": "guest"}, actor=_GUEST_ACTOR)
@@ -879,9 +883,11 @@ class DashboardAuthService:
 
         if user.password_hash is None:
             raise PasswordNotConfiguredError("Password is not configured")
-        if not _check_password(current_password, user.password_hash):
+        if not await asyncio.to_thread(_check_password, current_password, user.password_hash):
             raise InvalidCredentialsError("Invalid credentials")
-        rotated = await self._repository.rotate_user_password(user.id, hash_password(new_password))
+        rotated = await self._repository.rotate_user_password(
+            user.id, await asyncio.to_thread(hash_password, new_password)
+        )
         AuditService.log_async(
             "password_changed",
             actor_ip=actor_ip,
@@ -915,7 +921,7 @@ class DashboardAuthService:
 
         if user.password_hash is None:
             raise PasswordNotConfiguredError("Password is not configured")
-        if not _check_password(password, user.password_hash):
+        if not await asyncio.to_thread(_check_password, password, user.password_hash):
             raise InvalidCredentialsError("Invalid credentials")
         # Serialised with account mutations and invite acceptance: a pending
         # invite would otherwise turn a passwordless install into one where
@@ -963,7 +969,7 @@ class DashboardAuthService:
         return generation
 
     async def set_guest_password(self, password: str) -> None:
-        await self._repository.set_guest_password_hash(hash_password(password))
+        await self._repository.set_guest_password_hash(await asyncio.to_thread(hash_password, password))
 
     async def clear_guest_password(self) -> None:
         await self._repository.clear_guest_password_hash()
@@ -1222,7 +1228,8 @@ class DashboardAuthService:
         username = user.username
         actor, target = _user_actor(user, auth_method or AUTH_METHOD_PASSWORD), _user_target(user)
         if "password" in methods and (
-            user.password_hash is None or not _check_password(password or "", user.password_hash)
+            user.password_hash is None
+            or not await asyncio.to_thread(_check_password, password or "", user.password_hash)
         ):
             log_login_failed(actor_ip, "step_up", "bad_password", username=username)
             raise InvalidCredentialsError("Invalid credentials")

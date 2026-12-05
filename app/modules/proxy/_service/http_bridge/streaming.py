@@ -276,6 +276,7 @@ from app.modules.proxy.replay_safety import (
     responses_input_suffix_retains_prior_output,
     responses_payload_is_account_neutral_fresh_replay,
 )
+from app.modules.proxy.response_create_limit import write_guarded_response_dump
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED
 
 logger = logging.getLogger("app.modules.proxy.service")
@@ -1392,12 +1393,12 @@ class _HTTPBridgeStreamingMixin:
             deferred_account_backoff_tracker.current_lifecycle = lifecycle
             return lifecycle
 
-        def prepare_bridge_request(
+        async def prepare_bridge_request(
             request_payload: ResponsesRequest,
             *,
             reservation: ApiKeyUsageReservationData | None = api_key_reservation,
         ) -> tuple[_WebSocketRequestState, str]:
-            if bridge_uses_responses_lite:
+            async with write_guarded_response_dump():
                 request_state, text_data = self._prepare_http_bridge_request(
                     request_payload,
                     headers,
@@ -1405,16 +1406,7 @@ class _HTTPBridgeStreamingMixin:
                     api_key_reservation=reservation,
                     request_id=request_id,
                     client_ip=client_ip,
-                    preserve_responses_lite_client_metadata=True,
-                )
-            else:
-                request_state, text_data = self._prepare_http_bridge_request(
-                    request_payload,
-                    headers,
-                    api_key=api_key,
-                    api_key_reservation=reservation,
-                    request_id=request_id,
-                    client_ip=client_ip,
+                    preserve_responses_lite_client_metadata=bridge_uses_responses_lite,
                 )
             request_state.file_required_preferred_account = rewritten_file_account_id is not None
             request_state.capacity_startup_wait_event = capacity_startup_wait_event
@@ -1695,7 +1687,7 @@ class _HTTPBridgeStreamingMixin:
                 )
                 if durable_lookup is not None:
                     try:
-                        _fresh_state, fresh_replay_text = prepare_bridge_request(
+                        _fresh_state, fresh_replay_text = await prepare_bridge_request(
                             _http_bridge_payload_without_previous_response_id(payload)
                         )
                         del _fresh_state
@@ -1868,7 +1860,7 @@ class _HTTPBridgeStreamingMixin:
                         update={"previous_response_id": durable_lookup.latest_response_id}
                     )
                     proxy_injected_previous_response_id = True
-                    _fresh_request_state, fresh_upstream_request_text = prepare_bridge_request(payload)
+                    _fresh_request_state, fresh_upstream_request_text = await prepare_bridge_request(payload)
                     del _fresh_request_state
                     _log_http_bridge_event(
                         "fresh_reattach_anchor_injected",
@@ -1884,7 +1876,7 @@ class _HTTPBridgeStreamingMixin:
                     update={"previous_response_id": durable_lookup.latest_response_id}
                 )
                 proxy_injected_previous_response_id = True
-                _fresh_request_state, fresh_upstream_request_text = prepare_bridge_request(payload)
+                _fresh_request_state, fresh_upstream_request_text = await prepare_bridge_request(payload)
                 del _fresh_request_state
                 _log_http_bridge_event(
                     "fresh_reattach_anchor_injected",
@@ -1936,7 +1928,7 @@ class _HTTPBridgeStreamingMixin:
                 previous_response_trimmed_input_count = len(previous_response_input_items)
                 previous_response_trimmed_input_fingerprint = _fingerprint_input_items(previous_response_input_items)
                 effective_payload = effective_payload.model_copy(update={"input": trimmed_input_items})
-        request_state, text_data = prepare_bridge_request(effective_payload)
+        request_state, text_data = await prepare_bridge_request(effective_payload)
         if proxy_injected_previous_response_id and request_state.previous_response_id is not None:
             # Capture denial provenance before owner lookups below can suspend
             # while a detached predecessor rejects the same durable anchor.
@@ -2115,7 +2107,7 @@ class _HTTPBridgeStreamingMixin:
             # verified anchor-free body so a retry can use it without sending
             # previous_response_id again.
             client_full_resend_payload = _http_bridge_payload_without_previous_response_id(untrimmed_effective_payload)
-            _fresh_state, client_full_resend_fresh_upstream_request_text = prepare_bridge_request(
+            _fresh_state, client_full_resend_fresh_upstream_request_text = await prepare_bridge_request(
                 client_full_resend_payload
             )
             del _fresh_state
@@ -2361,7 +2353,7 @@ class _HTTPBridgeStreamingMixin:
             # retired owner could resolve. ``untrimmed_effective_payload`` is
             # the pre-trim copy the other anchor-free retries already use.
             effective_payload = _http_bridge_payload_without_previous_response_id(untrimmed_effective_payload)
-            request_state, text_data = prepare_bridge_request(effective_payload)
+            request_state, text_data = await prepare_bridge_request(effective_payload)
             request_state.enforce_openai_sdk_contract = enforce_openai_sdk_contract
             request_state.affinity_policy = affinity
             request_state.transport = _REQUEST_TRANSPORT_HTTP
@@ -2451,7 +2443,7 @@ class _HTTPBridgeStreamingMixin:
             record_account_neutral_replay_rejection(rejection)
             return False
 
-        def switch_to_account_neutral_replay(
+        async def switch_to_account_neutral_replay(
             *,
             event: str = "owner_unavailable_fresh_resend",
             detail: str = "outcome=projected_plaintext_full_resend_without_anchor",
@@ -2518,7 +2510,7 @@ class _HTTPBridgeStreamingMixin:
             fresh_payload = durable_full_resend_fresh_payload
             if fresh_payload is None:
                 raise RuntimeError("account-neutral replay projection missing after eligibility check")
-            request_state, text_data = prepare_bridge_request(fresh_payload)
+            request_state, text_data = await prepare_bridge_request(fresh_payload)
             if preserve_operation_identity:
                 request_state.operation_id = prior_operation_id
                 request_state.operation_fingerprint = prior_operation_fingerprint
@@ -2575,7 +2567,7 @@ class _HTTPBridgeStreamingMixin:
                 model_class=_extract_model_class(payload.model) if payload.model else None,
                 owner_check_applied=True,
             )
-            switch_to_account_neutral_replay()
+            await switch_to_account_neutral_replay()
 
         if required_continuity_owner_missing:
             owner_unavailable = ProxyResponseError(
@@ -2741,7 +2733,7 @@ class _HTTPBridgeStreamingMixin:
                     cache_key_family=bridge_session_key.affinity_kind,
                     model_class=_extract_model_class(payload.model) if payload.model else None,
                 )
-                switch_to_account_neutral_replay()
+                await switch_to_account_neutral_replay()
                 continue
             break
         if isinstance(session_or_forward, _HTTPBridgeOwnerForward):
@@ -2785,7 +2777,7 @@ class _HTTPBridgeStreamingMixin:
                     return
                 owner_forward_fresh_replay = owner_unavailable_allows_account_neutral_replay(exc)
                 if owner_forward_fresh_replay:
-                    switch_to_account_neutral_replay()
+                    await switch_to_account_neutral_replay()
                 should_attempt_previous_response_recovery = not owner_forward_fresh_replay and (
                     effective_payload.previous_response_id is not None
                     and _http_bridge_should_attempt_local_previous_response_recovery(exc)
@@ -2963,7 +2955,7 @@ class _HTTPBridgeStreamingMixin:
                         )
                     except ProxyResponseError as capacity_exc:
                         if owner_unavailable_allows_account_neutral_replay(capacity_exc):
-                            switch_to_account_neutral_replay()
+                            await switch_to_account_neutral_replay()
                             owner_forward_fresh_replay = True
                             continue
                         wait_plan = _http_bridge_capacity_wait_plan(
@@ -3118,7 +3110,7 @@ class _HTTPBridgeStreamingMixin:
                     )
                 retry_request_state: _WebSocketRequestState | None = None
                 try:
-                    retry_request_state, retry_text_data = prepare_bridge_request(
+                    retry_request_state, retry_text_data = await prepare_bridge_request(
                         recovery_payload,
                         # The owner rejected before dispatch, so the origin's
                         # reservation is transferred to the local request.
@@ -3299,7 +3291,7 @@ class _HTTPBridgeStreamingMixin:
             )
             proxy_injected_previous_response_id = True
             prior_owner = request_state.preferred_account_id
-            request_state, text_data = prepare_bridge_request(effective_payload)
+            request_state, text_data = await prepare_bridge_request(effective_payload)
             _apply_http_bridge_downstream_turn_state(
                 request_state,
                 downstream_turn_state=downstream_turn_state,
@@ -3444,7 +3436,7 @@ class _HTTPBridgeStreamingMixin:
             # guard, the stored input context, and the usage budget all
             # observe the input actually sent upstream.
             previous_request_state = request_state
-            request_state, text_data = prepare_bridge_request(submit_payload)
+            request_state, text_data = await prepare_bridge_request(submit_payload)
             request_state.enforce_openai_sdk_contract = enforce_openai_sdk_contract
             request_state.affinity_policy = affinity
             request_state.affinity_observation = AffinityObservation.retaining_source(
@@ -4027,7 +4019,7 @@ class _HTTPBridgeStreamingMixin:
                     error_code="stream_incomplete",
                     error_message=_HTTP_BRIDGE_LOCAL_RESET_MESSAGE,
                 )
-                switch_to_account_neutral_replay(
+                await switch_to_account_neutral_replay(
                     event="previous_response_recover_fresh_resend",
                     detail="outcome=stale_anchor_rejected_account_neutral_replay",
                     preserve_operation=True,
@@ -4273,7 +4265,7 @@ class _HTTPBridgeStreamingMixin:
                     retry_reservation_reacquired = True
                     retry_unowned_lifecycle = begin_bridge_lifecycle(retry_api_key_reservation)
 
-                retry_request_state, retry_text_data = prepare_bridge_request(
+                retry_request_state, retry_text_data = await prepare_bridge_request(
                     retry_payload,
                     reservation=retry_api_key_reservation,
                 )

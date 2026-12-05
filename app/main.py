@@ -765,7 +765,7 @@ async def lifespan(app: FastAPI):
             # on uvicorn.* loggers and raise uvicorn.access to WARNING.
             config = uvicorn.Config(
                 metrics_app,
-                host="0.0.0.0",
+                host=os.environ.get("HOST", "127.0.0.1"),
                 port=settings.metrics_port,
                 log_config=None,
                 log_level=None,

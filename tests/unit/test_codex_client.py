@@ -1165,3 +1165,16 @@ async def test_expired_routed_request_finishes_before_dispatch(route: ResolvedUp
         await client.request("POST", "https://upstream.test", route=route, timeout=0)
     assert not native.request_calls
     assert not session.calls
+
+
+@pytest.mark.asyncio
+async def test_native_file_media_type_is_printable(route):
+    native = _NativeClient()
+    client = CodexClient(_Session(), native_egress_client=cast(Any, native))
+    await client.request_with_route_metadata(
+        "POST",
+        "https://upstream.test/media",
+        route=route,
+        files={"file": ("a.wav", b"sample", "audio/" + "".join(map(chr, (13, 10, 31, 127))) + "wav")},
+    )
+    assert b"Content-Type: audio/wav\r\n\r\nsample" in (native.request_calls[0].body or b"")
