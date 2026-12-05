@@ -213,29 +213,46 @@ async def test_queued_create_survives_clean_close_and_poll(
                 async with asyncio.timeout(5):
                     await queued.wait()
                     await clean_observed.wait()
-                    await poll_elapsed.wait()
-                release_frame.set()
-                if ordering == "close_before_poll":
-                    assert operation_order.index("clean_close_received") < operation_order.index("poll_timeout")
+                    if path == "/v1/responses" or ordering == "poll_before_close":
+                        await poll_elapsed.wait()
+                if path == "/backend-api/codex/responses":
+                    async with asyncio.timeout(5):
+                        await downstream.wait_closed()
+                    assert downstream.close_code == 1012
+                    assert downstream.close_reason == "Upstream connection lost; reconnect with full context"
+                    release_frame.set()
+                    async with asyncio.timeout(5):
+                        await downstream_exited.wait()
+                    if ordering == "poll_before_close":
+                        assert operation_order.index("poll_timeout") < operation_order.index("upstream_close_started")
+                    assert len(ingress) == 2
+                    assert peak_receives == 1
+                    assert [len(frames) for frames in upstream_frames] == [1]
+                    assert owners == ["fixture-account"]
+                    health.assert_not_awaited()
                 else:
-                    assert operation_order.index("poll_timeout") < operation_order.index("upstream_close_started")
-                # Assert the loss at its actual consumer boundary before a
-                # later receive timeout can obscure the missing-frame cause.
-                assert not cancelled, "poll cancelled an ASGI receive after it consumed turn two"
-                async with asyncio.timeout(5):
-                    second = [json.loads(await downstream.recv()) for _ in range(2)]
-                assert [e["type"] for e in second] == ["response.created", "response.completed"]
-                assert second[-1]["response"]["id"] == "resp_fixture_second"
-                assert ingress == returned
-                assert len(ingress) == 2
-                assert peak_receives == 1
-                assert [len(frames) for frames in upstream_frames] == [1, 1]
-                assert upstream_frames[1][0]["input"] == body("fixture:second")["input"]
-                assert "previous_response_id" not in upstream_frames[1][0]
-                assert owners == ["fixture-account", "fixture-account"]
-                health.assert_not_awaited()
+                    release_frame.set()
+                    if ordering == "close_before_poll":
+                        assert operation_order.index("clean_close_received") < operation_order.index("poll_timeout")
+                    else:
+                        assert operation_order.index("poll_timeout") < operation_order.index("upstream_close_started")
+                    # Assert the loss at its actual consumer boundary before a
+                    # later receive timeout can obscure the missing-frame cause.
+                    assert not cancelled, "poll cancelled an ASGI receive after it consumed turn two"
+                    async with asyncio.timeout(5):
+                        second = [json.loads(await downstream.recv()) for _ in range(2)]
+                    assert [e["type"] for e in second] == ["response.created", "response.completed"]
+                    assert second[-1]["response"]["id"] == "resp_fixture_second"
+                    assert ingress == returned
+                    assert len(ingress) == 2
+                    assert peak_receives == 1
+                    assert [len(frames) for frames in upstream_frames] == [1, 1]
+                    assert upstream_frames[1][0]["input"] == body("fixture:second")["input"]
+                    assert "previous_response_id" not in upstream_frames[1][0]
+                    assert owners == ["fixture-account", "fixture-account"]
+                    health.assert_not_awaited()
         await service.drain_persistence_tasks(timeout_seconds=5)
-        assert logs.await_count == 2
+        assert logs.await_count == (1 if path == "/backend-api/codex/responses" else 2)
     finally:
         release_frame.set()
         # Release upstream barriers even when an ingress assertion fails.

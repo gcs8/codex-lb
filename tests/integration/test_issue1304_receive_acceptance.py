@@ -334,6 +334,7 @@ async def test_receive_handoff_keeps_real_dispatch_and_reservation_owner(
                 return accounts[0].id if "fixture:file" in json.dumps(payload.to_payload()) else None
 
             monkeypatch.setattr(service, "_resolve_file_account_for_responses", file_owner)
+        codex_idle_notifies = path == "/backend-api/codex/responses" and mode != "sent_replay"
         async with connect(state.url + path, proxy=None, close_timeout=1) as downstream:
             await downstream.send(json.dumps(first))
             await _events(downstream)
@@ -342,17 +343,59 @@ async def test_receive_handoff_keeps_real_dispatch_and_reservation_owner(
                 await state.dequeued.wait()
                 await state.polled.wait()
                 await old_closed.wait()
-            assert not state.cancelled
-            state.release.set()
-            events = await _events(downstream)
-            assert events[-1]["response"]["id"] == "resp_fixture_second"
-            if mode == "healthy_idle":
+            if codex_idle_notifies:
                 async with asyncio.timeout(5):
                     await downstream.wait_closed()
-                assert downstream.close_code == 1001
+                assert downstream.close_code == 1012
+                assert downstream.close_reason == "Upstream connection lost; reconnect with full context"
+                state.release.set()
+            else:
+                assert not state.cancelled
+                state.release.set()
+                events = await _events(downstream)
+                assert events[-1]["response"]["id"] == "resp_fixture_second"
+                if mode == "healthy_idle":
+                    async with asyncio.timeout(5):
+                        await downstream.wait_closed()
+                    assert downstream.close_code == 1001
         async with asyncio.timeout(5):
             await state.exited.wait()
         await service.drain_persistence_tasks(timeout_seconds=5)
+        if codex_idle_notifies:
+            assert state.ingress == [json.dumps(first), json.dumps(second)]
+            assert len(state.prepared) == 1
+            assert [len(frames) for frames in state.frames] == [1]
+            assert [item[0] for item in state.opened] == ["fixture-old"]
+            assert len(settled) == 1
+            async with SessionLocal() as session:
+                rows = list((await session.scalars(select(ApiKeyUsageReservation))).all())
+                logs = list((await session.scalars(select(RequestLog))).all())
+                statuses = list((await session.scalars(select(Account.status))).all())
+            assert {row.id for row in rows} == set(settled)
+            assert [row.status for row in rows] == ["finalized"]
+            assert len(logs) == 1
+            assert {log.request_id: log.account_id for log in logs} == {
+                "resp_fixture_first": "fixture-old",
+            }
+            assert [row.input_tokens for row in rows] == [1]
+            assert [row.output_tokens for row in rows] == [1]
+            assert statuses == [AccountStatus.ACTIVE, AccountStatus.ACTIVE]
+            state.health.assert_not_awaited()
+            state.backoff.assert_not_awaited()
+            record_property(
+                "ownership",
+                json.dumps(
+                    {
+                        "mode": mode,
+                        "codex_idle_close": 1012,
+                        "owners": [x[0] for x in state.opened],
+                        "dispatch_counts": [len(x) for x in state.frames],
+                        "settlement_count": len(settled),
+                        "receive_peak": state.peak,
+                    }
+                ),
+            )
+            return
         assert state.ingress == state.returned == [json.dumps(first), json.dumps(second)]
         assert len(state.prepared) == 2
         assert [len(frames) for frames in state.frames] == ([2, 1] if mode == "sent_replay" else [1, 1])

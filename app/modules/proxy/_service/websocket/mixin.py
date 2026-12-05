@@ -426,6 +426,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _record_websocket_responses_lite_acceptance,
     _record_websocket_stale_anchor_failure,
     _release_websocket_response_create_gate,
+    _retire_websocket_continuity_anchor,
     _rewrite_websocket_continuity_corruption_event,
     _rewrite_websocket_downstream_response_id,
     _rewrite_websocket_previous_response_owner_unavailable_event,
@@ -590,6 +591,12 @@ class _CapabilityLineagePropagationError(Exception):
     def __init__(self, error: ProxyResponseError) -> None:
         super().__init__("Capability lineage propagation failed")
         self.error = error
+
+
+def _is_downstream_websocket_closed_send(exc: RuntimeError) -> bool:
+    return str(exc) == 'Cannot call "send" once a close message has been sent.' or str(exc).startswith(
+        "Unexpected ASGI message 'websocket.send', after sending 'websocket.close'"
+    )
 
 
 def _log_websocket_persist_conflict(context: str, exc: RefreshError, account_id: str) -> None:
@@ -1191,6 +1198,8 @@ async def _process_and_forward_upstream_websocket_text(
                     exc_info=True,
                 )
             return True
+    if not suppress_downstream_event and parsed_frame.event_type == "response.completed":
+        upstream_control.completed_response_delivered = True
     if upstream_control.reconnect_requested:
         should_reconnect = upstream_control.replay_request_state is not None
         if not should_reconnect:
@@ -1296,6 +1305,8 @@ async def _process_upstream_websocket_transport_end(
     upstream_control: _WebSocketUpstreamControl,
     response_create_gate: asyncio.Semaphore,
     downstream_activity: _DownstreamWebSocketActivity,
+    continuity_state: _WebSocketContinuityState | None = None,
+    codex_session_affinity: bool = False,
 ) -> bool:
     """Finalize only requests that crossed this transport's send boundary."""
 
@@ -1313,6 +1324,30 @@ async def _process_upstream_websocket_transport_end(
         pending_requests,
         pending_lock=pending_lock,
     )
+    if codex_session_affinity and not reader_owned and upstream_control.completed_response_delivered:
+        async with client_send_lock:
+            async with pending_lock:
+                idle_codex_loss = not pending_requests and upstream_control.replay_request_state is None
+                if idle_codex_loss:
+                    if (
+                        continuity_state is not None
+                        and continuity_state.last_completed_connection_id == upstream_control.connection_id
+                    ):
+                        _retire_websocket_continuity_anchor(continuity_state)
+                    # Publish the disconnect before yielding to the close handshake.
+                    downstream_was_connected = not downstream_activity.disconnected
+                    downstream_activity.mark_disconnected()
+            if idle_codex_loss and downstream_was_connected:
+                try:
+                    await websocket.close(code=1012, reason="Upstream connection lost; reconnect with full context")
+                except Exception:
+                    _facade().logger.debug("Downstream already closed after idle upstream loss", exc_info=True)
+        if idle_codex_loss:
+            try:
+                await upstream.close()
+            except Exception:
+                _facade().logger.debug("Failed to close lost idle upstream websocket", exc_info=True)
+            return True
     replay_refusal_reasons: list[str] = []
     replay_request_state = None
     message_error_code = getattr(message, "error_code", None)
@@ -1659,7 +1694,7 @@ class _WebSocketMixin:
                 downstream_receive_task = None
 
         try:
-            while True:
+            while not downstream_activity.disconnected:
                 if upstream_reader is not None and upstream_reader.done():
                     try:
                         await upstream_reader
@@ -1775,6 +1810,8 @@ class _WebSocketMixin:
                             min(downstream_idle_timeout_seconds, _facade()._DOWNSTREAM_WEBSOCKET_RECEIVE_POLL_SECONDS),
                         )
                     except asyncio.TimeoutError:
+                        if downstream_activity.disconnected:
+                            break
                         if shutdown_state.is_draining():
                             # Re-enter the loop so the drain gate above wins
                             # over an idle close when draining began while
@@ -1811,6 +1848,8 @@ class _WebSocketMixin:
                                     idle_close = True
                         if idle_close:
                             break
+                    if downstream_activity.disconnected:
+                        break
                     assert message is not None
                     downstream_activity.mark()
                     message_type = message["type"]
@@ -2502,6 +2541,12 @@ class _WebSocketMixin:
                         )
                         async with pending_lock:
                             pending_requests.append(response_create_request_state)
+                            if downstream_activity.disconnected:
+                                # The idle reader may close while preparation or
+                                # admission waits. Keep cleanup ownership, but
+                                # never dispatch after the reconnect notification.
+                                request_state_registered = True
+                                break
                             if shutdown_state.is_draining():
                                 # Register-first makes this barrier fail-closed
                                 # against a synchronous shutdown signal between
@@ -3022,6 +3067,13 @@ class _WebSocketMixin:
                     await release_current_account_lease()
                     account = None
                     continue
+        except (WebSocketDisconnect, RuntimeError) as exc:
+            # The idle reader may have closed the downstream while this turn
+            # was still preparing a validation error for delivery.
+            if not downstream_activity.disconnected or (
+                isinstance(exc, RuntimeError) and not _is_downstream_websocket_closed_send(exc)
+            ):
+                raise
         except asyncio.CancelledError:
             scope_cancelled = True
             raise
@@ -5435,6 +5487,8 @@ class _WebSocketMixin:
                         upstream_control=upstream_control,
                         response_create_gate=response_create_gate,
                         downstream_activity=downstream_activity,
+                        continuity_state=continuity_state,
+                        codex_session_affinity=codex_session_affinity,
                     ),
                     name=f"proxy-websocket-transport-end-{account_id_value}",
                 )
@@ -6252,6 +6306,7 @@ class _WebSocketMixin:
                     response_id=response_id,
                 )
             else:
+                continuity_state.last_completed_connection_id = upstream_control.connection_id
                 _record_websocket_continuity_completion(
                     continuity_state,
                     request_state=request_state,
@@ -7018,10 +7073,7 @@ class _WebSocketMixin:
                 await websocket.send_text(error_event)
             except (WebSocketDisconnect, RuntimeError) as exc:
                 # Starlette and Uvicorn can report a send after close as a RuntimeError.
-                if isinstance(exc, RuntimeError) and not (
-                    str(exc) == 'Cannot call "send" once a close message has been sent.'
-                    or str(exc).startswith("Unexpected ASGI message 'websocket.send', after sending 'websocket.close'")
-                ):
+                if isinstance(exc, RuntimeError) and not _is_downstream_websocket_closed_send(exc):
                     raise
                 logger.info(
                     "websocket_connect_failure_client_gone request_id=%s error_code=%s",
