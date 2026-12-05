@@ -677,6 +677,7 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
     from sqlalchemy import select
 
     from app.db.models import StickySession
+    from app.modules.proxy.affinity import _AffinityPolicy
     from app.modules.proxy.sticky_repository import StickySessionsRepository
 
     settings_response = await async_client.put(
@@ -699,6 +700,17 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
         "goal-restart-scoped-replacement@example.com",
     )
     raw_session = "goal-restart-scoped-session"
+    async with SessionLocal() as session:
+        created_key = await ApiKeysService(ApiKeysRepository(session)).create_key(
+            ApiKeyCreateData(
+                name="goal restart scoped replacement",
+                allowed_models=None,
+                assigned_account_ids=[replacement_id],
+            )
+        )
+    policy = _AffinityPolicy(key=raw_session, codex_session_source="session_header").for_api_key(created_key.id)
+    legacy_key = policy.legacy_selection_key
+    assert legacy_key is not None
     now_epoch = int(utcnow().replace(tzinfo=timezone.utc).timestamp())
     async with SessionLocal() as session:
         usage_repo = UsageRepository(session)
@@ -710,20 +722,12 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
             window_minutes=300,
         )
         await StickySessionsRepository(session).upsert(
-            raw_session,
+            legacy_key,
             owner_id,
             kind=StickySessionKind.CODEX_SESSION,
         )
         await session.execute(update(Account).where(Account.id == owner_id).values(status=AccountStatus.QUOTA_EXCEEDED))
         await session.commit()
-    async with SessionLocal() as session:
-        created_key = await ApiKeysService(ApiKeysRepository(session)).create_key(
-            ApiKeyCreateData(
-                name="goal restart scoped replacement",
-                allowed_models=None,
-                assigned_account_ids=[replacement_id],
-            )
-        )
 
     _install_proxy_settings_cache(
         monkeypatch,
@@ -770,7 +774,7 @@ async def test_codex_goal_restart_cannot_retire_owner_outside_api_key_scope(
     async with SessionLocal() as session:
         raw_row = await session.scalar(
             select(StickySession).where(
-                StickySession.key == raw_session,
+                StickySession.key == legacy_key,
                 StickySession.kind == StickySessionKind.CODEX_SESSION,
             )
         )

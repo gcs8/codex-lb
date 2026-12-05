@@ -2631,6 +2631,7 @@ async def test_startup_reclassifies_submitted_operation_for_recovery(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claimed.session_id,
+            api_key_scope=claimed.api_key_scope,
             instance_id="instance-submitted-recovery",
             owner_epoch=claimed.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3804,6 +3805,7 @@ async def test_reclaimed_detached_row_fences_prior_generation_operations(
     recorded = await coordinator.record_operation(
         operation_id=old_operation_id,
         session_id=claimed.session_id,
+        api_key_scope=claimed.api_key_scope,
         instance_id="instance-a",
         owner_epoch=claimed.owner_epoch,
         request_fingerprint=old_fingerprint,
@@ -3839,6 +3841,7 @@ async def test_reclaimed_detached_row_fences_prior_generation_operations(
     fenced = await coordinator.record_operation(
         operation_id=durable_bridge_operation_id(claimed.session_id, "fingerprint-dead-generation"),
         session_id=claimed.session_id,
+        api_key_scope=claimed.api_key_scope,
         instance_id="instance-a",
         owner_epoch=claimed.owner_epoch,
         request_fingerprint="fingerprint-dead-generation",
@@ -3854,6 +3857,7 @@ async def test_reclaimed_detached_row_fences_prior_generation_operations(
     accepted = await coordinator.record_operation(
         operation_id=durable_bridge_operation_id(reclaimed.session_id, new_fingerprint),
         session_id=reclaimed.session_id,
+        api_key_scope=reclaimed.api_key_scope,
         instance_id="instance-a",
         owner_epoch=reclaimed.owner_epoch,
         request_fingerprint=new_fingerprint,

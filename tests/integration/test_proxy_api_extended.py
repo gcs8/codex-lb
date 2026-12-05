@@ -1158,7 +1158,7 @@ async def test_native_history_notes_upstream_error_is_not_retried(
 
 @pytest.mark.asyncio
 async def test_native_history_notes_respects_api_key_account_assignment(async_client, monkeypatch) -> None:
-    from app.modules.proxy.affinity import _history_session_selection_key
+    from app.modules.proxy.affinity import _AffinityPolicy
     from app.modules.proxy.sticky_repository import StickySessionsRepository
 
     owner_id = await _import_account(async_client, "acc_history_scope_owner", "history-scope-owner@example.com")
@@ -1200,9 +1200,14 @@ async def test_native_history_notes_respects_api_key_account_assignment(async_cl
         (502, "upstream_request_timeout"),
     }, denied.text
     assert calls == ["acc_history_scope_owner"]
+    policy = _AffinityPolicy(key="scoped-history-session", codex_session_source="history_session").for_api_key(
+        key["id"]
+    )
+    scoped_key = policy.selection_key
+    assert scoped_key is not None
     async with SessionLocal() as session:
         stored_owner = await StickySessionsRepository(session).get_account_id(
-            _history_session_selection_key("scoped-history-session"), kind=StickySessionKind.CODEX_SESSION
+            scoped_key, kind=StickySessionKind.CODEX_SESSION
         )
     assert stored_owner == owner_id
 

@@ -15,7 +15,6 @@ from app.db.models import HttpBridgeSessionState
 from app.db.session import close_session
 from app.modules.proxy.continuity import is_http_bridge_account_neutral_replay
 from app.modules.proxy.durable_bridge_repository import (
-    ANONYMOUS_API_KEY_SCOPE,
     DURABLE_BRIDGE_OPERATION_SPOOL_PURGE_BATCH_SIZE,
     REBIND_ANCHOR_UNFENCED,
     DurableBridgeAliasRegistration,
@@ -658,7 +657,7 @@ class DurableBridgeSessionCoordinator:
         account_id: str | None,
         model: str | None,
         parent_response_id: str | None,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
         request_text: str | None = None,
         recovery_attempt_session_id: str | None = None,
         recovery_attempt_owner_epoch: int | None = None,
@@ -999,7 +998,7 @@ class DurableBridgeSessionCoordinator:
         self,
         *,
         request_fingerprint: str,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
     ) -> DurableBridgeOperationSnapshot | None:
         async with self._session() as session:
             return await DurableBridgeRepository(session).get_operation_by_fingerprint(
@@ -1025,7 +1024,7 @@ class DurableBridgeSessionCoordinator:
         self,
         *,
         parent_response_id: str,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
         request_fingerprint: str | None = None,
     ) -> DurableBridgeOperationSnapshot | None:
         async with self._session() as session:

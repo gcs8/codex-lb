@@ -1766,7 +1766,7 @@ class DurableBridgeRepository:
         account_id: str | None,
         model: str | None,
         parent_response_id: str | None,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
         request_text: str | None = None,
         recovery_attempt_session_id: str | None = None,
         recovery_attempt_owner_epoch: int | None = None,
@@ -2379,7 +2379,7 @@ class DurableBridgeRepository:
         self,
         *,
         request_fingerprint: str,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
     ) -> DurableBridgeOperationSnapshot | None:
         statement = self._scoped_operations(api_key_scope).where(
             HttpBridgeOperationRecord.request_fingerprint == request_fingerprint
@@ -2470,7 +2470,7 @@ class DurableBridgeRepository:
         self,
         *,
         response_id: str,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
         max_turns: int = 128,
         max_bytes: int = 8 * 1024 * 1024,
     ) -> list[DurableBridgeTranscriptTurn] | None:
@@ -3077,7 +3077,7 @@ class DurableBridgeRepository:
         self,
         *,
         parent_response_id: str,
-        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
+        api_key_scope: str,
         request_fingerprint: str | None = None,
     ) -> DurableBridgeOperationSnapshot | None:
         statement = self._scoped_operations(api_key_scope)

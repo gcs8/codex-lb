@@ -48,6 +48,7 @@ from app.modules.proxy.durable_bridge_coordinator import DurableBridgeSessionCoo
 from app.modules.proxy.durable_bridge_repository import (
     _PROTECTED_OPERATION_ID_SAFE_LIMIT,
     _PROTECTED_OPERATION_SCAN_BUDGET,
+    ANONYMOUS_API_KEY_SCOPE,
     DurableBridgeAliasRegistration,
     DurableBridgeOperationEventInput,
     DurableBridgeRepository,
@@ -1306,6 +1307,7 @@ async def test_operation_ledger_is_fenced_and_idempotent(
         created = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-ledger",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1326,6 +1328,7 @@ async def test_operation_ledger_is_fenced_and_idempotent(
         existing = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-ledger",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1351,11 +1354,14 @@ async def test_operation_ledger_is_fenced_and_idempotent(
         )
         assert completed is not None
         assert completed.response_id == "resp-completed"
-        by_fingerprint = await repository.get_operation_by_fingerprint(request_fingerprint=fingerprint)
+        by_fingerprint = await repository.get_operation_by_fingerprint(
+            request_fingerprint=fingerprint, api_key_scope=ANONYMOUS_API_KEY_SCOPE
+        )
         assert by_fingerprint is not None
         assert by_fingerprint.operation_id == operation_id
         cross_session_completed = await repository.get_latest_completed_operation_any_session(
             parent_response_id="resp-parent",
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
         )
         assert cross_session_completed is not None
         assert cross_session_completed.response_id == "resp-completed"
@@ -1384,7 +1390,12 @@ async def test_operation_ledger_is_fenced_and_idempotent(
         ]
         # A missing parent turn makes the chain ineligible rather than
         # silently constructing an incomplete conversation.
-        assert await repository.get_replayable_transcript(response_id="resp-completed") is None
+        assert (
+            await repository.get_replayable_transcript(
+                response_id="resp-completed", api_key_scope=ANONYMOUS_API_KEY_SCOPE
+            )
+            is None
+        )
     finally:
         await session.close()
 
@@ -1404,6 +1415,7 @@ async def test_chunk_operation_replays_exact_events(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-replay",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1464,7 +1476,9 @@ async def test_chunk_operation_replays_exact_events(
             await repository.get_replayable_transcript(response_id="resp-chunk-completed", api_key_scope="other-key")
             is None
         )
-        transcript = await repository.get_replayable_transcript(response_id="resp-chunk-completed")
+        transcript = await repository.get_replayable_transcript(
+            response_id="resp-chunk-completed", api_key_scope=ANONYMOUS_API_KEY_SCOPE
+        )
         if terminal_type == "response.completed":
             assert transcript is not None
             assert len(transcript) == 1
@@ -1507,6 +1521,7 @@ async def test_chunk_operation_rejects_malformed_persisted_metadata(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-metadata",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1579,6 +1594,7 @@ async def test_chunk_writer_persists_batch_and_terminal_atomically(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-writer",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1640,7 +1656,12 @@ async def test_chunk_writer_persists_batch_and_terminal_atomically(
             *first_events,
             'data: {"type":"response.completed"}\n\n',
         ]
-        assert await repository.get_replayable_transcript(response_id="resp-chunk-writer") is not None
+        assert (
+            await repository.get_replayable_transcript(
+                response_id="resp-chunk-writer", api_key_scope=ANONYMOUS_API_KEY_SCOPE
+            )
+            is not None
+        )
         assert encode.await_count == 2
     finally:
         await session.close()
@@ -1659,6 +1680,7 @@ async def test_chunk_writer_refuses_mixed_legacy_material(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-conflict",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1727,6 +1749,7 @@ async def test_oversized_terminal_chunk_settles_incomplete_operation(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-oversize",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1776,6 +1799,7 @@ async def test_chunk_writer_enforces_reader_event_count_limit(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-count",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1828,6 +1852,7 @@ async def test_chunk_writer_rejects_before_compression(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-precompress",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1901,6 +1926,7 @@ async def test_chunk_operation_rejects_sequence_gap_or_corruption(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-invalid",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -1934,7 +1960,12 @@ async def test_chunk_operation_rejects_sequence_gap_or_corruption(
         await session.commit()
 
         assert await repository.get_operation_events(operation_id=operation_id) == []
-        assert await repository.get_replayable_transcript(response_id=f"resp-{operation_id}") is None
+        assert (
+            await repository.get_replayable_transcript(
+                response_id=f"resp-{operation_id}", api_key_scope=ANONYMOUS_API_KEY_SCOPE
+            )
+            is None
+        )
     finally:
         await session.close()
 
@@ -1952,6 +1983,7 @@ async def test_chunk_spool_blocks_rollback_and_is_cleared_by_reset(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-reset",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2037,6 +2069,7 @@ async def test_chunk_format_resets_on_failed_rebind_and_unknown_claim(
             assert await repository.record_operation(
                 operation_id=operation_id,
                 session_id=claim.id,
+                api_key_scope=ANONYMOUS_API_KEY_SCOPE,
                 instance_id="inst-format-reset",
                 owner_epoch=claim.owner_epoch,
                 request_fingerprint=fingerprint,
@@ -2072,6 +2105,7 @@ async def test_chunk_format_resets_on_failed_rebind_and_unknown_claim(
         rebound = await repository.record_operation(
             operation_id=failed_operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-format-reset",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=failed_fingerprint,
@@ -2116,6 +2150,7 @@ async def test_operation_retry_reset_clears_partial_spool(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-reset",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2159,6 +2194,7 @@ async def test_terminal_operation_event_exposes_failure_after_spooling(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-terminal-event",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2199,6 +2235,7 @@ async def test_failed_operation_rebind_rollback_restores_row_instead_of_deleting
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-rebind-rollback",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2220,6 +2257,7 @@ async def test_failed_operation_rebind_rollback_restores_row_instead_of_deleting
         rebound = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-rebind-rollback",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2262,6 +2300,7 @@ async def test_terminal_failure_exposes_state_when_spool_overflows(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-terminal-overflow",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2317,6 +2356,7 @@ async def test_legacy_nonzero_recovery_dispatch_count_still_settles(
             assert await repository.record_operation(
                 operation_id=operation_id,
                 session_id=claim.id,
+                api_key_scope=ANONYMOUS_API_KEY_SCOPE,
                 instance_id="inst-legacy-generation",
                 owner_epoch=claim.owner_epoch,
                 request_fingerprint=fingerprint,
@@ -2429,6 +2469,7 @@ async def test_terminal_append_failure_settlement_is_visible_to_recovery(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-terminal-recovery",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2459,6 +2500,7 @@ async def test_terminal_append_failure_settlement_is_visible_to_recovery(
         assert await repository.record_operation(
             operation_id=replay_operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-terminal-recovery",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=replay_fingerprint,
@@ -2653,7 +2695,9 @@ async def test_terminal_append_failure_settlement_is_visible_to_recovery(
     await asyncio.wait_for(settlement_finished.wait(), timeout=1.0)
 
     recovery = DurableBridgeSessionCoordinator(async_session_factory)
-    observed = await recovery.get_operation_by_fingerprint(request_fingerprint=fingerprint)
+    observed = await recovery.get_operation_by_fingerprint(
+        request_fingerprint=fingerprint, api_key_scope=ANONYMOUS_API_KEY_SCOPE
+    )
     assert observed is not None
     assert observed.operation_id == operation_id
     assert observed.session_id == claim.id
@@ -2668,6 +2712,7 @@ async def test_terminal_append_failure_settlement_is_visible_to_recovery(
     retry = await recovery.record_operation(
         operation_id=operation_id,
         session_id=claim.id,
+        api_key_scope=ANONYMOUS_API_KEY_SCOPE,
         instance_id="inst-terminal-recovery",
         owner_epoch=claim.owner_epoch,
         request_fingerprint=fingerprint,
@@ -2712,6 +2757,7 @@ async def test_late_terminal_append_cannot_restore_replay_after_failure_settleme
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-late-terminal",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2781,6 +2827,7 @@ async def test_terminal_append_stays_incomplete_until_attempt_is_finalized(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-deferred-finalize",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2858,6 +2905,7 @@ async def test_duplicate_terminal_chunk_preserves_pending_terminal_outcome(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-duplicate-terminal",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2934,6 +2982,7 @@ async def test_consumed_recovery_checkpoint_does_not_rebind_failed_operation(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=original.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-consumed-original",
             owner_epoch=original.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2955,6 +3004,7 @@ async def test_consumed_recovery_checkpoint_does_not_rebind_failed_operation(
         existing = await repository.record_operation(
             operation_id=operation_id,
             session_id=replacement.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-consumed-replacement",
             owner_epoch=replacement.owner_epoch,
             request_fingerprint=fingerprint,
@@ -2989,6 +3039,7 @@ async def test_unknown_operation_recovery_claim_is_atomic_and_single_use(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-claim",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3054,6 +3105,7 @@ async def test_one_shot_recovery_budget_survives_unknown_reset(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-one-shot",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3116,6 +3168,7 @@ async def test_pre_dispatch_recovery_claim_restores_one_shot_budget(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-refund",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3178,6 +3231,7 @@ async def test_pre_dispatch_operation_rollback_removes_only_empty_new_row(
         operation = await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-rollback",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3210,6 +3264,7 @@ async def test_operation_spool_purge_expires_stale_nonterminal_rows(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-stale-operation",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3293,6 +3348,7 @@ async def test_stale_ambiguous_operation_is_abandoned_and_late_writers_are_fence
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-abandonment",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3330,6 +3386,7 @@ async def test_stale_ambiguous_operation_is_abandoned_and_late_writers_are_fence
         existing = await repository.record_operation(
             operation_id=operation_id,
             session_id=successor.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-abandonment-successor",
             owner_epoch=successor.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3454,6 +3511,7 @@ async def test_sweep_never_abandons_terminal_rows_awaiting_spool_finalization(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-terminal-finalize",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3528,6 +3586,7 @@ async def test_abandoned_chunk_operation_fences_late_owner_chunk_writers(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-chunk-abandonment",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3623,7 +3682,12 @@ async def test_abandoned_chunk_operation_fences_late_owner_chunk_writers(
             .where(HttpBridgeOperationEventChunk.operation_id == operation_id)
         )
         assert chunk_count == 1
-        assert await repository.get_replayable_transcript(response_id="resp-should-not-write") is None
+        assert (
+            await repository.get_replayable_transcript(
+                response_id="resp-should-not-write", api_key_scope=ANONYMOUS_API_KEY_SCOPE
+            )
+            is None
+        )
     finally:
         await session.close()
 
@@ -3655,6 +3719,7 @@ async def test_durable_event_progress_fences_abandonment_cas(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-event-race",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3767,6 +3832,7 @@ async def test_sweep_abandons_rows_whose_inactivity_clock_was_stamped_by_onupdat
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-onupdate-clock",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3894,6 +3960,7 @@ async def test_stale_operation_sweep_protects_live_recently_expired_and_local_pe
             assert await repository.record_operation(
                 operation_id=operation_id,
                 session_id=claim.id,
+                api_key_scope=ANONYMOUS_API_KEY_SCOPE,
                 instance_id=instance_id,
                 owner_epoch=claim.owner_epoch,
                 request_fingerprint=fingerprint,
@@ -3971,6 +4038,7 @@ async def test_stale_operation_sweep_bounds_oversized_protection_snapshot(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-oversized-protection",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -3981,6 +4049,7 @@ async def test_stale_operation_sweep_bounds_oversized_protection_snapshot(
         assert await repository.record_operation(
             operation_id=unprotected_operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-operation-oversized-protection",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=unprotected_fingerprint,
@@ -4127,6 +4196,7 @@ async def test_operation_spool_retains_abandoned_row_until_retention_cutoff(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-abandoned-retention",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4170,6 +4240,7 @@ async def test_nonterminal_operation_rebinds_before_cross_session_recovery_reset
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=original.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-original-operation",
             owner_epoch=original.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4187,6 +4258,7 @@ async def test_nonterminal_operation_rebinds_before_cross_session_recovery_reset
         rebound = await repository.record_operation(
             operation_id=operation_id,
             session_id=replacement.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-replacement-operation",
             owner_epoch=replacement.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4228,6 +4300,7 @@ async def test_nonterminal_operation_does_not_rebind_from_live_prior_owner(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=original.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-live-original-operation",
             owner_epoch=original.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4239,6 +4312,7 @@ async def test_nonterminal_operation_does_not_rebind_from_live_prior_owner(
         existing = await repository.record_operation(
             operation_id=operation_id,
             session_id=replacement.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-live-replacement-operation",
             owner_epoch=replacement.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4279,6 +4353,7 @@ async def test_recovery_handoff_rebinds_operation_while_origin_journal_stays_fen
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=original.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id=instance_id,
             owner_epoch=original.owner_epoch,
             request_fingerprint=operation_fingerprint,
@@ -4308,6 +4383,7 @@ async def test_recovery_handoff_rebinds_operation_while_origin_journal_stays_fen
         rebound = await repository.record_operation(
             operation_id=operation_id,
             session_id=replacement.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id=instance_id,
             owner_epoch=replacement.owner_epoch,
             request_fingerprint=operation_fingerprint,
@@ -4346,6 +4422,7 @@ async def test_startup_retains_completed_operation_session(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-completed-retain",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,
@@ -4384,6 +4461,7 @@ async def test_startup_retains_completed_operation_session_across_process_epoch(
         assert await repository.record_operation(
             operation_id=operation_id,
             session_id=claim.id,
+            api_key_scope=ANONYMOUS_API_KEY_SCOPE,
             instance_id="inst-epoch-retain",
             owner_epoch=claim.owner_epoch,
             request_fingerprint=fingerprint,

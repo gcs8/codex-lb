@@ -46840,8 +46840,7 @@ async def test_finalize_file_database_lookup_failure_stops_before_upstream(monke
     service = proxy_service.ProxyService(_repo_factory(request_logs))
     selection = AsyncMock()
 
-    async def fail_lookup(_repository, _file_id: str) -> str | None:
-        raise RuntimeError("file pin database unavailable")
+    fail_lookup = AsyncMock(side_effect=RuntimeError("file pin database unavailable"))
 
     monkeypatch.setattr(
         proxy_file_ops.FileAccountPinRepository,
@@ -46854,6 +46853,7 @@ async def test_finalize_file_database_lookup_failure_stops_before_upstream(monke
         await service.finalize_file("file_db_failure", {})
 
     assert _proxy_error_code(exc_info.value) == "file_owner_unavailable"
+    fail_lookup.assert_awaited_once_with("file_db_failure", api_key_id=None)
     selection.assert_not_awaited()
     assert await service.drain_persistence_tasks(timeout_seconds=1)
     assert request_logs.calls[0]["status"] == "error"
@@ -46877,7 +46877,9 @@ async def test_create_file_database_write_failure_does_not_return_upstream_resul
         account_id: str,
         *,
         ttl_seconds: int,
+        api_key_id: str | None,
     ) -> None:
+        assert api_key_id is None
         claim_calls.append((file_id, account_id, ttl_seconds))
         raise RuntimeError("file pin database unavailable")
 
@@ -46919,18 +46921,11 @@ async def test_finalize_file_database_renewal_failure_logs_error_without_upstrea
         side_effect=AssertionError("post-success pin persistence failure must not retry upstream")
     )
 
-    async def resolve_owner(_repository, _file_id: str) -> str:
+    async def resolve_owner(_repository, _file_id: str, *, api_key_id: str | None) -> str:
+        assert api_key_id is None
         return account.id
 
-    async def fail_claim(
-        _repository,
-        _file_id: str,
-        _account_id: str,
-        *,
-        ttl_seconds: int,
-    ) -> None:
-        assert ttl_seconds == service._FILE_ACCOUNT_PIN_TTL_SECONDS
-        raise RuntimeError("file pin database unavailable")
+    fail_claim = AsyncMock(side_effect=RuntimeError("file pin database unavailable"))
 
     monkeypatch.setattr(proxy_service, "get_settings_cache", lambda: _SettingsCache(settings))
     monkeypatch.setattr(proxy_service, "get_settings", lambda: settings)
@@ -46947,6 +46942,9 @@ async def test_finalize_file_database_renewal_failure_logs_error_without_upstrea
 
     assert _proxy_error_code(exc_info.value) == "file_owner_unavailable"
     upstream_finalize.assert_awaited_once()
+    fail_claim.assert_awaited_once_with(
+        "file_finalize_unrenewed", account.id, ttl_seconds=service._FILE_ACCOUNT_PIN_TTL_SECONDS, api_key_id=None
+    )
     unexpected_failover.assert_not_awaited()
     assert await service.drain_persistence_tasks(timeout_seconds=1)
     assert len(request_logs.calls) == 1

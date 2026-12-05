@@ -1363,10 +1363,9 @@ class _HTTPBridgeRequestSubmitMixin:
                 async def lookup_operation() -> Any:
                     operation = None
                     if callable(get_operation_by_fingerprint):
-                        operation = await _call_with_supported_optional_kwargs(
-                            get_operation_by_fingerprint,
-                            optional_kwargs={"api_key_scope": api_key_scope},
+                        operation = await get_operation_by_fingerprint(
                             request_fingerprint=operation_fingerprint,
+                            api_key_scope=api_key_scope,
                         )
                     if operation is None and callable(get_operation):
                         operation = await get_operation(operation_id=operation_id)
@@ -1446,11 +1445,9 @@ class _HTTPBridgeRequestSubmitMixin:
                                 if callable(get_latest_completed_any_session):
                                     completed_operation = await _call_with_supported_optional_kwargs(
                                         get_latest_completed_any_session,
-                                        optional_kwargs={
-                                            "api_key_scope": api_key_scope,
-                                            "request_fingerprint": operation_fingerprint,
-                                        },
+                                        optional_kwargs={"request_fingerprint": operation_fingerprint},
                                         parent_response_id=request_state.previous_response_id,
+                                        api_key_scope=api_key_scope,
                                     )
                             completed_response_id = getattr(completed_operation, "response_id", None)
                             if completed_response_id and completed_response_id != request_state.previous_response_id:

@@ -96,3 +96,30 @@ def test_file_pin_scope_migration_preserves_registered_files(tmp_path):
             assert "api_key_id" not in {column["name"] for column in inspect(engine).get_columns("file_account_pins")}
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("has_table", [False, True])
+def test_file_pin_scope_migration_tolerates_existing_schema(tmp_path, has_table):
+    parent = "20261015_010000_add_reset_credit_key_permission"
+    url = f"sqlite+aiosqlite:///{tmp_path / 'file-pins.db'}"
+    config = _build_alembic_config(url)
+    engine = create_engine(to_sync_database_url(url))
+    try:
+        if has_table:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE TABLE file_account_pins (file_id TEXT PRIMARY KEY, api_key_id TEXT)"))
+                conn.execute(text("INSERT INTO file_account_pins VALUES ('file-a', 'key-a')"))
+        command.stamp(config, parent)
+        command.upgrade(config, HEAD)
+        assert inspect(engine).has_table("file_account_pins") == has_table
+        if has_table:
+            with engine.begin() as conn:
+                assert conn.execute(text("SELECT api_key_id FROM file_account_pins")).scalar_one() == "key-a"
+                conn.execute(text("ALTER TABLE file_account_pins DROP COLUMN api_key_id"))
+        command.downgrade(config, parent)
+        assert inspect(engine).has_table("file_account_pins") == has_table
+        if has_table:
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT file_id FROM file_account_pins")).scalar_one() == "file-a"
+    finally:
+        engine.dispose()
