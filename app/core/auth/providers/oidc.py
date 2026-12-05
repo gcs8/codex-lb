@@ -594,11 +594,13 @@ def hash_flow_value(value: str) -> str:
 def _groups(raw: object) -> tuple[str, ...]:
     values = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
     groups: list[str] = []
+    seen: set[str] = set()
     for value in values:
         if not isinstance(value, str):
             continue
         folded = value.strip().casefold()
-        if folded and folded not in groups:
+        if folded and folded not in seen:
+            seen.add(folded)
             groups.append(folded)
     return tuple(groups)
 

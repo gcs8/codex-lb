@@ -535,11 +535,11 @@ async def test_reader_is_consistent_under_concurrent_fold_commit(db_setup, monke
     await run_hourly_fold_pass(now=MID_W + CORPUS_FOLD_LAG)
     await run_conversation_fold_pass(now=MID_W + CORPUS_FOLD_LAG)
 
-    real_read_hourly_window = request_logs_repository_module.read_hourly_window
+    real_aggregate_hourly_window = request_logs_repository_module.aggregate_hourly_window
     fold_injections = {"count": 0}
 
     async def _read_then_fold(session, since, until=None, **kwargs):
-        result = await real_read_hourly_window(session, since, until, **kwargs)
+        result = await real_aggregate_hourly_window(session, since, until, **kwargs)
         if fold_injections["count"] == 0:
             fold_injections["count"] += 1
             await run_hourly_fold_pass(now=NOW)  # advances MID_W -> TARGET_W
@@ -549,7 +549,7 @@ async def test_reader_is_consistent_under_concurrent_fold_commit(db_setup, monke
             await run_conversation_fold_pass(now=NOW)
         return result
 
-    monkeypatch.setattr(request_logs_repository_module, "read_hourly_window", _read_then_fold)
+    monkeypatch.setattr(request_logs_repository_module, "aggregate_hourly_window", _read_then_fold)
     async with SessionLocal() as session:
         activity = await RequestLogsRepository(session).aggregate_activity_between(SINCE_UNALIGNED, UNTIL_UNALIGNED)
     assert fold_injections["count"] == 1

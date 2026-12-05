@@ -3016,6 +3016,10 @@ Index(
     QuotaWindowObservation.account_id,
     QuotaWindowObservation.observed_at.desc(),
 )
+Index("idx_bridge_sessions_account", HttpBridgeSessionRecord.account_id)
+Index("idx_automation_runs_account", AutomationRun.account_id)
+Index("idx_report_hourly_account", RequestReportHourlyRollup.account_id)
+Index("idx_additional_usage_account_time", AdditionalUsageHistory.account_id, AdditionalUsageHistory.recorded_at.desc())
 Index("idx_automation_jobs_enabled", AutomationJob.enabled)
 Index("idx_automation_job_accounts_account_id", AutomationJobAccount.account_id)
 Index("idx_automation_runs_job_id_started_at", AutomationRun.job_id, AutomationRun.started_at)

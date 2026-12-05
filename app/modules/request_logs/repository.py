@@ -51,11 +51,10 @@ from app.modules.accounts.usage_time_rollup import (
 )
 from app.modules.accounts.usage_time_rollup_read import (
     RawWindow,
+    aggregate_hourly_window,
     conversation_presence_union,
     earliest_hourly_bucket_at,
     raw_windows_clause,
-    read_errors_window,
-    read_hourly_window,
     sum_demand_window,
 )
 
@@ -317,13 +316,10 @@ class RequestLogsRepository:
         )
         summary_subquery = summary_stmt.subquery()
         filtered_summary_stmt = select(summary_subquery)
+        count_stmt = select(func.count(func.distinct(conversation_id))).where(*candidate_conditions)
         ttl_seconds = _COUNT_CACHE_TTL_SECONDS
         if ttl_seconds <= 0:
-            total = int(
-                (
-                    await self._session.execute(select(func.count()).select_from(filtered_summary_stmt.subquery()))
-                ).scalar_one()
-            )
+            total = int((await self._session.execute(count_stmt)).scalar_one())
         else:
             normalized_search = (search.strip() or None) if search else None
             if cache_mode == "timeframe":
@@ -333,11 +329,7 @@ class RequestLogsRepository:
             cache_key = ("conversation-count", normalized_search, mode_token)
             total = _cached_recent_count(cache_key)
             if total is None:
-                total = int(
-                    (
-                        await self._session.execute(select(func.count()).select_from(filtered_summary_stmt.subquery()))
-                    ).scalar_one()
-                )
+                total = int((await self._session.execute(count_stmt)).scalar_one())
                 _store_recent_count(cache_key, total, ttl_seconds)
         page_rows = (
             await self._session.execute(
@@ -371,10 +363,9 @@ class RequestLogsRepository:
             # activity in the window. Facets must describe the same full
             # eligible conversation rows as that summary, including history
             # before `since`.
-            facet_conditions = [*conditions]
-            account_facets = await self._conversation_facets(facet_conditions, page_ids, RequestLog.account_id)
-            api_key_facets = await self._conversation_facets(facet_conditions, page_ids, RequestLog.api_key_id)
-            model_facets = await self._conversation_facets(facet_conditions, page_ids, RequestLog.model)
+            account_facets = await self._conversation_facets(base_conditions, page_ids, RequestLog.account_id)
+            api_key_facets = await self._conversation_facets(base_conditions, page_ids, RequestLog.api_key_id)
+            model_facets = await self._conversation_facets(base_conditions, page_ids, RequestLog.model)
         return ConversationListResult(
             summaries=summaries,
             account_facets=account_facets,
@@ -604,15 +595,33 @@ class RequestLogsRepository:
 
         raw_windows: list[RawWindow] = [(since, None)]
         if bucket_seconds > 0 and bucket_seconds % HOURLY_BUCKET_SECONDS == 0:
-            rollup_rows, raw_windows = await read_hourly_window(
+            r = RequestUsageHourlyRollup
+            rollup_rows, raw_windows = await aggregate_hourly_window(
                 self._session,
                 since,
+                None,
+                rollup=r,
+                dimensions=(
+                    (r.bucket_epoch // bucket_seconds * bucket_seconds).label("display_epoch"),
+                    r.model,
+                    r.service_tier,
+                ),
+                measures=(
+                    "request_count",
+                    "error_count",
+                    "cancelled_count",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_input_tokens",
+                    "reasoning_tokens",
+                    "cost_usd",
+                ),
                 filters=(RequestUsageHourlyRollup.request_kind.not_in(WARMUP_REQUEST_KINDS),),
             )
             for rollup in rollup_rows:
                 _add(
                     (
-                        rollup.bucket_epoch // bucket_seconds * bucket_seconds,
+                        rollup.display_epoch,
                         rollup.model,
                         from_dimension(rollup.service_tier),
                     ),
@@ -729,14 +738,27 @@ class RequestLogsRepository:
     async def aggregate_activity_since(self, since: datetime) -> RequestActivityAggregate:
         return await self._aggregate_activity(since, None)
 
-    async def aggregate_activity_between(self, since: datetime, until: datetime) -> RequestActivityAggregate:
-        return await self._aggregate_activity(since, until)
+    async def aggregate_activity_between(
+        self, since: datetime, until: datetime, *, include_details: bool = True
+    ) -> RequestActivityAggregate:
+        return await self._aggregate_activity(since, until, include_details=include_details)
 
-    async def _aggregate_activity(self, since: datetime, until: datetime | None) -> RequestActivityAggregate:
-        rollup_rows, raw_windows = await read_hourly_window(
+    async def _aggregate_activity(
+        self, since: datetime, until: datetime | None, *, include_details: bool = True
+    ) -> RequestActivityAggregate:
+        rollup_rows, raw_windows = await aggregate_hourly_window(
             self._session,
             since,
             until,
+            rollup=RequestUsageHourlyRollup,
+            measures=(
+                "request_count",
+                "error_count",
+                "input_tokens",
+                "output_tokens",
+                "cached_input_tokens",
+                "cost_usd",
+            ),
             filters=(RequestUsageHourlyRollup.request_kind.not_in(WARMUP_REQUEST_KINDS),),
         )
         request_count = error_count = input_tokens = output_tokens = cached_input_tokens = 0
@@ -770,6 +792,11 @@ class RequestLogsRepository:
             output_tokens += int(row.output_tokens)
             cached_input_tokens += int(row.cached_input_tokens)
             cost_usd += float(row.cost_usd or 0.0)
+
+        if not include_details:
+            return RequestActivityAggregate(
+                request_count, error_count, input_tokens, output_tokens, cached_input_tokens, cost_usd
+            )
 
         # Distinct conversation counts are not additive across the fold
         # boundary, so they merge the conversation satellite with the raw
@@ -958,10 +985,13 @@ class RequestLogsRepository:
         # before cancelled terminals left the error fold still carry their
         # client_disconnected counts — dropping that code read-side keeps
         # top_error on genuinely-failed terminals without a backfill.
-        error_rows, raw_windows = await read_errors_window(
+        error_rows, raw_windows = await aggregate_hourly_window(
             self._session,
             since,
             until,
+            rollup=RequestUsageHourlyErrorRollup,
+            dimensions=(RequestUsageHourlyErrorRollup.error_code,),
+            measures=("error_count",),
             filters=(RequestUsageHourlyErrorRollup.error_code != CLIENT_DISCONNECT_ERROR_CODE,),
         )
         counts: dict[str, int] = {}

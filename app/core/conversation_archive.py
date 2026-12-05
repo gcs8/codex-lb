@@ -47,7 +47,7 @@ _WRITE_QUEUE_MAX_BYTES = 8 * 1024 * 1024
 _WRITE_QUEUE_BYTES = 0
 _WRITE_QUEUE_BYTES_LOCK = threading.Lock()
 _WRITE_QUEUE_BYTES_CONDITION = threading.Condition(_WRITE_QUEUE_BYTES_LOCK)
-_WRITE_QUEUE: queue.Queue[tuple[Path, dict[str, Any], int] | None] = queue.Queue(maxsize=_WRITE_QUEUE_MAX_RECORDS)
+_WRITE_QUEUE: queue.Queue[tuple[Path, bytes, int] | None] = queue.Queue(maxsize=_WRITE_QUEUE_MAX_RECORDS)
 _WRITER_THREAD: threading.Thread | None = None
 _BACKPRESSURE_WARNING_INTERVAL_SECONDS = 60.0
 _BACKPRESSURE_LAST_WARNING_AT = -_BACKPRESSURE_WARNING_INTERVAL_SECONDS
@@ -259,7 +259,8 @@ def _enqueue_record(path: Path, record: dict[str, Any]) -> None:
     except Exception:
         logger.warning("Failed to start conversation archive writer", exc_info=True)
         return
-    queued_bytes = _serialized_record_size(record)
+    line = _serialize_record(record)
+    queued_bytes = len(line)
     if not _reserve_archive_queue_bytes(queued_bytes):
         should_warn, suppressed_warnings = _archive_backpressure_warning_state()
         if should_warn:
@@ -276,7 +277,7 @@ def _enqueue_record(path: Path, record: dict[str, Any]) -> None:
         _reserve_archive_queue_bytes_blocking(queued_bytes)
     queued = False
     try:
-        _WRITE_QUEUE.put_nowait((path, record, queued_bytes))
+        _WRITE_QUEUE.put_nowait((path, line, queued_bytes))
         queued = True
     except queue.Full:
         should_warn, suppressed_warnings = _archive_backpressure_warning_state()
@@ -287,7 +288,7 @@ def _enqueue_record(path: Path, record: dict[str, Any]) -> None:
             )
         if _on_event_loop():
             return
-        _WRITE_QUEUE.put((path, record, queued_bytes))
+        _WRITE_QUEUE.put((path, line, queued_bytes))
         queued = True
     except Exception:
         logger.warning("Failed to enqueue conversation archive record; dropping it", exc_info=True)
@@ -322,7 +323,7 @@ def _ensure_writer_thread() -> None:
 def _writer_loop() -> None:
     while True:
         item = _WRITE_QUEUE.get()
-        batch: list[tuple[Path, dict[str, Any], int]] = []
+        batch: list[tuple[Path, bytes, int]] = []
         stop_after_batch = False
         try:
             if item is None:
@@ -349,16 +350,16 @@ def _writer_loop() -> None:
 
 
 def _append_record(path: Path, record: Mapping[str, Any]) -> None:
-    _append_records([(path, record, 0)])
+    _append_records([(path, _serialize_record(record), 0)])
 
 
-def _append_records(items: Sequence[tuple[Path, Mapping[str, Any], int]]) -> None:
+def _append_records(items: Sequence[tuple[Path, bytes, int]]) -> None:
     if not items:
         return
     if _archive_disk_pressure_active():
         return
 
-    grouped: dict[Path, list[Mapping[str, Any]]] = {}
+    grouped: dict[Path, list[bytes]] = {}
     for path, record, _queued_bytes in items:
         grouped.setdefault(path, []).append(record)
 
@@ -382,9 +383,9 @@ def _append_records(items: Sequence[tuple[Path, Mapping[str, Any], int]]) -> Non
                 logger.warning("Failed to append conversation archive record", exc_info=True)
 
 
-def _serialized_record_size(record: Mapping[str, Any]) -> int:
+def _serialize_record(record: Mapping[str, Any]) -> bytes:
     line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return len(line.encode("utf-8")) + 1
+    return (line + "\n").encode("utf-8")
 
 
 def _estimated_record_size(value: Any) -> int:
@@ -452,11 +453,11 @@ def _archive_backpressure_warning_state() -> tuple[bool, int]:
         return False, 0
 
 
-def _write_gzip_jsonl_record(path: Path, record: Mapping[str, Any]) -> None:
+def _write_gzip_jsonl_record(path: Path, record: bytes) -> None:
     _write_gzip_jsonl_records(path, [record])
 
 
-def _write_gzip_jsonl_records(path: Path, records: list[Mapping[str, Any]]) -> None:
+def _write_gzip_jsonl_records(path: Path, records: list[bytes]) -> None:
     if not records:
         return
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, _ARCHIVE_FILE_MODE)
@@ -464,10 +465,8 @@ def _write_gzip_jsonl_records(path: Path, records: list[Mapping[str, Any]]) -> N
         os.fchmod(fd, _ARCHIVE_FILE_MODE)
         with os.fdopen(fd, "ab") as fh:
             fd = -1
-            with gzip.open(fh, "at", encoding="utf-8") as gzip_fh:
-                for record in records:
-                    json.dump(record, gzip_fh, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-                    gzip_fh.write("\n")
+            with gzip.open(fh, "ab") as gzip_fh:
+                gzip_fh.writelines(records)
     finally:
         if fd >= 0:
             os.close(fd)

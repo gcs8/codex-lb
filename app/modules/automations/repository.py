@@ -266,29 +266,26 @@ class AutomationsRepository:
         *,
         now_utc: datetime,
     ) -> list[str]:
-        batch_size = 500
+        return list(await self.due_scheduled_cycles_by_job(now_utc=now_utc))
+
+    async def due_scheduled_cycles_by_job(self, *, now_utc: datetime) -> dict[str, list[AutomationRunCycleRecord]]:
+        by_job: dict[str, list[AutomationRunCycleRecord]] = {}
         offset = 0
-        due_job_ids: list[str] = []
-        known_job_ids: set[str] = set()
         while True:
             candidates = await self._list_due_scheduled_run_cycle_candidates(
                 job_id=None,
-                limit=batch_size,
+                now_utc=now_utc,
+                limit=500,
                 offset=offset,
             )
-            if not candidates:
-                break
-
-            due_cycles = await self._filter_due_scheduled_run_cycles(candidates, now_utc=now_utc)
-            for cycle in due_cycles:
-                if cycle.job_id and cycle.job_id not in known_job_ids:
-                    known_job_ids.add(cycle.job_id)
-                    due_job_ids.append(cycle.job_id)
-
-            if len(candidates) < batch_size:
-                break
-            offset += batch_size
-        return due_job_ids
+            for cycle in await self._filter_due_scheduled_run_cycles(candidates, now_utc=now_utc):
+                if cycle.job_id:
+                    bucket = by_job.setdefault(cycle.job_id, [])
+                    if len(bucket) < 500:
+                        bucket.append(cycle)
+            if len(candidates) < 500:
+                return by_job
+            offset += len(candidates)
 
     async def get_job(self, job_id: str) -> AutomationJobRecord | None:
         result = await self._session.execute(
@@ -551,17 +548,17 @@ class AutomationsRepository:
         return AutomationScheduledRunClaimRecord(run=self._run_from_model(run), snapshot_account_exists=True)
 
     async def get_run_cycle(self, *, cycle_key: str) -> AutomationRunCycleRecord | None:
-        result = await self._session.execute(
+        cycles = await self.get_run_cycles([cycle_key])
+        return cycles.get(cycle_key)
+
+    async def get_run_cycles(self, cycle_keys: Sequence[str]) -> dict[str, AutomationRunCycleRecord]:
+        rows = await self._session.scalars(
             select(AutomationRunCycle)
-            .where(AutomationRunCycle.cycle_key == cycle_key)
+            .where(AutomationRunCycle.cycle_key.in_(cycle_keys))
             .options(selectinload(AutomationRunCycle.cycle_accounts))
             .execution_options(populate_existing=True)
-            .limit(1)
         )
-        cycle = result.scalar_one_or_none()
-        if cycle is None:
-            return None
-        return self._run_cycle_from_model(cycle)
+        return {row.cycle_key: self._run_cycle_from_model(row) for row in rows}
 
     async def list_due_scheduled_run_cycles(
         self,
@@ -576,6 +573,7 @@ class AutomationsRepository:
         while len(due_cycles) < limit:
             candidates = await self._list_due_scheduled_run_cycle_candidates(
                 job_id=job_id,
+                now_utc=now_utc,
                 limit=batch_size,
                 offset=offset,
             )
@@ -591,12 +589,34 @@ class AutomationsRepository:
         self,
         *,
         job_id: str | None,
+        now_utc: datetime,
         limit: int,
         offset: int,
     ) -> list[AutomationRunCycleRecord]:
+        # Skip completed account slots before fetching snapshots. Legacy NULL
+        # slots, empty cycles and running claims still use the exact due rules.
+        account = AutomationRunCycleAccount
+        settled = (
+            exists()
+            .where(
+                AutomationRun.cycle_key == account.cycle_key,
+                AutomationRun.slot_key == account.slot_key,
+                or_(AutomationRun.status != "running", AutomationRun.finished_at.is_not(None)),
+            )
+            .correlate(account)
+        )
+        candidate = or_(
+            ~AutomationRunCycle.cycle_accounts.any(),
+            AutomationRunCycle.cycle_accounts.any(
+                or_(
+                    account.slot_key.is_(None),
+                    and_(account.scheduled_for <= now_utc, ~settled),
+                )
+            ),
+        )
         stmt = (
             select(AutomationRunCycle)
-            .where(AutomationRunCycle.trigger == "scheduled")
+            .where(AutomationRunCycle.trigger == "scheduled", candidate)
             .options(selectinload(AutomationRunCycle.cycle_accounts))
             .execution_options(populate_existing=True)
             .order_by(AutomationRunCycle.created_at.asc(), AutomationRunCycle.cycle_key.asc())
@@ -869,10 +889,13 @@ class AutomationsRepository:
         return self._run_from_model(run, job_name=job_name, model=model, reasoning_effort=reasoning_effort)
 
     async def list_runs_for_cycle_key(self, *, cycle_key: str) -> list[AutomationRunRecord]:
+        return await self.list_runs_for_cycle_keys([cycle_key])
+
+    async def list_runs_for_cycle_keys(self, cycle_keys: Sequence[str]) -> list[AutomationRunRecord]:
         result = await self._session.execute(
             select(AutomationRun, AutomationJob.name, AutomationJob.model, AutomationJob.reasoning_effort)
             .join(AutomationJob, AutomationJob.id == AutomationRun.job_id)
-            .where(AutomationRun.cycle_key == cycle_key)
+            .where(AutomationRun.cycle_key.in_(cycle_keys))
             .order_by(AutomationRun.started_at.desc(), AutomationRun.id.desc())
         )
         return [

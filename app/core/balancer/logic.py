@@ -963,6 +963,8 @@ def _log_relative_availability_candidate_scores(
     *,
     current: float,
 ) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     for state, raw_score in raw_scores:
         remaining_seconds = _relative_availability_remaining_seconds(state, current)
         logger.debug(
@@ -982,6 +984,8 @@ def _log_relative_availability_top_k(
     *,
     current: float,
 ) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     formatted_candidates = ", ".join(
         (
             f"account={_relative_availability_label(state)} "
@@ -992,7 +996,7 @@ def _log_relative_availability_top_k(
         )
         for state, weight, raw_score in weighted_candidates
     )
-    logger.info("%s%s", _RELATIVE_AVAILABILITY_LOG_PREFIX_TOP_K, formatted_candidates)
+    logger.debug("%s%s", _RELATIVE_AVAILABILITY_LOG_PREFIX_TOP_K, formatted_candidates)
 
 
 def _relative_availability_weighted_candidates(
@@ -1054,8 +1058,10 @@ def _log_relative_availability_winner(
     weight: float | None,
     raw_score: float,
 ) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     remaining_seconds = _relative_availability_remaining_seconds(winner, current)
-    logger.info(
+    logger.debug(
         (
             f"{_RELATIVE_AVAILABILITY_LOG_PREFIX_WINNER}account=%s "
             "remaining_credits=%.2f remaining_minutes=%.2f score_per_minute=%.6f weight=%s"

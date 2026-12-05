@@ -178,8 +178,10 @@ class DashboardRepository:
         self,
         since: datetime,
         until: datetime,
+        *,
+        include_details: bool = True,
     ) -> RequestActivityAggregate:
-        return await self._logs_repo.aggregate_activity_between(since, until)
+        return await self._logs_repo.aggregate_activity_between(since, until, include_details=include_details)
 
     async def top_error_since(self, since: datetime) -> str | None:
         return await self._logs_repo.top_error_since(since)

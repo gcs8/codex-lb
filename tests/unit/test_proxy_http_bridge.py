@@ -21188,6 +21188,41 @@ async def test_get_or_create_http_bridge_session_falls_back_to_session_header_wh
 
 
 @pytest.mark.asyncio
+async def test_stale_generated_turn_alias_checks_turn_owner_before_rejecting_lost_continuity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    turn = "http_turn_stale"
+    turn_key = proxy_service._HTTPBridgeSessionKey("turn_state_header", turn, None)
+    fallback = proxy_service._HTTPBridgeSessionKey("session_header", "sid-123", None)
+    alias = proxy_service._http_bridge_turn_state_alias_key(turn, None)
+    service._http_bridge_turn_state_index[alias] = fallback
+    owner_lookup = AsyncMock(return_value="instance-a")
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
+    monkeypatch.setattr(proxy_service, "_http_bridge_owner_instance", owner_lookup)
+    monkeypatch.setattr(
+        proxy_service, "_active_http_bridge_instance_ring", AsyncMock(return_value=("instance-a", ["instance-a"]))
+    )
+
+    with pytest.raises(ProxyResponseError) as error:
+        await service._get_or_create_http_bridge_session(
+            turn_key,
+            headers={"x-codex-turn-state": turn, "x-codex-session-id": "sid-123"},
+            affinity=proxy_service._AffinityPolicy(key="sid-123", kind=proxy_service.StickySessionKind.CODEX_SESSION),
+            api_key=None,
+            request_model="gpt-5.4",
+            idle_ttl_seconds=120.0,
+            max_sessions=8,
+            previous_response_id="resp_prev_1",
+            session_header_fallback_key=fallback,
+        )
+
+    assert error.value.status_code == 502
+    owner_lookup.assert_awaited_once_with(turn_key, ANY, service._ring_membership)
+    assert alias not in service._http_bridge_turn_state_index
+
+
+@pytest.mark.asyncio
 async def test_missing_turn_alias_with_thread_uses_thread_canonical_not_legacy_process_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -524,3 +524,16 @@ async def test_history_options_keep_canonical_statuses_and_triggers_with_sparse_
     assert payload["models"] == ["a-model", "z-model"]
     assert payload["statuses"] == ["running", "success", "failed", "partial"]
     assert payload["triggers"] == ["scheduled", "manual"]
+
+
+@pytest.mark.asyncio
+async def test_run_history_page_batches_progress_queries(db_setup, async_client):
+    seed = await _seed_history()
+    with _capture_select_statements() as statements:
+        response = await async_client.get("/api/automations/runs", params={"limit": 25})
+    assert response.status_code == 200
+    assert response.json()["total"] == 3
+    cycle_reads = [query.lower() for query in statements if "from automation_run_cycles" in query.lower()]
+    progress_reads = [query for query in cycle_reads if "where automation_run_cycles.cycle_key in (" in query]
+    assert len(progress_reads) == 1
+    assert seed.manual_representative_id in {run["id"] for run in response.json()["items"]}

@@ -11,7 +11,7 @@ import re
 import stat
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,8 +134,8 @@ def test_archive_queue_is_bounded_and_waits_without_sync_backpressure(monkeypatc
         "get_settings",
         lambda: _ArchiveSettings(enabled=True, directory=tmp_path),
     )
-    bounded_queue: queue.Queue[tuple[Path, dict[str, object], int] | None] = queue.Queue(maxsize=1)
-    bounded_queue.put((tmp_path / "blocked.jsonl.gz", {"payload": "queued"}, 10))
+    bounded_queue: queue.Queue[tuple[Path, bytes, int] | None] = queue.Queue(maxsize=1)
+    bounded_queue.put((tmp_path / "blocked.jsonl.gz", b'{"payload":"queued"}\n', 10))
     monkeypatch.setattr(conversation_archive, "_WRITE_QUEUE", bounded_queue)
     monkeypatch.setattr(conversation_archive, "_ensure_writer_thread", lambda: None)
 
@@ -159,7 +159,7 @@ def test_archive_queue_is_bounded_and_waits_without_sync_backpressure(monkeypatc
     queued_item = bounded_queue.get_nowait()
     assert queued_item is not None
     _path, record, _queued_bytes = queued_item
-    assert record["payload"] == {"text": "синхронный fallback"}
+    assert json.loads(record)["payload"] == {"text": "синхронный fallback"}
 
 
 def test_archive_queue_byte_limit_preserves_oversized_record_with_backpressure(monkeypatch, tmp_path):
@@ -191,7 +191,7 @@ def test_archive_queue_byte_limit_waits_before_queueing_second_oversized_record(
         "get_settings",
         lambda: _ArchiveSettings(enabled=True, directory=tmp_path, queue_max_bytes=64),
     )
-    queued_records: queue.Queue[tuple[Path, dict[str, object], int] | None] = queue.Queue()
+    queued_records: queue.Queue[tuple[Path, bytes, int] | None] = queue.Queue()
     monkeypatch.setattr(conversation_archive, "_WRITE_QUEUE", queued_records)
     monkeypatch.setattr(conversation_archive, "_ensure_writer_thread", lambda: None)
     with conversation_archive._WRITE_QUEUE_BYTES_LOCK:
@@ -206,7 +206,7 @@ def test_archive_queue_byte_limit_waits_before_queueing_second_oversized_record(
 
     first_item = queued_records.get_nowait()
     assert first_item is not None
-    assert first_item[1]["payload"] == {"text": "x" * 256}
+    assert json.loads(first_item[1])["payload"] == {"text": "x" * 256}
     with conversation_archive._WRITE_QUEUE_BYTES_LOCK:
         assert conversation_archive._WRITE_QUEUE_BYTES == first_item[2]
 
@@ -234,7 +234,7 @@ def test_archive_queue_byte_limit_waits_before_queueing_second_oversized_record(
 
     second_item = queued_records.get_nowait()
     assert second_item is not None
-    assert second_item[1]["payload"] == {"text": "y" * 256}
+    assert json.loads(second_item[1])["payload"] == {"text": "y" * 256}
     with conversation_archive._WRITE_QUEUE_BYTES_LOCK:
         assert conversation_archive._WRITE_QUEUE_BYTES == second_item[2]
 
@@ -304,9 +304,9 @@ def test_archive_writer_streams_gzip_without_precompressing_record(monkeypatch, 
 
 
 def test_archive_writer_batches_queued_records(monkeypatch, tmp_path):
-    archive_queue: queue.Queue[tuple[Path, dict[str, object], int] | None] = queue.Queue()
-    first: tuple[Path, dict[str, object], int] = (tmp_path / "archive.jsonl.gz", {"payload": "one"}, 11)
-    second: tuple[Path, dict[str, object], int] = (tmp_path / "archive.jsonl.gz", {"payload": "two"}, 13)
+    archive_queue: queue.Queue[tuple[Path, bytes, int] | None] = queue.Queue()
+    first: tuple[Path, bytes, int] = (tmp_path / "archive.jsonl.gz", b'{"payload":"one"}\n', 11)
+    second: tuple[Path, bytes, int] = (tmp_path / "archive.jsonl.gz", b'{"payload":"two"}\n', 13)
     archive_queue.put(first)
     archive_queue.put(second)
     archive_queue.put(None)
@@ -314,16 +314,16 @@ def test_archive_writer_batches_queued_records(monkeypatch, tmp_path):
     with conversation_archive._WRITE_QUEUE_BYTES_LOCK:
         setattr(conversation_archive, "_WRITE_QUEUE_BYTES", 24)
 
-    batches: list[list[tuple[Path, dict[str, object], int]]] = []
+    batches: list[list[tuple[Path, bytes, int]]] = []
 
-    def capture_batch(items: Sequence[tuple[Path, dict[str, object], int]]) -> None:
+    def capture_batch(items: Sequence[tuple[Path, bytes, int]]) -> None:
         batches.append(list(items))
 
     monkeypatch.setattr(conversation_archive, "_append_records", capture_batch)
 
     conversation_archive._writer_loop()
 
-    assert [[item[1]["payload"] for item in batch] for batch in batches] == [["one", "two"]]
+    assert [[json.loads(item[1])["payload"] for item in batch] for batch in batches] == [["one", "two"]]
     assert archive_queue.unfinished_tasks == 0
     with conversation_archive._WRITE_QUEUE_BYTES_LOCK:
         assert conversation_archive._WRITE_QUEUE_BYTES == 0
@@ -519,7 +519,7 @@ def test_archive_batch_write_failure_does_not_drop_other_paths(monkeypatch, tmp_
     bad_path = tmp_path / "bad" / "2026-04-30T12.jsonl.gz"
     good_path = tmp_path / "good" / "2026-04-30T12.jsonl.gz"
 
-    def write_record(path: Path, record: Mapping[str, object]) -> None:
+    def write_record(path: Path, record: bytes) -> None:
         if path == bad_path:
             raise OSError("simulated archive write failure")
         conversation_archive._write_gzip_jsonl_records(path, [record])
@@ -528,8 +528,8 @@ def test_archive_batch_write_failure_does_not_drop_other_paths(monkeypatch, tmp_
 
     conversation_archive._append_records(
         [
-            (bad_path, {"request_id": "req_bad"}, 0),
-            (good_path, {"request_id": "req_good"}, 0),
+            (bad_path, b'{"request_id":"req_bad"}\n', 0),
+            (good_path, b'{"request_id":"req_good"}\n', 0),
         ]
     )
 
@@ -1080,3 +1080,39 @@ async def test_archive_saturation_on_event_loop_returns_without_waiting(monkeypa
     assert events == ["writer"]
     assert records.qsize() == 1
     assert conversation_archive._WRITE_QUEUE_BYTES == (100 if full_bytes else 0)
+
+
+def test_archive_request_lookup_skips_unchanged_files_and_sees_appends(monkeypatch, tmp_path):
+    monkeypatch.setattr(conversation_archive_service, "_archive_dir", lambda: tmp_path)
+    near = tmp_path / "2026-04-29T10.jsonl.gz"
+    far = tmp_path / "2026-04-30T16.jsonl.gz"
+    _write_gzip_record(near, {"request_id": "wanted"})
+    _write_gzip_record(far, {"request_id": "unrelated"})
+
+    def lookup():
+        return conversation_archive_service.read_archive_records(
+            filename=None, request_id="wanted", requested_at=datetime(2026, 4, 29, 10), limit=5, offset=0
+        )
+
+    assert lookup().total == 1
+
+    reads = []
+    original = conversation_archive_service._iter_records
+
+    def tracked(path):
+        reads.append(path)
+        yield from original(path)
+
+    monkeypatch.setattr(conversation_archive_service, "_iter_records", tracked)
+    assert lookup().total == 1
+    # A membership-hash collision may cause an extra read. Use a separate,
+    # empty file to exercise a guaranteed-negative filter.
+    empty = tmp_path / "2026-04-20T16.jsonl"
+    empty.touch()
+    assert lookup().total == 1
+    reads.clear()
+    assert lookup().total == 1
+    assert empty not in reads
+    with gzip.open(far, "at", encoding="utf-8") as stream:
+        stream.write(json.dumps({"request_id": "wanted"}) + "\n")
+    assert lookup().total == 2

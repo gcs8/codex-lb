@@ -60,6 +60,7 @@ from app.db.models import (
     RequestConversationHourlyRollup,
     RequestDemandQuarterRollup,
     RequestLog,
+    RequestUsageHourlyErrorRollup,
     RequestUsageHourlyRollup,
 )
 from app.modules.accounts.usage_time_rollup import (
@@ -137,6 +138,43 @@ async def _read_window(reader, epoch_attr: str, since: datetime, until: datetime
     if folded_until_epoch is None:
         return [], raw_windows
     return [row for row in rows if getattr(row, epoch_attr) < folded_until_epoch], raw_windows
+
+
+async def aggregate_hourly_window(
+    session: AsyncSession,
+    since: datetime,
+    until: datetime | None,
+    *,
+    rollup: type[RequestUsageHourlyRollup] | type[RequestUsageHourlyErrorRollup],
+    measures: Sequence[str],
+    dimensions=(),
+    filters=(),
+):
+    """Return grouped measures and the raw complement from the same watermark."""
+    watermark = AccountUsageRollupState.hourly_folded_through
+    watermark_epoch = (
+        cast(func.extract("epoch", watermark), BigInteger)
+        if session.get_bind().dialect.name == "postgresql"
+        else cast(func.strftime("%s", watermark), BigInteger)
+    )
+    conditions = [
+        *filters,
+        rollup.bucket_epoch >= epoch_seconds(ceil_to_grid(since, HOURLY_BUCKET_SECONDS)),
+        rollup.bucket_epoch < watermark_epoch,
+    ]
+    if until is not None:
+        conditions.append(rollup.bucket_epoch < epoch_seconds(floor_to_grid(until, HOURLY_BUCKET_SECONDS)))
+    stmt = (
+        select(watermark, *dimensions, *(func.sum(getattr(rollup, name)).label(name) for name in measures))
+        .select_from(AccountUsageRollupState)
+        .outerjoin(rollup, and_(*conditions))
+        .where(AccountUsageRollupState.id == _STATE_ROW_ID)
+        .group_by(watermark, *dimensions)
+    )
+    rows = (await session.execute(stmt)).all()
+    _, windows = _partition_raw_windows(since, until, rows[0][0] if rows else None, HOURLY_BUCKET_SECONDS)
+    # LEFT JOIN supplies one NULL aggregate for an empty folded segment.
+    return [row for row in rows if row[-1] is not None], windows
 
 
 async def read_hourly_window(

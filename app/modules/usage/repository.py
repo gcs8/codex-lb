@@ -944,7 +944,7 @@ class UsageRepository:
     ) -> dict[str, float]:
         if not account_windows:
             return {}
-        account_window_pairs = tuple(account_windows.items())
+        account_window_pairs = [(window, account_id) for account_id, window in account_windows.items()]
         samples = (
             select(
                 UsageHistory.account_id.label("account_id"),
@@ -957,7 +957,7 @@ class UsageRepository:
                 .label("previous_used_percent"),
             )
             .where(
-                tuple_(UsageHistory.account_id, _normalized_window_expr()).in_(account_window_pairs),
+                tuple_(_normalized_window_expr(), UsageHistory.account_id).in_(account_window_pairs),
                 UsageHistory.recorded_at >= since,
                 UsageHistory.recorded_at <= until,
             )

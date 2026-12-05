@@ -4,7 +4,7 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from functools import lru_cache
-from ipaddress import ip_address, ip_network
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from typing import cast
 
 from fastapi import Request, Security
@@ -38,7 +38,7 @@ from app.core.clients.proxy import CODEX_LB_REQUIRED_CAPABILITY_HEADER
 from app.core.clients.usage import UsageFetchError, fetch_usage
 from app.core.config.settings import get_settings
 from app.core.config.settings_cache import get_settings_cache
-from app.core.crypto import TokenEncryptor
+from app.core.crypto import get_token_encryptor
 from app.core.exceptions import DashboardAuthError, DashboardPermissionError, ProxyAuthError, ProxyUpstreamError
 from app.core.request_locality import is_local_request
 from app.core.socket_peer import raw_socket_peer_host
@@ -595,6 +595,11 @@ def get_dashboard_request_auth_mode() -> DashboardAuthMode:
     return get_settings().dashboard_auth_mode
 
 
+@lru_cache(maxsize=256)
+def _trusted_network(cidr: str) -> IPv4Network | IPv6Network:
+    return ip_network(cidr, strict=False)
+
+
 def _is_proxy_unauthenticated_socket_peer_allowed(request: HTTPConnection) -> bool:
     socket_host = raw_socket_peer_host(request)
     if socket_host is None:
@@ -606,7 +611,7 @@ def _is_proxy_unauthenticated_socket_peer_allowed(request: HTTPConnection) -> bo
         return False
 
     configured_cidrs = get_settings().proxy_unauthenticated_client_cidrs
-    return any(socket_ip in ip_network(cidr, strict=False) for cidr in configured_cidrs)
+    return any(socket_ip in _trusted_network(cidr) for cidr in configured_cidrs)
 
 
 # --- Codex usage caller identity auth ---
@@ -637,7 +642,7 @@ async def validate_codex_usage_identity(request: Request) -> ApiKeyData | None:
                 account_id=local_account_id,
                 operation="usage_identity",
                 scope="account",
-                encryptor=TokenEncryptor(),
+                encryptor=get_token_encryptor(),
             )
         except UpstreamProxyRouteError as exc:
             raise ProxyUpstreamError("Unable to resolve upstream proxy route for ChatGPT credentials") from exc
@@ -677,7 +682,7 @@ async def validate_codex_usage_identity(request: Request) -> ApiKeyData | None:
                         account_id=local_account_id,
                         operation="usage_identity",
                         scope="account",
-                        encryptor=TokenEncryptor(),
+                        encryptor=get_token_encryptor(),
                     )
                 except UpstreamProxyRouteError as exc:
                     raise ProxyUpstreamError("Unable to resolve upstream proxy route for ChatGPT credentials") from exc

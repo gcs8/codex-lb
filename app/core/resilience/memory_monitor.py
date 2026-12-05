@@ -6,6 +6,7 @@ import logging
 import os
 import sys
 from ctypes import wintypes
+from functools import cache
 from types import ModuleType
 
 
@@ -95,12 +96,18 @@ def _log_rss_provider_unavailable() -> None:
     logger.warning("Memory RSS provider unavailable on platform %s; disabling memory-pressure checks", sys.platform)
 
 
-def get_rss_bytes() -> int:
+@cache
+def _psutil_module() -> ModuleType | None:
     try:
-        psutil = __import__("psutil")
-        return int(psutil.Process().memory_info().rss)
+        return __import__("psutil")
     except ImportError:
-        pass
+        return None
+
+
+def get_rss_bytes() -> int:
+    psutil = _psutil_module()
+    if psutil is not None:
+        return int(psutil.Process().memory_info().rss)
 
     if sys.platform == "linux":
         try:
@@ -120,6 +127,13 @@ def get_rss_bytes() -> int:
 
     _log_rss_provider_unavailable()
     return 0
+
+
+def memory_thresholds_exceeded() -> tuple[bool, bool]:
+    if _memory_reject_threshold_bytes <= 0:
+        return False, False
+    rss = get_rss_bytes()
+    return rss >= _memory_warning_threshold_bytes, rss >= _memory_reject_threshold_bytes
 
 
 def is_memory_pressure() -> bool:

@@ -146,7 +146,9 @@ class DashboardService:
         )
         previous_window_start = bucket_since - timedelta(minutes=overview_timeframe.window_minutes)
         activity_aggregate = await self._repo.aggregate_activity_between(bucket_since, now)
-        previous_activity_aggregate = await self._repo.aggregate_activity_between(previous_window_start, bucket_since)
+        previous_activity_aggregate = await self._repo.aggregate_activity_between(
+            previous_window_start, bucket_since, include_details=False
+        )
         top_error = await self._repo.top_error_between(bucket_since, now)
         earliest_activity_at = await self._repo.earliest_activity_at()
         activity_metrics, activity_cost = build_activity_summaries(

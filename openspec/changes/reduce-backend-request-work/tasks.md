@@ -1,0 +1,4 @@
+- [x] Reduce duplicated work in request processing and preserve wire output.
+- [x] Batch dashboard queries and preserve historical lookup semantics.
+- [x] Add model indexes and a reversible migration.
+- [x] Verify behavior, measure synthetic workloads and exercise the migration.

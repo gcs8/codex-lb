@@ -152,6 +152,8 @@ class ReportsRepository:
         model: str | None = None,
         useragent_group: str | None = None,
         api_key_ids: list[str] | None = None,
+        *,
+        include_sessions: bool = True,
     ) -> SummaryAggregateRow:
         source = report_source(
             self._session, [("summary", start_date, end_date)], account_ids, model, useragent_group, api_key_ids
@@ -160,14 +162,18 @@ class ReportsRepository:
         # Sessions aren't a rollup dimension, so count them on raw rows with the
         # same filters (undercounts only where retention already pruned rows).
         session_count = (
-            await self._session.execute(
-                select(func.count(func.distinct(RequestLog.session_id))).where(
-                    *_report_conditions(start_date, end_date, account_ids, model, useragent_group, api_key_ids),
-                    RequestLog.session_id.is_not(None),
-                    RequestLog.session_id != "",
+            (
+                await self._session.execute(
+                    select(func.count(func.distinct(RequestLog.session_id))).where(
+                        *_report_conditions(start_date, end_date, account_ids, model, useragent_group, api_key_ids),
+                        RequestLog.session_id.is_not(None),
+                        RequestLog.session_id != "",
+                    )
                 )
-            )
-        ).scalar_one()
+            ).scalar_one()
+            if include_sessions
+            else 0
+        )
         return SummaryAggregateRow(
             total_cost_usd=float(row.cost_usd),
             total_input_tokens=int(row.input_tokens),
