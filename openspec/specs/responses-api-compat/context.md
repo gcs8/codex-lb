@@ -393,3 +393,7 @@ replay is added because a dispatched request may already have had effects.
 ## Ready transcript backlog
 
 The background spooler continues bounded passes while eligible events remain, giving each operation one batch per pass. For example, 320 events queued before the first pass at batch size 32 require ten writes, without nine extra flush-interval waits. This changes backlog scheduling; paced-event coalescing and terminal persistence retain their existing behavior. See the [backlog regression coverage](../../changes/archive/2026-09-10-drain-ready-http-bridge-spool/verification.md#regression-proof).
+
+## Controlled interruptions
+
+An incoming subagent message can interrupt an active Codex generation. Direct WebSocket clients and clients using the HTTP bridge still receive the upstream `response.incomplete` event with its response ID, reason and partial usage. The shared terminal handler records `interrupted` as a cancellation. For example, a generation stopped by `max_output_tokens` continues to be logged as an error.
