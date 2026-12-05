@@ -271,8 +271,10 @@ async def test_conversation_archive_toggle_audit_names_the_actor_under_trusted_h
     ``settings_changed`` row carries the same account in its actor columns.
     """
     from app.core.auth.dashboard_mode import DashboardAuthMode
+    from app.core.auth.step_up import STEP_UP_COOKIE
     from app.core.config.settings import get_settings
     from app.core.conversation_archive import CONVERSATION_ARCHIVE_TOGGLED_ACTION
+    from app.modules.dashboard_auth.service import get_step_up_cookie_store, session_clock
     from app.modules.dashboard_users.identity_resolver import slugify_subject
 
     monkeypatch.setenv("CODEX_LB_DASHBOARD_AUTH_MODE", DashboardAuthMode.TRUSTED_HEADER)
@@ -282,6 +284,15 @@ async def test_conversation_archive_toggle_audit_names_the_actor_under_trusted_h
     get_settings.cache_clear()
 
     subject = "alice@example.com"
+    session_resp = await async_client.get("/api/dashboard-auth/session", headers={"Remote-User": subject})
+    assert session_resp.status_code == 200
+    user_id = session_resp.json()["user"]["id"]
+    step_up_cookie = get_step_up_cookie_store().create(
+        user_id,
+        session_generation=0,
+        verified_at=session_clock(),
+    )
+    async_client.cookies.set(STEP_UP_COOKIE, step_up_cookie)
     enabled = await async_client.put(
         "/api/settings",
         json={"conversationArchiveEnabled": True},
