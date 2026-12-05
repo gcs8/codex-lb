@@ -3652,6 +3652,7 @@ async def stream_responses(
     synthesize_routing_hint: bool = False,
     thread_cache_identity: ThreadCacheIdentity | None = None,
 ) -> AsyncIterator[str]:
+    effective_allow_direct_egress = allow_direct_egress or (route is None and session is not None)
     # aclosing() at every hop lets a consumer's aclose() reach the upstream
     # response teardown synchronously instead of via the asyncgen finalizer.
     async with (
@@ -3669,7 +3670,7 @@ async def stream_responses(
                 route=route,
                 codex_client=codex_client,
                 route_trace=route_trace,
-                allow_direct_egress=allow_direct_egress,
+                allow_direct_egress=effective_allow_direct_egress,
                 codex_installation_id=codex_installation_id,
                 enforce_openai_sdk_contract=enforce_openai_sdk_contract,
                 codex_lb_account_id=codex_lb_account_id,
