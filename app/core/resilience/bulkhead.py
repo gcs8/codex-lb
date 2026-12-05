@@ -7,7 +7,7 @@ from asyncio import Semaphore
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.middleware.path_rewrite import redact_realtime_live_path
-from app.core.resilience.memory_monitor import is_memory_pressure, is_memory_warning
+from app.core.resilience.memory_monitor import memory_thresholds_exceeded
 from app.core.resilience.overload import (
     deny_websocket_with_http_response,
     is_proxy_path,
@@ -79,14 +79,15 @@ class BulkheadMiddleware:
             await self.app(scope, receive, send)
             return
 
-        if is_memory_warning():
+        warning, pressure = memory_thresholds_exceeded()
+        if warning:
             global _last_memory_warning_log
             now = time.monotonic()
             if now - _last_memory_warning_log >= _MEMORY_WARNING_LOG_INTERVAL:
                 _last_memory_warning_log = now
                 logger.warning("Memory warning threshold exceeded")
 
-        if is_memory_pressure():
+        if pressure:
             message = "codex-lb is temporarily unavailable due to local memory pressure"
             await self._log_rejection(
                 path=diagnostic_path,

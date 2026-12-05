@@ -119,88 +119,37 @@ def _totals_match(left: float | None, right: float | None, *, precision: int | N
 
 
 def cost_breakdown_from_log(log: RequestLogLike, *, precision: int | None = None) -> UsageCostBreakdown:
-    full_breakdown: UsageCostBreakdown | None = None
-    input_usd: float | None = None
-    cached_input_usd: float | None = None
-    output_usd: float | None = None
-    raw_total_usd: float | None = None
-    total_usd: float | None = None
-    if log.model:
-        resolved = get_pricing_for_model(log.model, None, None)
-        if resolved is not None:
-            _, price = resolved
-            input_tokens = log.input_tokens
-            cached_tokens = cached_input_tokens_from_log(log)
-            output_tokens = output_tokens_from_log(log)
-            usage = usage_tokens_from_log(log)
-            if usage is not None:
-                raw_full_breakdown = calculate_cost_breakdown_from_usage(usage, price, service_tier=log.service_tier)
-                if raw_full_breakdown is not None:
-                    raw_total_usd = raw_full_breakdown.total_usd
-                full_breakdown = calculate_cost_breakdown_from_usage(
-                    usage,
-                    price,
-                    service_tier=log.service_tier,
-                    precision=precision,
-                )
-                if full_breakdown is not None:
-                    total_usd = full_breakdown.total_usd
-            if input_tokens is not None and cached_tokens is not None:
-                input_breakdown = calculate_cost_breakdown_from_usage(
-                    UsageTokens(
-                        input_tokens=float(input_tokens),
-                        output_tokens=0.0,
-                        cached_input_tokens=float(cached_tokens),
-                    ),
-                    price,
-                    service_tier=log.service_tier,
-                    precision=precision,
-                )
-                if input_breakdown is not None:
-                    input_usd = input_breakdown.input_usd
-                    cached_input_usd = input_breakdown.cached_input_usd
-            if output_tokens is not None:
-                output_breakdown = calculate_cost_breakdown_from_usage(
-                    UsageTokens(
-                        input_tokens=float(input_tokens or 0),
-                        output_tokens=float(output_tokens),
-                        cached_input_tokens=float(cached_tokens or 0),
-                    ),
-                    price,
-                    service_tier=log.service_tier,
-                    precision=precision,
-                )
-                if output_breakdown is not None:
-                    output_usd = output_breakdown.output_usd
+    persisted = cost_from_log(log)
+    resolved = get_pricing_for_model(log.model, None, None) if log.model else None
+    input_tokens = log.input_tokens
+    cached_tokens = cached_input_tokens_from_log(log)
+    output_tokens = output_tokens_from_log(log)
+    raw = None
+    if resolved and (input_tokens is not None or output_tokens is not None):
+        raw = calculate_cost_breakdown_from_usage(
+            UsageTokens(float(input_tokens or 0), float(output_tokens or 0), float(cached_tokens or 0)),
+            resolved[1],
+            service_tier=log.service_tier,
+        )
+    complete = input_tokens is not None and output_tokens is not None
+    raw_total = raw.total_usd if raw and complete else None
 
-    persisted_cost = cost_from_log(log, precision=precision)
-    if persisted_cost is not None:
-        persisted_raw_cost = cost_from_log(log)
-        if not _totals_match(persisted_raw_cost, raw_total_usd, precision=precision):
-            return UsageCostBreakdown(
-                input_usd=None,
-                cached_input_usd=None,
-                output_usd=None,
-                total_usd=persisted_cost,
-            )
-        return UsageCostBreakdown(
-            input_usd=input_usd,
-            cached_input_usd=cached_input_usd,
-            output_usd=output_usd,
-            total_usd=persisted_cost,
-        )
-    if full_breakdown is not None:
-        return UsageCostBreakdown(
-            input_usd=input_usd,
-            cached_input_usd=cached_input_usd,
-            output_usd=output_usd,
-            total_usd=total_usd,
-        )
+    def rounded(value: float | None) -> float | None:
+        return round(value, precision) if value is not None and precision is not None else value
+
+    if raw is None or (persisted is not None and not _totals_match(persisted, raw_total, precision=precision)):
+        return UsageCostBreakdown(None, None, None, rounded(persisted))
+    input_usd = rounded(raw.input_usd)
+    cached_usd = rounded(raw.cached_input_usd)
+    output_usd = rounded(raw.output_usd)
+    total = rounded(persisted)
+    if persisted is None and complete and input_usd is not None and cached_usd is not None and output_usd is not None:
+        total = rounded(input_usd + cached_usd + output_usd)
     return UsageCostBreakdown(
-        input_usd=input_usd,
-        cached_input_usd=cached_input_usd,
-        output_usd=output_usd,
-        total_usd=None,
+        input_usd if input_tokens is not None and cached_tokens is not None else None,
+        cached_usd if input_tokens is not None and cached_tokens is not None else None,
+        output_usd if output_tokens is not None else None,
+        total,
     )
 
 

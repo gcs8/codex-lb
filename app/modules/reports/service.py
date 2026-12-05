@@ -70,6 +70,7 @@ class ReportsService:
             model,
             useragent_group,
             api_key_ids,
+            include_sessions=False,
         )
         earliest_activity_at = await self._repository.earliest_report_activity_at(
             account_ids, model, useragent_group, api_key_ids

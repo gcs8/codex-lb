@@ -7,7 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 from app.core.clients.proxy import ProxyResponseError
-from app.core.clock import scheduler_for
+from app.core.clock import clock_for, scheduler_for
 from app.core.config.dashboard_overrides import effective_settings
 from app.core.errors import openai_error
 from app.core.metrics.prometheus import (
@@ -29,6 +29,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_owner_lookup_unavailable_error_envelope,
     _http_bridge_previous_response_alias_key,
     _http_bridge_request_budget_seconds,
+    _http_bridge_session_has_admission_waiter,
     _http_bridge_turn_state_alias_key,
     _is_missing_durable_bridge_table_error,
     _log_http_bridge_event,
@@ -183,10 +184,47 @@ class _HTTPBridgeSessionRegistryMixin:
         self._http_bridge_sessions = {}
         self._http_bridge_detached_sessions = {}
 
-    async def close_all_http_bridge_sessions(self: _HTTPBridgeServiceProtocol) -> bool:
-        async with self._http_bridge_lock:
-            sessions_to_close, inflight_futures = self._take_all_http_bridge_sessions_locked()
-        shutdown_error = ProxyResponseError(
+    def _prune_http_bridge_sessions_locked(self: _HTTPBridgeServiceProtocol) -> list["_HTTPBridgeSession"]:
+        now = clock_for(self).monotonic()
+        stale_keys: list[_HTTPBridgeSessionKey] = []
+        for key, session in self._http_bridge_sessions.items():
+            if _http_bridge_session_has_admission_waiter(session):
+                continue
+            if session.handoff_in_progress:
+                continue
+            if session.closed:
+                stale_keys.append(key)
+                continue
+            if getattr(session, "unanchored_reservation_id", None) is not None:
+                continue
+            pending_count = self._http_bridge_pending_count_nowait(session, context="idle_prune")
+            if pending_count is None:
+                continue
+            if pending_count:
+                continue
+            if now - session.last_used_at < session.idle_ttl_seconds:
+                continue
+            stale_keys.append(key)
+        sessions_to_close: list[_HTTPBridgeSession] = []
+        for key in stale_keys:
+            session = self._detach_http_bridge_session_locked(key)
+            if session is not None:
+                _log_http_bridge_event(
+                    "evict_idle",
+                    key,
+                    account_id=session.account.id,
+                    model=session.request_model,
+                    cache_key_family=key.affinity_kind,
+                    model_class=_extract_model_class(session.request_model) if session.request_model else None,
+                )
+                sessions_to_close.append(session)
+        return sessions_to_close
+
+    _http_bridge_registry_generation = 0
+
+    @staticmethod
+    def _http_bridge_shutdown_error() -> ProxyResponseError:
+        return ProxyResponseError(
             503,
             openai_error(
                 "upstream_unavailable",
@@ -194,6 +232,12 @@ class _HTTPBridgeSessionRegistryMixin:
                 error_type="server_error",
             ),
         )
+
+    async def close_all_http_bridge_sessions(self: _HTTPBridgeServiceProtocol) -> bool:
+        async with self._http_bridge_lock:
+            self._http_bridge_registry_generation += 1
+            sessions_to_close, inflight_futures = self._take_all_http_bridge_sessions_locked()
+        shutdown_error = self._http_bridge_shutdown_error()
 
         async def finish_shutdown() -> bool:
             for inflight_future in inflight_futures:
@@ -776,9 +820,22 @@ class _HTTPBridgeSessionRegistryMixin:
         self: _HTTPBridgeServiceProtocol,
         session: _HTTPBridgeSession,
     ) -> None:
-        """Renew the durable lease; callers must hold ``self._http_bridge_lock``."""
+        """Renew the durable lease outside the registry lock."""
 
-        await _renew_durable_http_bridge_lease(self, session)
+        expected = (session.durable_session_id, session.durable_owner_epoch, session.closed)
+        async with session.durable_renew_lock:
+            if self._http_bridge_sessions.get(session.key) is not session or expected != (
+                session.durable_session_id,
+                session.durable_owner_epoch,
+                session.closed,
+            ):
+                raise ProxyResponseError(
+                    409,
+                    openai_error(
+                        "bridge_instance_mismatch", "Bridge session changed before renewal", error_type="server_error"
+                    ),
+                )
+            await _renew_durable_http_bridge_lease(self, session)
 
     async def reconcile_durable_http_bridge_ownership(self: _HTTPBridgeServiceProtocol) -> int:
         """Close local sessions whose durable row is owned by another instance/epoch."""

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import re
+from functools import cache
 from importlib import import_module
+from types import ModuleType
 from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
 
@@ -181,10 +183,19 @@ def is_initialized() -> bool:
     return _otel_initialized
 
 
+@cache
+def _trace_module() -> ModuleType | None:
+    try:
+        return import_module("opentelemetry.trace")
+    except ImportError:
+        return None
+
+
 def get_current_trace_id() -> str | None:
     try:
-        trace = import_module("opentelemetry.trace")
-
+        trace = _trace_module()
+        if trace is None:
+            return None
         span = getattr(trace, "get_current_span")()
         ctx = span.get_span_context()
         if ctx and ctx.is_valid:
@@ -196,8 +207,9 @@ def get_current_trace_id() -> str | None:
 
 def get_current_span_id() -> str | None:
     try:
-        trace = import_module("opentelemetry.trace")
-
+        trace = _trace_module()
+        if trace is None:
+            return None
         span = getattr(trace, "get_current_span")()
         ctx = span.get_span_context()
         if ctx and ctx.is_valid:

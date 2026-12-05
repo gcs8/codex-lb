@@ -71,6 +71,7 @@ def test_memory_monitor_imports_on_windows_without_resource(monkeypatch: pytest.
 def test_get_rss_bytes_returns_zero_when_no_provider_available(monkeypatch: pytest.MonkeyPatch):
     from app.core.resilience import memory_monitor
 
+    monkeypatch.setattr(memory_monitor, "_psutil_module", memory_monitor._psutil_module.__wrapped__)
     real_import = builtins.__import__
 
     def fake_import(name: str, globals=None, locals=None, fromlist=(), level: int = 0):

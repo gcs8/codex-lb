@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.selectable import Subquery
 
 from app.db.models import AccountUsageRollupState, RequestLog, RequestReportHourlyRollup
-from app.modules.accounts.usage_time_rollup import DIMENSION_SENTINEL, conversation_id_expr
+from app.modules.accounts.usage_time_rollup import DIMENSION_SENTINEL, conversation_id_expr, to_dimension
 from app.modules.accounts.usage_time_rollup_read import ceil_to_grid, epoch_seconds, floor_to_grid
 from app.modules.reports.filters import MISSING_USERAGENT_GROUP, _normal_traffic_clause
 from app.modules.reports.rollup import MEASURES, raw_measures
@@ -115,34 +115,22 @@ def report_source(
     branches = [folded, raw(tail_start, w.c.end_at)]
     if any(start != ceil_to_grid(start, 3600) for _, start, _ in windows):
         branches.append(raw(w.c.start_at, w.c.lo_at, (high > w.c.lo_at,)))
-    source = union_all(*branches).subquery("report_history")
-    conditions = []
-    if account_ids and not catalog:
-        conditions.append(source.c.account_id.in_(account_ids))
-    if api_key_ids and not catalog:
-        conditions.append(source.c.api_key_id.in_(api_key_ids))
-    if model:
-        conditions.append(source.c.model == model)
-    if useragent_group:
-        conditions.append(
-            source.c.useragent_group.is_(None)
-            if useragent_group == MISSING_USERAGENT_GROUP
-            else source.c.useragent_group == useragent_group
-        )
-    # Scoped catalogs need their account/API-key predicates pushed into each
-    # branch, since those dimensions intentionally aren't in the result.
-    if catalog:
-        from app.modules.accounts.usage_time_rollup import to_dimension
-
-        folded_filters = []
-        raw_filters = []
-        for selected, rc, lc in (
-            (account_ids, r.account_id, RequestLog.account_id),
-            (api_key_ids, r.api_key_id, RequestLog.api_key_id),
-        ):
-            if selected:
-                folded_filters.append(rc.in_([to_dimension(value) for value in selected]))
-                raw_filters.append(lc.in_(selected))
-        branches = [branches[0].where(*folded_filters), *(branch.where(*raw_filters) for branch in branches[1:])]
-        return union_all(*branches).subquery("report_catalog")
-    return select(source).where(*conditions).subquery("filtered_report_history") if conditions else source
+    folded_filters = []
+    raw_filters = []
+    for selected, stored, original in (
+        (account_ids, r.account_id, RequestLog.account_id),
+        (api_key_ids, r.api_key_id, RequestLog.api_key_id),
+    ):
+        if selected:
+            folded_filters.append(stored.in_([to_dimension(value) for value in selected]))
+            raw_filters.append(original.in_(selected))
+    if model and not catalog:
+        folded_filters.append(r.model == model)
+        raw_filters.append(RequestLog.model == model)
+    if useragent_group and not catalog:
+        group = None if useragent_group == MISSING_USERAGENT_GROUP else useragent_group
+        folded_filters.append(r.useragent_group == to_dimension(group))
+        raw_filters.append(RequestLog.useragent_group == group)
+    return union_all(folded.where(*folded_filters), *(branch.where(*raw_filters) for branch in branches[1:])).subquery(
+        "report_catalog" if catalog else "report_history"
+    )

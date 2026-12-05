@@ -1,0 +1,5 @@
+The request-log timestamp is a hint when looking up an archived request. A request that starts on one day can have records in files written several days later. The reader therefore builds a bounded in-memory request-ID membership filter while reading each file. An unchanged file can be skipped when its filter excludes the requested ID. A cold cache, an append, a replacement or a hash collision can require another read. Matching records retain their original file order and pagination.
+
+Compact fitting measures selected JSON items with the upstream serializer's escaping and separators. It accounts for the digits in each omitted range as the selection changes. The drop order and tool call/output reconciliation still run for each candidate, including when a dropped item joins two omitted ranges.
+
+Bridge owner and endpoint resolution use a ring snapshot outside the registry lock. The admission loop checks registry state again before using the result. Lease renewal serializes callers on the same session and checks the session identity and owner epoch after the database operation.

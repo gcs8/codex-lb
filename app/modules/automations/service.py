@@ -238,6 +238,13 @@ class _AutomationRunCycleSummary:
     accounts: list[AutomationRunAccountStateData]
 
 
+@dataclass(slots=True)
+class _CyclePage:
+    cycles: dict[str, AutomationRunCycleRecord]
+    runs: dict[str, list[AutomationRunRecord]]
+    accounts: dict[str, Account] | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class AutomationJobCreateInput:
     name: str
@@ -804,16 +811,15 @@ class AutomationsService:
             logger.exception("Manual automation scheduling failed")
             executed = 0
         jobs_by_id = {job.id: job for job in await self._repository.list_enabled_jobs()}
-        due_cycle_job_ids = await self._repository.list_due_scheduled_run_cycle_job_ids(now_utc=now)
-        missing_due_cycle_job_ids = [job_id for job_id in due_cycle_job_ids if job_id not in jobs_by_id]
+        due_cycles_by_job = await self._repository.due_scheduled_cycles_by_job(now_utc=now)
+        missing_due_cycle_job_ids = [job_id for job_id in due_cycles_by_job if job_id not in jobs_by_id]
         if missing_due_cycle_job_ids:
             jobs_by_id.update(await self._repository.get_jobs_by_ids(missing_due_cycle_job_ids))
         jobs = list(jobs_by_id.values())
         for job in jobs:
             try:
                 cycles_to_process: dict[str, tuple[AutomationRunCycleRecord, datetime]] = {}
-                due_cycles = await self._repository.list_due_scheduled_run_cycles(job_id=job.id, now_utc=now)
-                for due_cycle in due_cycles:
+                for due_cycle in due_cycles_by_job.get(job.id, []):
                     cycle_due_slot = _parse_scheduled_cycle_due_slot(due_cycle.cycle_key, job_id=job.id)
                     if cycle_due_slot is None:
                         continue
@@ -1359,6 +1365,24 @@ class AutomationsService:
         if not runs:
             return []
         jobs_by_id = await self._repository.get_jobs_by_ids([run.job_id for run in runs])
+        keys: set[str] = set()
+        for run in runs:
+            job = jobs_by_id.get(run.job_id)
+            if job is None:
+                continue
+            key = (
+                _scheduled_summary_key(run, job)[0]
+                if run.trigger == AUTOMATION_RUN_TRIGGER_SCHEDULED
+                else _manual_summary_key(run, job)
+            )
+            if key is not None:
+                keys.add(key)
+        page = _CyclePage({}, {})
+        if keys:
+            page.cycles = await self._repository.get_run_cycles(sorted(keys))
+            for sibling in await self._repository.list_runs_for_cycle_keys(sorted(keys)):
+                if sibling.cycle_key is not None:
+                    page.runs.setdefault(sibling.cycle_key, []).append(sibling)
         cycle_cache: dict[str, _AutomationRunCycleSummary] = {}
         items: list[AutomationRunData] = []
         now = utcnow()
@@ -1371,6 +1395,7 @@ class AutomationsService:
                     job=job,
                     now_utc=now,
                     cycle_cache=cycle_cache,
+                    page=page,
                 )
             items.append(
                 self._to_run_data(
@@ -1388,6 +1413,7 @@ class AutomationsService:
         job: AutomationJobRecord,
         now_utc: datetime,
         cycle_cache: dict[str, _AutomationRunCycleSummary] | None = None,
+        page: _CyclePage | None = None,
     ) -> _AutomationRunCycleSummary:
         if run.trigger == AUTOMATION_RUN_TRIGGER_SCHEDULED:
             return await self._build_scheduled_cycle_summary(
@@ -1395,12 +1421,14 @@ class AutomationsService:
                 job=job,
                 now_utc=now_utc,
                 cycle_cache=cycle_cache,
+                page=page,
             )
         return await self._build_manual_cycle_summary(
             run=run,
             job=job,
             now_utc=now_utc,
             cycle_cache=cycle_cache,
+            page=page,
         )
 
     async def _build_manual_cycle_summary(
@@ -1410,12 +1438,9 @@ class AutomationsService:
         job: AutomationJobRecord,
         now_utc: datetime,
         cycle_cache: dict[str, _AutomationRunCycleSummary] | None = None,
+        page: _CyclePage | None = None,
     ) -> _AutomationRunCycleSummary:
-        parsed = _parse_manual_cycle_key(run.slot_key)
-        cycle_key = _normalize_legacy_manual_cycle_key(run.cycle_key)
-        if parsed is not None:
-            cycle_id, _slot_key_prefix = parsed
-            cycle_key = _manual_cycle_key(job.id, cycle_id)
+        cycle_key = _manual_summary_key(run, job)
         if cycle_key is None:
             return _AutomationRunCycleSummary(
                 cycle_key=f"manual:{run.id}",
@@ -1446,12 +1471,16 @@ class AutomationsService:
         if cycle_cache is not None and cycle_key in cycle_cache:
             return cycle_cache[cycle_key]
 
-        cycle_runs = await self._repository.list_runs_for_cycle_key(cycle_key=cycle_key)
+        cycle_runs = (
+            page.runs.get(cycle_key, [])
+            if page
+            else await self._repository.list_runs_for_cycle_key(cycle_key=cycle_key)
+        )
         if run.account_id and run.account_id not in {cycle_run.account_id for cycle_run in cycle_runs}:
             normalized_run_cycle_key = _normalize_legacy_manual_cycle_key(run.cycle_key)
             if normalized_run_cycle_key == cycle_key:
                 cycle_runs = [run, *cycle_runs]
-        cycle = await self._repository.get_run_cycle(cycle_key=cycle_key)
+        cycle = page.cycles.get(cycle_key) if page else await self._repository.get_run_cycle(cycle_key=cycle_key)
 
         if cycle is not None:
             expected_account_ids = [entry.account_id for entry in cycle.accounts]
@@ -1500,6 +1529,7 @@ class AutomationsService:
             expected_account_ids,
             include_paused_accounts=include_paused_accounts,
             now_utc=now_utc,
+            page=page,
         )
         all_account_ids = [
             *[
@@ -1616,24 +1646,18 @@ class AutomationsService:
         job: AutomationJobRecord,
         now_utc: datetime,
         cycle_cache: dict[str, _AutomationRunCycleSummary] | None = None,
+        page: _CyclePage | None = None,
     ) -> _AutomationRunCycleSummary:
-        fallback_due_slot = compute_latest_due_slot_utc(
-            run.scheduled_for,
-            schedule_time=job.schedule_time,
-            timezone_name=job.schedule_timezone,
-            schedule_days=job.schedule_days,
-        )
-        cycle_key = (
-            run.cycle_key.strip()
-            if run.cycle_key and run.cycle_key.strip()
-            else _scheduled_cycle_key(job.id, fallback_due_slot)
-        )
-        due_slot = _parse_scheduled_cycle_due_slot(cycle_key, job_id=job.id) or fallback_due_slot
+        cycle_key, due_slot = _scheduled_summary_key(run, job)
         if cycle_cache is not None and cycle_key in cycle_cache:
             return cycle_cache[cycle_key]
 
-        cycle = await self._repository.get_run_cycle(cycle_key=cycle_key)
-        cycle_runs = await self._repository.list_runs_for_cycle_key(cycle_key=cycle_key)
+        cycle = page.cycles.get(cycle_key) if page else await self._repository.get_run_cycle(cycle_key=cycle_key)
+        cycle_runs = (
+            page.runs.get(cycle_key, [])
+            if page
+            else await self._repository.list_runs_for_cycle_key(cycle_key=cycle_key)
+        )
 
         if cycle is not None:
             expected_account_ids = [entry.account_id for entry in cycle.accounts]
@@ -1672,6 +1696,7 @@ class AutomationsService:
             expected_account_ids,
             include_paused_accounts=include_paused_accounts,
             now_utc=now_utc,
+            page=page,
         )
         all_account_ids = [
             *[
@@ -1827,13 +1852,18 @@ class AutomationsService:
         account_ids: list[str],
         *,
         include_paused_accounts: bool,
+        page: _CyclePage | None = None,
         now_utc: datetime | None = None,
     ) -> set[str]:
         if not account_ids:
             return set()
-        accounts = await self._accounts_repository.list_accounts()
-        await self._reactivate_accounts_if_reset_elapsed(accounts, now_utc=now_utc or utcnow())
-        accounts_by_id = {account.id: account for account in accounts}
+        accounts_by_id = page.accounts if page else None
+        if accounts_by_id is None:
+            accounts = await self._accounts_repository.list_accounts()
+            await self._reactivate_accounts_if_reset_elapsed(accounts, now_utc=now_utc or utcnow())
+            accounts_by_id = {account.id: account for account in accounts}
+            if page is not None:
+                page.accounts = accounts_by_id
         return {
             account_id
             for account_id in account_ids
@@ -2350,6 +2380,31 @@ def _parse_scheduled_cycle_due_slot(cycle_key: str, *, job_id: str) -> datetime 
         return _normalize_now_utc(datetime.fromisoformat(parts[2].removesuffix("Z")))
     except ValueError:
         return None
+
+
+def _manual_summary_key(run: AutomationRunRecord, job: AutomationJobRecord) -> str | None:
+    parsed = _parse_manual_cycle_key(run.slot_key)
+    cycle_key = _normalize_legacy_manual_cycle_key(run.cycle_key)
+    if parsed is not None:
+        cycle_id, _slot_key_prefix = parsed
+        cycle_key = _manual_cycle_key(job.id, cycle_id)
+    return cycle_key
+
+
+def _scheduled_summary_key(run: AutomationRunRecord, job: AutomationJobRecord) -> tuple[str, datetime]:
+    fallback_due_slot = compute_latest_due_slot_utc(
+        run.scheduled_for,
+        schedule_time=job.schedule_time,
+        timezone_name=job.schedule_timezone,
+        schedule_days=job.schedule_days,
+    )
+    cycle_key = (
+        run.cycle_key.strip()
+        if run.cycle_key and run.cycle_key.strip()
+        else _scheduled_cycle_key(job.id, fallback_due_slot)
+    )
+    due_slot = _parse_scheduled_cycle_due_slot(cycle_key, job_id=job.id) or fallback_due_slot
+    return cycle_key, due_slot
 
 
 def _manual_cycle_key(job_id: str, cycle_id: str) -> str:

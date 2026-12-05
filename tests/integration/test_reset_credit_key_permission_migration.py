@@ -4,6 +4,7 @@ import os
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from app.db.migrate import _build_alembic_config, check_schema_drift, run_upgrade
@@ -49,7 +50,7 @@ def test_reset_credit_permission_migration_roundtrip(tmp_path, populated):
             run_upgrade(url, PARENT, bootstrap_legacy=False)
             _insert(engine, "legacy-monitor")
         result = run_upgrade(url, bootstrap_legacy=False)
-        assert result.current_revision == HEAD
+        assert result.current_revision == ScriptDirectory.from_config(_build_alembic_config(url)).get_current_head()
         assert check_schema_drift(url) == ()
         if populated:
             assert _permission(engine, "legacy-monitor") is True

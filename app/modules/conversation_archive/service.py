@@ -3,16 +3,63 @@ from __future__ import annotations
 import gzip
 import json
 import zlib
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from stat import S_ISREG
+from threading import Lock
 from typing import Any
 
 from app.core.config.settings import get_settings
 
 _JSONL_SUFFIX = ".jsonl"
 _GZIP_JSONL_SUFFIX = ".jsonl.gz"
+
+
+# A fixed-size membership filter for each recently read file. Collisions
+# only cause extra reads. Incomplete scans never publish a filter.
+_ARCHIVE_MASK_BYTES = 8192
+_file_masks: OrderedDict[tuple[Path, int, int, int, int], bytes] = OrderedDict()
+_file_masks_lock = Lock()
+
+
+def _records_for_request(path: Path, request_id: str | None) -> Iterator[dict[str, Any]]:
+    if not request_id:
+        yield from _iter_records(path)
+        return
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return
+    if not S_ISREG(stat.st_mode):
+        return
+    signature = (path, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    with _file_masks_lock:
+        known = _file_masks.get(signature)
+        if known is not None:
+            _file_masks.move_to_end(signature)
+    if known is not None:
+        slot = hash(request_id) % (_ARCHIVE_MASK_BYTES * 8)
+        if known[slot // 8] & (1 << (slot % 8)):
+            yield from _iter_records(path)
+        return
+    mask = bytearray(_ARCHIVE_MASK_BYTES)
+    for record in _iter_records(path):
+        slot = hash(str(record.get("request_id") or "")) % (_ARCHIVE_MASK_BYTES * 8)
+        mask[slot // 8] |= 1 << (slot % 8)
+        yield record
+    # Do not associate a concurrent rotation/append with the old signature.
+    try:
+        after = path.stat()
+    except FileNotFoundError:
+        return
+    if signature[1:] == (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+        with _file_masks_lock:
+            _file_masks[signature] = bytes(mask)
+            if len(_file_masks) > 512:
+                _file_masks.popitem(last=False)
 
 
 @dataclass(frozen=True)
@@ -47,7 +94,7 @@ def read_archive_records(
     end = offset + limit
 
     for path in sorted(paths, key=lambda item: item.name):
-        for record in _iter_records(path):
+        for record in _records_for_request(path, request_id):
             if not _record_matches(
                 record,
                 direction=direction,
@@ -76,11 +123,10 @@ def _archive_paths_for_lookup(
     if filename:
         return [_resolve_archive_file(filename)]
     directory = _archive_dir()
-    if requested_at is None:
+    # A request may span arbitrarily many files. Filter by file membership
+    # when a request ID is provided and use the time hint for time-only reads.
+    if requested_at is None or request_id is not None:
         return list(_iter_archive_paths(directory))
-
-    if request_id is not None:
-        return sorted(path for path in _iter_archive_paths(directory) if path.exists() and path.is_file())
 
     requested_at_utc = requested_at.astimezone(UTC)
     hourly_stems = [(requested_at_utc + timedelta(hours=delta)).strftime("%Y-%m-%dT%H") for delta in (-1, 0, 1)]

@@ -48246,3 +48246,25 @@ async def test_durable_security_retry_claim_succeeds_while_lifecycle_lock_is_hel
     assert session.durable_owner_epoch == 2
     upstream.close.assert_not_awaited()
     release_lease.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_renew_rechecks_registry_after_unlocked_database_read(monkeypatch):
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    session = _make_bridge_session(key_value="renew-original")
+    replacement = _make_bridge_session(key_value="renew-original")
+    session.durable_session_id = "durable-original"
+    session.durable_owner_epoch = 1
+    service._http_bridge_sessions[session.key] = session
+
+    async def renew(**kwargs):
+        async with service._http_bridge_lock:
+            service._http_bridge_sessions[session.key] = replacement
+        return SimpleNamespace(owner_instance_id=kwargs["instance_id"], owner_epoch=1)
+
+    monkeypatch.setattr(service, "_durable_bridge", SimpleNamespace(renew_live_session=renew))
+    with pytest.raises(ProxyResponseError) as error:
+        await asyncio.wait_for(service._refresh_durable_http_bridge_session(session), timeout=2)
+    assert error.value.status_code == 409
+    assert service._http_bridge_sessions[session.key] is replacement
+    assert not replacement.closed

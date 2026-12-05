@@ -1537,9 +1537,28 @@ def _compact_fit_selected_indices_to_wire_budget(
         _MAX_COMPACT_UPSTREAM_ESTIMATED_TOKENS
         - _estimated_json_array_item_tokens(_compact_trim_marker(omitted_items=0, omitted_tokens=0)),
     )
+    if not optional_indices:
+        return selected
+    # Default JSON array punctuation adds two characters per element (the
+    # brackets replace the final comma-space). Only omission markers vary.
+    item_lengths = {i: len(json.dumps(input_value[i], ensure_ascii=True, sort_keys=True)) for i in selected}
+    marker_base = len(json.dumps(_compact_trim_marker(omitted_items=0, omitted_tokens=0), sort_keys=True)) - 2
+    wire_limit = _MAX_COMPACT_UPSTREAM_ESTIMATED_TOKENS * _ESTIMATED_CHARS_PER_TOKEN
     for index in optional_indices:
-        candidate_input = _compact_trimmed_input_with_markers(input_value, token_counts, selected)
-        if _estimated_json_tokens(candidate_input) <= _MAX_COMPACT_UPSTREAM_ESTIMATED_TOKENS:
+        wire_length = 0
+        omitted_items = omitted_tokens = 0
+        for i, tokens in enumerate(token_counts):
+            if i not in selected:
+                omitted_items += 1
+                omitted_tokens += tokens
+                continue
+            if omitted_items:
+                wire_length += marker_base + len(str(omitted_items)) + len(str(omitted_tokens)) + 2
+                omitted_items = omitted_tokens = 0
+            wire_length += item_lengths[i] + 2
+        if omitted_items:
+            wire_length += marker_base + len(str(omitted_items)) + len(str(omitted_tokens)) + 2
+        if wire_length <= wire_limit:
             break
         if index not in selected:
             continue

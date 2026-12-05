@@ -41,11 +41,13 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def reset_otel_state(monkeypatch: pytest.MonkeyPatch):
+    otel._trace_module.cache_clear()
     otel._otel_initialized = False
     for name in list(sys.modules):
         if name == "opentelemetry" or name.startswith("opentelemetry."):
             monkeypatch.delitem(sys.modules, name, raising=False)
     yield
+    otel._trace_module.cache_clear()
     otel._otel_initialized = False
 
 
