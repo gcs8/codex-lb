@@ -5345,7 +5345,7 @@ async def test_stream_http_bridge_or_retry_bypasses_bridge_for_large_payload(mon
     ]
 
     assert output == ["data: retry\n\n"]
-    resolve_file_account.assert_awaited_once_with(oversized_payload, {})
+    resolve_file_account.assert_awaited_once_with(oversized_payload, {}, api_key=None)
     assert calls == [("retry", oversized_payload, "acc_pinned", 180.0)]
 
 
@@ -42388,7 +42388,8 @@ async def test_stream_previous_response_owner_usage_limit_fails_closed(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_stream_verified_fresh_replay_moves_off_owner_after_previsible_quota(monkeypatch):
+@pytest.mark.parametrize("hard_turn_owner", [False, True])
+async def test_stream_verified_fresh_replay_moves_off_owner_after_previsible_quota(monkeypatch, hard_turn_owner):
     settings = _make_proxy_settings()
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
@@ -42456,7 +42457,15 @@ async def test_stream_verified_fresh_replay_moves_off_owner_after_previsible_quo
         }
     )
 
-    chunks = [chunk async for chunk in service.stream_responses(payload, {"session_id": session_id})]
+    headers = {"session_id": session_id}
+    if hard_turn_owner:
+        headers["x-codex-turn-state"] = "turn-state"
+        monkeypatch.setattr(service, "_resolve_compact_turn_state_owner", AsyncMock(return_value=owner_account.id))
+    chunks = [chunk async for chunk in service.stream_responses(payload, headers)]
+    if hard_turn_owner:
+        assert json.loads(chunks[-1].split("data: ", 1)[1])["type"] == "response.failed"
+        assert all(call["required_account_id"] == owner_account.id for call in selection_calls)
+        return
 
     assert json.loads(chunks[-1].split("data: ", 1)[1])["type"] == "response.completed"
     assert len(selection_calls) >= 2
@@ -46797,7 +46806,7 @@ async def test_responses_file_owner_resolution_batches_one_durable_lookup(monkey
     service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
     lookup_batches: list[set[str]] = []
 
-    async def get_live_account_ids(_repository, file_ids) -> dict[str, str]:
+    async def get_live_account_ids(_repository, file_ids, *, api_key_id=None) -> dict[str, str]:
         lookup_batches.append(set(file_ids))
         return {
             "file_batch_a": "acc_batch_owner",
@@ -54902,10 +54911,11 @@ def test_normalize_stream_payload_for_http_block_still_rewrites_error_envelopes_
 
 
 @pytest.mark.asyncio
-async def test_stream_with_retry_relays_unmodified_canonical_delta_frames_verbatim(monkeypatch):
+@pytest.mark.parametrize("terminal_event", ["response.completed", "message"])
+async def test_stream_with_retry_relays_unmodified_canonical_delta_frames_verbatim(monkeypatch, terminal_event):
     # After the TTFT window settles, canonically framed delta frames are
-    # relayed with upstream bytes (raw UTF-8, upstream spacing) and are never
-    # JSON-parsed; usage settlement from the parsed terminal frame is
+    # relayed with upstream bytes (raw UTF-8 and upstream spacing).
+    # Usage settlement from the parsed terminal frame is
     # unchanged.
     from app.modules.proxy._service.streaming import helpers as streaming_helpers_module
 
@@ -54934,7 +54944,8 @@ async def test_stream_with_retry_relays_unmodified_canonical_delta_frames_verbat
         yield 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"a"}\n\n'
         yield verbatim_delta
         yield (
-            'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_verbatim",'
+            f"event: {terminal_event}\n"
+            'data: {"type":"response.completed","response":{"id":"resp_verbatim",'
             '"usage":{"input_tokens":3,"output_tokens":5}}}\n\n'
         )
 
@@ -57762,3 +57773,24 @@ async def test_bridge_external_images_require_direct_route_metadata(monkeypatch,
         await service._inline_http_bridge_image_urls(request, state)
     assert rejected.value.payload["error"]["code"] == "image_download_unavailable"
     fetch.assert_not_awaited()
+
+
+def test_thread_selection_separates_keys_and_preserves_process_seed():
+    payload = ResponsesRequest.model_validate({"model": "sample", "input": "hello", "instructions": ""})
+
+    def policy(key, headers):
+        return proxy_affinity._sticky_key_for_responses_request(
+            payload,
+            headers,
+            codex_session_affinity=True,
+            openai_cache_affinity=True,
+            openai_cache_affinity_max_age_seconds=300,
+            sticky_threads_enabled=False,
+            api_key=_make_api_key_data(key),
+        )
+
+    first, second = (policy(key, {"session_id": "process", "thread-id": "thread"}) for key in ("first", "second"))
+    assert first.selection_key != second.selection_key
+    assert first.legacy_selection_key != second.legacy_selection_key
+    assert first.seed_selection_key != second.seed_selection_key
+    assert first.seed_selection_key == policy("first", {"session_id": "process"}).selection_key

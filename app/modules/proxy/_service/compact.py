@@ -129,6 +129,7 @@ class _CompactServiceProtocol(Protocol):
         payload: ResponsesCompactRequest,
         headers: Mapping[str, str],
         *,
+        api_key: ApiKeyData | None = None,
         forwarded_file_owner_account_id: str | None,
         require_forwarded_file_owner: bool = False,
     ) -> str | None: ...
@@ -499,7 +500,7 @@ def _sticky_key_for_compact_request(
     else:
         policy = _AffinityPolicy()
     policy = replace(policy, prompt_cache_derivation_outcome=resolution.outcome)
-    return _affinity_with_payload_continuity(policy, payload)
+    return _affinity_with_payload_continuity(policy, payload).for_api_key(api_key.id if api_key else None)
 
 
 def _service_tier_from_compact_payload(payload: ResponsesCompactRequest) -> str | None:
@@ -805,6 +806,7 @@ class _CompactMixin:
             rewritten_file_account_id = await proxy._resolve_forwarded_file_account_for_responses(
                 payload,
                 headers,
+                api_key=api_key,
                 forwarded_file_owner_account_id=forwarded_file_owner_account_id,
                 require_forwarded_file_owner=forwarded_request,
             )

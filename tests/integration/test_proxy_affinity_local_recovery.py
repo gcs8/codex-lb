@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import app.modules.proxy.service as proxy_module
 from app.core.clients.proxy_websocket import UpstreamWebSocketMessage
 from app.core.config.settings import get_settings
+from tests.integration.test_proxy_affinity_observation import expected_scoped_key_hash
 from tests.integration.test_proxy_affinity_websocket_observation import SyntheticUpstream, seed_account
 
 pytestmark = pytest.mark.integration
@@ -82,6 +83,6 @@ def test_local_previous_response_recovery_keeps_resolved_affinity(app_instance, 
             rows = client.get("http://localhost/api/request-logs").json()["requests"]
             assert rows[0]["stickyKeySource"] == "payload"
             assert rows[0]["stickyKind"] == "prompt_cache"
-            assert rows[0]["stickyKeyHash"] == "ba7816bf8f01cfea"
+            assert rows[0]["stickyKeyHash"] == expected_scoped_key_hash(rows[0]["apiKeyId"], "abc")
     finally:
         get_settings.cache_clear()

@@ -630,7 +630,9 @@ class _HTTPBridgeSessionRegistryMixin:
         *,
         turn_state: str,
     ) -> None:
-        session.affinity = _AffinityPolicy(key=turn_state, kind=StickySessionKind.CODEX_SESSION)
+        session.affinity = _AffinityPolicy(
+            key=turn_state, kind=StickySessionKind.CODEX_SESSION, api_key_scope=session.key.api_key_id
+        )
         session.codex_session = True
         session.downstream_turn_state = turn_state
         session.downstream_turn_state_aliases.add(turn_state)

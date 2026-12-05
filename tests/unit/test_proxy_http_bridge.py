@@ -14949,6 +14949,7 @@ async def _run_session_anchor_owner_stream(
     *,
     account_id: str,
     anchor_owner_account_id: str | None,
+    file_owner: str | None = None,
 ) -> list[proxy_service.ResponsesRequest]:
     """Drive _stream_via_http_bridge for a trimmable session-anchor turn.
 
@@ -15049,6 +15050,7 @@ async def _run_session_anchor_owner_stream(
     async for _chunk in service._stream_via_http_bridge(
         payload,
         headers={"x-codex-session-id": "sid-anchor-owner"},
+        rewritten_file_account_id=file_owner,
         codex_session_affinity=True,
         propagate_http_errors=False,
         openai_cache_affinity=False,
@@ -15061,15 +15063,22 @@ async def _run_session_anchor_owner_stream(
         queue_limit=4,
     ):
         pass
+    if file_owner:
+        assert request_state.preferred_account_id == file_owner
+        assert request_state.file_required_preferred_account
     return prepared_payloads
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("file_owner", [None, "acc-1"])
 async def test_stream_via_http_bridge_injects_session_anchor_when_account_owns_it(
     monkeypatch: pytest.MonkeyPatch,
+    file_owner: str | None,
 ) -> None:
     # Serving account owns the anchor -> the compact anchor is injected as normal.
-    prepared = await _run_session_anchor_owner_stream(monkeypatch, account_id="acc-1", anchor_owner_account_id="acc-1")
+    prepared = await _run_session_anchor_owner_stream(
+        monkeypatch, account_id="acc-1", anchor_owner_account_id="acc-1", file_owner=file_owner
+    )
     # Injection re-prepares the payload, so the final (sent) request carries the anchor.
     assert prepared[-1].previous_response_id == "resp_session_latest"
 
@@ -21828,8 +21837,10 @@ async def test_get_or_create_http_bridge_session_preserves_inflight_model_transi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("assigned", [True, False])
 async def test_get_or_create_http_bridge_session_closes_stale_session_before_previous_response_recovery(
     monkeypatch: pytest.MonkeyPatch,
+    assigned: bool,
 ) -> None:
     service = proxy_service.ProxyService(cast(Any, nullcontext()))
     key = proxy_service._HTTPBridgeSessionKey("session_header", "stale-sid", "key-1")
@@ -21887,7 +21898,7 @@ async def test_get_or_create_http_bridge_session_closes_stale_session_before_pre
         AsyncMock(return_value=("instance-a", ["instance-a", "instance-b"])),
     )
 
-    resolved = await service._get_or_create_http_bridge_session(
+    resolve = service._get_or_create_http_bridge_session(
         key,
         headers={"x-codex-session-id": "stale-sid"},
         affinity=proxy_service._AffinityPolicy(
@@ -21896,7 +21907,7 @@ async def test_get_or_create_http_bridge_session_closes_stale_session_before_pre
         ),
         api_key=_make_api_key(
             key_id="key-1",
-            assigned_account_ids=[],
+            assigned_account_ids=["acc-1"] if assigned else [],
             account_assignment_scope_enabled=True,
         ),
         request_model="gpt-5.4",
@@ -21905,7 +21916,11 @@ async def test_get_or_create_http_bridge_session_closes_stale_session_before_pre
         previous_response_id="resp_prev_1",
     )
 
-    assert resolved is recovered_session
+    if assigned:
+        assert await resolve is recovered_session
+    else:
+        with pytest.raises(ProxyResponseError):
+            await resolve
     assert stale_session.closed is True
     for _ in range(10):
         if any(call.args == (stale_session,) for call in close_session.await_args_list):

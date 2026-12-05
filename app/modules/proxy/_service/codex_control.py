@@ -287,7 +287,7 @@ class _CodexControlMixin:
             headers,
             codex_session_affinity=codex_session_affinity,
             body_session_id=body_session_id,
-        )
+        ).for_api_key(api_key.id if api_key else None)
         selection_model = api_key.enforced_model if api_key is not None else None
         routing_strategy = _routing_strategy(settings)
         account_id_value: str | None = None

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -85,9 +86,7 @@ def _use_legacy_forward_signature(
 ) -> None:
     headers.pop(HTTP_BRIDGE_SIGNATURE_VERSION_HEADER, None)
     headers.pop(HTTP_BRIDGE_ORIGINAL_UNANCHORED_HEADER, None)
-    # A genuinely pre-#1203 origin sends no tamper-proofing header, so the
-    # receiver must exercise the primary-signature fallback rather than the
-    # tamper-proofing fast path.
+    # Exercise primary routing signatures within the authenticated envelope.
     headers.pop(HTTP_BRIDGE_SIGNATURE_V2_HEADER, None)
     headers[HTTP_BRIDGE_SIGNATURE_HEADER] = _bridge_forward_signature(
         payload=payload,
@@ -282,19 +281,14 @@ def test_parse_forwarded_request_rejects_body_with_injected_empty_tools() -> Non
     assert error is not None
     assert error.status_code == 400
 
-    # ROLLOUT SHIM residual (documented; flips to rejected when tasks.md
-    # task 13 removes the shim): while the primary signature is still sent for
-    # pre-#1203 owners, the same tampered body downgrades to the plain-dump
-    # digest — which cannot distinguish synthesized from injected empty tools
-    # — and is accepted. This is exactly as strong as every pre-#1203 release
-    # was.
+    # The authentication envelope also binds the original forwarding body.
     forwarded, error = parse_forwarded_request(
         headers,
         payload=tampered_payload,
         current_instance="instance-b",
     )
-    assert error is None
-    assert forwarded is not None
+    assert error is not None
+    assert forwarded is None
 
     # Generic body tampering (not the synthesized-tools equivalence class)
     # breaks both the tamper-proofing and primary digests and is rejected even
@@ -646,9 +640,17 @@ def test_parse_forwarded_request_accepts_legacy_signature_when_client_ip_header_
         current_instance="instance-b",
     )
 
+    assert error is not None
+    assert error.status_code == 400
+    assert forwarded is None
+
+    blank_context = replace(context, client_ip=None)
+    headers = build_owner_forward_headers(headers={}, payload=payload, context=blank_context)
+    _use_legacy_forward_signature(headers, payload=payload, context=blank_context)
+    headers[HTTP_BRIDGE_CLIENT_IP_HEADER] = "   "
+    forwarded, error = parse_forwarded_request(headers, payload=payload, current_instance="instance-b")
     assert error is None
-    assert forwarded is not None
-    assert forwarded.context.client_ip is None
+    assert forwarded is not None and forwarded.context.client_ip is None
 
 
 def test_build_owner_forward_headers_preserves_original_affinity_key() -> None:
@@ -1331,6 +1333,7 @@ async def test_owner_forward_allows_json_content_type_for_internal_post(
         headers,
         payload=forwarded_payload,
         current_instance="instance-b",
+        clock=VirtualClock(monotonic_value=10.0),
     )
     assert error is None
     assert forwarded is not None
@@ -1802,3 +1805,23 @@ async def test_iter_sse_event_blocks_receive_timeout_is_scheduler_owned() -> Non
     await scheduler.cancel_owned_tasks()
     assert scheduler.owned_tasks == frozenset()
     assert scheduler.pending_timers == 0
+
+
+@pytest.mark.parametrize(
+    ("age", "authorization", "accepted"), [(5, "original", True), (65, "original", False), (5, "another", False)]
+)
+def test_forward_authentication_context_and_issue_window(age, authorization, accepted):
+    context = HTTPBridgeForwardContext("instance-a", "instance-b", False, None)
+    payload = _payload()
+    headers = build_owner_forward_headers(
+        headers={"authorization": "original"},
+        payload=payload,
+        context=context,
+        clock=VirtualClock(epoch_value=1000),
+    )
+    headers["authorization"] = authorization
+    forwarded, error = parse_forwarded_request(
+        headers, payload=payload, current_instance="instance-b", clock=VirtualClock(epoch_value=1000 + age)
+    )
+    assert (forwarded is not None) is accepted
+    assert (error is None) is accepted

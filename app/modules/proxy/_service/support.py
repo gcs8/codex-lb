@@ -33,7 +33,7 @@ from app.core.resilience.overload import is_local_overload_error_code
 from app.core.types import JsonValue
 from app.core.upstream_proxy import ResolvedUpstreamRoute
 from app.core.utils.locks import fast_lock
-from app.core.utils.sse import sse_event_type_from_block
+from app.core.utils.sse import parse_sse_data_json, sse_event_type_from_block
 from app.db.models import Account, StickySessionKind
 from app.modules.api_keys.service import (
     ApiKeyData,
@@ -316,26 +316,13 @@ def _finalize_ttft_latency_ms(
     )
 
 
-# Stream frames whose parsed payload feeds a real per-event consumer:
-# lifecycle/terminal handling and usage settlement (created/queued/in_progress/
-# completed/failed/incomplete/error), parallel tool-call rewrite + duplicate
-# side-effect suppression (response.output_item.*), and text-done suppression
-# (response.output_text.done / response.content_part.done). Canonically framed
-# frames of any other type can relay upstream bytes verbatim once the TTFT
-# window is settled and no service-tier snapshot is present.
-_MUST_PARSE_STREAM_EVENT_TYPES = frozenset(
+_VERBATIM_DELTA_TYPES = frozenset(
     {
-        "response.created",
-        "response.queued",
-        "response.in_progress",
-        "response.completed",
-        "response.failed",
-        "response.incomplete",
-        "error",
-        "response.output_item.added",
-        "response.output_item.done",
-        "response.output_text.done",
-        "response.content_part.done",
+        "response.output_text.delta",
+        "response.reasoning_text.delta",
+        "response.reasoning_summary_text.delta",
+        "response.function_call_arguments.delta",
+        "response.refusal.delta",
     }
 )
 # Raw-line gate for service-tier attribution: response snapshots carry
@@ -353,7 +340,7 @@ def _verbatim_relay_event_type(
 
     Eligible frames are canonically framed (leading ``event: <type>`` line,
     single JSON-object ``data:`` line — see ``sse_event_type_from_block``),
-    outside the must-parse set, past the TTFT first-token window (including a
+    in the delta allowlist, past the TTFT first-token window (including a
     pending reasoning-delta window), and free of the service-tier marker.
     Everything else returns ``None`` and takes the full parse +
     ``format_sse_event`` path, preserving the EventSource framing guarantee
@@ -364,7 +351,10 @@ def _verbatim_relay_event_type(
     if _SERVICE_TIER_MARKER in line:
         return None
     event_type = sse_event_type_from_block(line)
-    if event_type is None or event_type in _MUST_PARSE_STREAM_EVENT_TYPES:
+    if event_type not in _VERBATIM_DELTA_TYPES:
+        return None
+    data = parse_sse_data_json(line)
+    if data is None or data.get("type") != event_type or "response" in data or "usage" in data:
         return None
     return event_type
 

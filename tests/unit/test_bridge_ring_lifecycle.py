@@ -1390,8 +1390,10 @@ async def test_operation_ledger_is_fenced_and_idempotent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_type", ["response.completed", "response.output_text.delta"])
 async def test_chunk_operation_replays_exact_events(
     async_session_factory: Callable[[], AsyncSession],
+    terminal_type: str,
 ) -> None:
     session = async_session_factory()
     try:
@@ -1416,8 +1418,8 @@ async def test_chunk_operation_replays_exact_events(
             'data: {"type":"response.output_text.delta","delta":"안녕"}\n\n',
         )
         terminal_events = (
-            'data: {"type":"response.completed"}\n\n',
-            'data: {"type":"response.completed"}\n\n',
+            f'data: {{"type":"{terminal_type}"}}\n\n',
+            f'data: {{"type":"{terminal_type}"}}\n\n',
         )
         first_chunk = encode_durable_bridge_transcript_chunk(first_events)
         terminal_chunk = encode_durable_bridge_transcript_chunk(terminal_events)
@@ -1458,10 +1460,17 @@ async def test_chunk_operation_replays_exact_events(
 
         expected = list(first_events + terminal_events)
         assert await repository.get_operation_events(operation_id=operation_id) == expected
+        assert (
+            await repository.get_replayable_transcript(response_id="resp-chunk-completed", api_key_scope="other-key")
+            is None
+        )
         transcript = await repository.get_replayable_transcript(response_id="resp-chunk-completed")
-        assert transcript is not None
-        assert len(transcript) == 1
-        assert transcript[0].events == tuple(expected)
+        if terminal_type == "response.completed":
+            assert transcript is not None
+            assert len(transcript) == 1
+            assert transcript[0].events == tuple(expected)
+        else:
+            assert transcript is None
 
         await session.execute(
             update(HttpBridgeOperationRecord)

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from starlette.websockets import WebSocketState
@@ -18,7 +19,7 @@ from app.core.clients.proxy_websocket import (
     normalize_realtime_call_id,
 )
 from app.db.models import AccountStatus
-from app.modules.api_keys.service import ApiKeyData
+from app.modules.api_keys.service import ApiKeyData, ApiKeyInvalidError
 from app.modules.proxy._service.realtime_live import (
     _RealtimeLiveMixin,
     _relay_live_websocket,
@@ -33,6 +34,9 @@ def _unscoped_api_key(*, key_id: str = "api-key-a") -> ApiKeyData:
         ApiKeyData,
         SimpleNamespace(
             id=key_id,
+            allowed_models=None,
+            enforced_model=None,
+            limits=[],
             account_assignment_scope_enabled=False,
             assigned_account_ids=(),
         ),
@@ -174,7 +178,7 @@ class _FakeAccountsRepository:
 
 class _FakeProxyRepoContext:
     def __init__(self, accounts: _FakeAccountsRepository) -> None:
-        self._repos = SimpleNamespace(accounts=accounts)
+        self._repos = SimpleNamespace(accounts=accounts, api_keys=object())
 
     async def __aenter__(self):
         return self._repos
@@ -1045,3 +1049,41 @@ async def test_live_sideband_owner_mismatch_lease_release_is_scheduler_owned() -
     # The lease release ran as a scheduler-owned task and was awaited to completion.
     assert [name for name in scheduler.spawned if name.endswith("release_account_lease")] != []
     assert scheduler.owned_tasks == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_live_sideband_revalidates_active_key_and_releases_lease(monkeypatch) -> None:
+    clock = VirtualClock()
+    scheduler = VirtualScheduler(clock)
+    lease = cast(AccountLease, object())
+    account = SimpleNamespace(
+        id="account-a",
+        status=AccountStatus.ACTIVE,
+        access_token_encrypted="token",
+        chatgpt_account_id="account-a",
+        codex_installation_id="installation-a",
+    )
+    downstream = _FakeDownstreamWebSocket()
+    upstream = _FakeUpstreamWebSocket()
+    service = _VirtualProxyService(
+        account, lease, clock=clock, scheduler=scheduler, live_websocket_connector=AsyncMock(return_value=upstream)
+    )
+    key = _unscoped_api_key()
+    read_key = AsyncMock(side_effect=ApiKeyInvalidError("Inactive key"))
+    monkeypatch.setattr(realtime_live_module.ApiKeysService, "get_key_by_id", read_key)
+    monkeypatch.setattr(downstream, "receive", asyncio.Event().wait)
+    task = asyncio.create_task(
+        service.proxy_realtime_live_websocket(
+            cast(Any, downstream),
+            "rtc_example",
+            {},
+            protocol=proxy_websocket_module.RealtimeWebSocketProtocol.LIVE_V3,
+            api_key=key,
+        )
+    )
+    await scheduler.advance(5)
+    await asyncio.wait_for(task, 2)
+    read_key.assert_awaited_once_with(key.id)
+    assert downstream.close_codes == [1008]
+    assert upstream.close_calls == [(1000, "")]
+    assert service._load_balancer.released == [lease]

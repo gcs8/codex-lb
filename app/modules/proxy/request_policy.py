@@ -494,6 +494,8 @@ def apply_api_key_enforcement_to_chat_payload(
     applied to the outbound dict as well or the upstream receives the
     caller's values while accounting uses the enforced ones.
     """
+    if api_key is not None and api_key.enforced_reasoning_effort is not None:
+        allowed_reasoning_effort = api_key.enforced_reasoning_effort
     if allowed_reasoning_effort is not None:
         wire_effort = resolve_wire_reasoning_effort(allowed_reasoning_effort)
         # Chat requests can express the same setting through several provider

@@ -532,6 +532,17 @@ def _facade() -> Any:
 
 logger = logging.getLogger(__name__)
 
+
+def _websocket_key_requires_reconnect(
+    account: Account | None, previous: ApiKeyData | None, current: ApiKeyData | None
+) -> bool:
+    if account is None or current is None:
+        return False
+    return (current.account_assignment_scope_enabled and account.id not in current.assigned_account_ids) or (
+        previous is not None and current.traffic_class != previous.traffic_class
+    )
+
+
 _WEBSOCKET_PINNED_REFRESH_UNAVAILABLE_MESSAGE = "Account refresh is temporarily unavailable; retry later."
 # Scope teardown coordinates several request/lease finalizers; keep its normal
 # observation budget separate from the short generic child-task cancel bound.
@@ -1895,6 +1906,12 @@ class _WebSocketMixin:
                                         capability_header_values=capability_header_values,
                                     )
                                 request_state = prepared_request.request_state
+                                previous_key = api_key
+                                api_key = request_state.api_key
+                                if _websocket_key_requires_reconnect(account, previous_key, api_key):
+                                    await proxy._release_websocket_request_state_reservation(request_state)
+                                    await websocket.close(code=1008, reason="API key routing policy changed")
+                                    return
                                 request_affinity = prepared_request.affinity_policy
                                 text_data = prepared_request.text_data
                                 if request_state.previous_response_id is not None:
@@ -2084,6 +2101,14 @@ class _WebSocketMixin:
                                     )
                                 continue
                         elif payload is not None:
+                            try:
+                                refreshed_key = await proxy._refresh_websocket_api_key_policy(api_key)
+                                if _websocket_key_requires_reconnect(account, api_key, refreshed_key):
+                                    raise ProxyAuthError("API key routing policy changed")
+                                api_key = refreshed_key
+                            except ProxyAuthError:
+                                await websocket.close(code=1008, reason="API key authorization changed")
+                                return
                             try:
                                 reject_capability_signal_outside_response_create(
                                     api_key=api_key,
@@ -3323,7 +3348,9 @@ class _WebSocketMixin:
             )
         validate_model_access(refreshed_api_key, responses_payload.model)
         proxy._raise_for_unsupported_input_image_references(responses_payload)
-        rewritten_file_account_id = await proxy._resolve_file_account_for_responses(responses_payload, headers)
+        rewritten_file_account_id = await proxy._resolve_file_account_for_responses(
+            responses_payload, headers, api_key=refreshed_api_key
+        )
         original_full_resend_payload: ResponsesRequest | None = None
         original_input_item_count: int | None = None
         original_input_fingerprint: str | None = None
@@ -3524,7 +3551,7 @@ class _WebSocketMixin:
             openai_cache_affinity=openai_cache_affinity,
             openai_cache_affinity_max_age_seconds=openai_cache_affinity_max_age_seconds,
             sticky_threads_enabled=sticky_threads_enabled,
-            api_key=api_key,
+            api_key=refreshed_api_key,
             synthesized_turn_state=synthesized_turn_state,
         )
         affinity_observation = AffinityObservation.from_policy(

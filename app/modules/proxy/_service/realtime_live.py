@@ -4,9 +4,9 @@ import asyncio
 import hashlib
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import timedelta
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 from urllib.parse import urlparse
 
 from fastapi import WebSocket
@@ -20,7 +20,7 @@ from app.core.clients.proxy_websocket import (
     UpstreamWebSocketTransportError,
     normalize_realtime_call_id,
 )
-from app.core.clock import clock_for, scheduler_for
+from app.core.clock import REAL_SCHEDULER, Scheduler, clock_for, scheduler_for
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.errors import openai_error
@@ -30,7 +30,7 @@ from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, StickySessionKind
 from app.db.session import detach_session_objects
-from app.modules.api_keys.service import ApiKeyData
+from app.modules.api_keys.service import ApiKeyData, ApiKeyInvalidError, ApiKeysService
 from app.modules.proxy._service.support import _request_log_client_fields
 from app.modules.proxy.helpers import _header_account_id
 from app.modules.proxy.load_balancer import AccountLease, AccountSelection
@@ -334,12 +334,24 @@ async def _relay_upstream_to_downstream(
         )
 
 
+def validate_realtime_key_policy(api_key: ApiKeyData) -> None:
+    # The SDP call owns the media stream. Sideband attachment cannot observe
+    # every turn, its model, or its terminal usage.
+    if api_key.allowed_models or api_key.enforced_model or api_key.limits:
+        raise ProxyResponseError(
+            403,
+            openai_error("realtime_key_policy_unsupported", "Realtime cannot apply this key's model or usage limits."),
+        )
+
+
 async def _relay_live_websocket(
     websocket: WebSocket,
     upstream: _CloseOnceLiveWebSocket,
     *,
     max_message_bytes: int,
     close_timeout_seconds: float,
+    monitor_key: Callable[[], Coroutine[Any, Any, None]] | None = None,
+    scheduler: Scheduler = REAL_SCHEDULER,
 ) -> None:
     # Relay children belong to the realtime transport loop, not to a proxy
     # turn; they stay raw asyncio tasks (PR B allowance).
@@ -358,6 +370,8 @@ async def _relay_live_websocket(
             name="realtime-live-upstream-to-downstream",
         ),
     }
+    if monitor_key is not None:
+        tasks.add(scheduler.create_task(monitor_key(), name="realtime-live-key-policy"))
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
@@ -466,6 +480,7 @@ class _RealtimeLiveMixin:
             )
 
         proxy = cast(_RealtimeLiveServiceProtocol, self)
+        validate_realtime_key_policy(api_key)
         owner_account_id = await self._resolve_realtime_call_owner(normalized_call_id, api_key=api_key)
         if owner_account_id is None or (
             api_key.account_assignment_scope_enabled and owner_account_id not in api_key.assigned_account_ids
@@ -585,13 +600,30 @@ class _RealtimeLiveMixin:
                 await websocket.accept()
             else:
                 await websocket.accept(subprotocol=selected_subprotocol)
+
+            async def monitor_key() -> None:
+                while True:
+                    await scheduler.sleep(5.0)
+                    async with proxy._repo_factory() as repos:
+                        current_key = await ApiKeysService(repos.api_keys).get_key_by_id(api_key.id)
+                    validate_realtime_key_policy(current_key)
+                    if (
+                        current_key.account_assignment_scope_enabled
+                        and owner_account_id not in current_key.assigned_account_ids
+                    ):
+                        raise ApiKeyInvalidError("Realtime call owner is outside the current key scope")
+
             await _relay_live_websocket(
                 websocket,
                 relay_upstream,
                 max_message_bytes=MAX_SSE_EVENT_BYTES,
                 close_timeout_seconds=upstream_close_timeout_seconds,
+                monitor_key=monitor_key,
+                scheduler=scheduler,
             )
             log_status = "success"
+        except ApiKeyInvalidError:
+            await _safe_close_downstream(websocket, code=1008)
         except WebSocketDisconnect:
             log_status = "success"
         except asyncio.CancelledError:

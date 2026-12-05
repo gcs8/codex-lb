@@ -10,12 +10,13 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Any, cast
 
-from sqlalchemy import Row, and_, case, delete, exists, func, or_, select, text, true, update
+from sqlalchemy import Row, Select, and_, case, delete, exists, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.utils.sse import parse_sse_data_json
 from app.core.utils.time import naive_utc_to_epoch, to_utc_naive, utcnow
 from app.db.models import (
     HTTP_BRIDGE_SPOOL_FORMAT_CHUNKS_V2,
@@ -49,7 +50,7 @@ from app.modules.proxy.durable_bridge_transcript_codec import (
     encode_durable_bridge_transcript_chunk,
 )
 
-_ANONYMOUS_API_KEY_SCOPE = "__anonymous__"
+ANONYMOUS_API_KEY_SCOPE = "__anonymous__"
 REQUIRED_DURABLE_BRIDGE_TABLES = (
     "http_bridge_sessions",
     "http_bridge_session_aliases",
@@ -122,9 +123,9 @@ class DurableBridgeAliasRegistrationReceipt:
 
 def durable_bridge_api_key_scope(api_key_id: str | None) -> str:
     if api_key_id is None:
-        return _ANONYMOUS_API_KEY_SCOPE
+        return ANONYMOUS_API_KEY_SCOPE
     stripped = api_key_id.strip()
-    return stripped or _ANONYMOUS_API_KEY_SCOPE
+    return stripped or ANONYMOUS_API_KEY_SCOPE
 
 
 def durable_bridge_hash(value: str) -> str:
@@ -1765,7 +1766,7 @@ class DurableBridgeRepository:
         account_id: str | None,
         model: str | None,
         parent_response_id: str | None,
-        api_key_scope: str | None = None,
+        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
         request_text: str | None = None,
         recovery_attempt_session_id: str | None = None,
         recovery_attempt_owner_epoch: int | None = None,
@@ -1778,6 +1779,7 @@ class DurableBridgeRepository:
                 select(HttpBridgeSessionRecord.id)
                 .where(
                     HttpBridgeSessionRecord.id == session_id,
+                    HttpBridgeSessionRecord.api_key_scope == api_key_scope,
                     HttpBridgeSessionRecord.owner_instance_id == instance_id,
                     HttpBridgeSessionRecord.owner_epoch == owner_epoch,
                 )
@@ -1787,19 +1789,14 @@ class DurableBridgeRepository:
                 await self._session.rollback()
                 return None
             operation = await self._session.scalar(
-                select(HttpBridgeOperationRecord)
+                self._scoped_operations(api_key_scope)
                 .where(HttpBridgeOperationRecord.operation_id == operation_id)
-                .with_for_update()
+                .with_for_update(of=HttpBridgeOperationRecord)
             )
             if operation is None:
-                fingerprint_statement = select(HttpBridgeOperationRecord).where(
+                fingerprint_statement = self._scoped_operations(api_key_scope).where(
                     HttpBridgeOperationRecord.request_fingerprint == request_fingerprint
                 )
-                if api_key_scope is not None:
-                    fingerprint_statement = fingerprint_statement.join(
-                        HttpBridgeSessionRecord,
-                        HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
-                    ).where(HttpBridgeSessionRecord.api_key_scope == api_key_scope)
                 operation = await self._session.scalar(fingerprint_statement.with_for_update())
             if operation is not None:
                 rebound_from_session_id = operation.session_id if operation.state == "failed" else None
@@ -1947,7 +1944,7 @@ class DurableBridgeRepository:
             except IntegrityError:
                 await self._session.rollback()
                 operation = await self._session.scalar(
-                    select(HttpBridgeOperationRecord).where(HttpBridgeOperationRecord.operation_id == operation_id)
+                    self._scoped_operations(api_key_scope).where(HttpBridgeOperationRecord.operation_id == operation_id)
                 )
                 if operation is None:
                     # A reconnect may derive a different session-scoped
@@ -1955,14 +1952,9 @@ class DurableBridgeRepository:
                     # fingerprint fence makes that race resolve to the
                     # already-recorded operation instead of dispatching a
                     # duplicate.
-                    fingerprint_statement = select(HttpBridgeOperationRecord).where(
+                    fingerprint_statement = self._scoped_operations(api_key_scope).where(
                         HttpBridgeOperationRecord.request_fingerprint == request_fingerprint
                     )
-                    if api_key_scope is not None:
-                        fingerprint_statement = fingerprint_statement.join(
-                            HttpBridgeSessionRecord,
-                            HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
-                        ).where(HttpBridgeSessionRecord.api_key_scope == api_key_scope)
                     operation = await self._session.scalar(fingerprint_statement)
                 if operation is None:
                     raise
@@ -2372,20 +2364,26 @@ class DurableBridgeRepository:
             await self._session.commit()
         return True
 
+    @staticmethod
+    def _scoped_operations(api_key_scope: str) -> Select[tuple[HttpBridgeOperationRecord]]:
+        return (
+            select(HttpBridgeOperationRecord)
+            .join(
+                HttpBridgeSessionRecord,
+                HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
+            )
+            .where(HttpBridgeSessionRecord.api_key_scope == api_key_scope)
+        )
+
     async def get_operation_by_fingerprint(
         self,
         *,
         request_fingerprint: str,
-        api_key_scope: str | None = None,
+        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
     ) -> DurableBridgeOperationSnapshot | None:
-        statement = select(HttpBridgeOperationRecord).where(
+        statement = self._scoped_operations(api_key_scope).where(
             HttpBridgeOperationRecord.request_fingerprint == request_fingerprint
         )
-        if api_key_scope is not None:
-            statement = statement.join(
-                HttpBridgeSessionRecord,
-                HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
-            ).where(HttpBridgeSessionRecord.api_key_scope == api_key_scope)
         operation = await self._session.scalar(statement)
         return _to_operation_snapshot(operation) if operation is not None else None
 
@@ -2457,9 +2455,11 @@ class DurableBridgeRepository:
             expected_sequence += chunk.event_count
         return events if remaining_bytes == 0 else []
 
-    async def get_operation_by_response_id(self, *, response_id: str) -> DurableBridgeOperationSnapshot | None:
+    async def get_operation_by_response_id(
+        self, *, response_id: str, api_key_scope: str
+    ) -> DurableBridgeOperationSnapshot | None:
         operation = await self._session.scalar(
-            select(HttpBridgeOperationRecord).where(
+            self._scoped_operations(api_key_scope).where(
                 HttpBridgeOperationRecord.response_id == response_id,
                 HttpBridgeOperationRecord.state.in_(("completed", "incomplete")),
             )
@@ -2470,6 +2470,7 @@ class DurableBridgeRepository:
         self,
         *,
         response_id: str,
+        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
         max_turns: int = 128,
         max_bytes: int = 8 * 1024 * 1024,
     ) -> list[DurableBridgeTranscriptTurn] | None:
@@ -2486,7 +2487,9 @@ class DurableBridgeRepository:
             if current_response_id in visited or len(turns) >= max_turns:
                 return None
             visited.add(current_response_id)
-            operation = await self.get_operation_by_response_id(response_id=current_response_id)
+            operation = await self.get_operation_by_response_id(
+                response_id=current_response_id, api_key_scope=api_key_scope
+            )
             if operation is None or operation.request_text is None or not operation.event_spool_complete:
                 return None
             remaining_event_bytes = max_bytes - total_bytes - len(operation.request_text.encode("utf-8"))
@@ -2496,9 +2499,8 @@ class DurableBridgeRepository:
                 operation_id=operation.operation_id,
                 max_bytes=remaining_event_bytes,
             )
-            if not events or not any(
-                "response.completed" in event or "response.incomplete" in event for event in events
-            ):
+            terminal = parse_sse_data_json(events[-1]) if events else None
+            if terminal is None or terminal.get("type") not in ("response.completed", "response.incomplete"):
                 return None
             turn_bytes = len(operation.request_text.encode("utf-8")) + sum(
                 len(event.encode("utf-8")) for event in events
@@ -3075,15 +3077,10 @@ class DurableBridgeRepository:
         self,
         *,
         parent_response_id: str,
-        api_key_scope: str | None = None,
+        api_key_scope: str = ANONYMOUS_API_KEY_SCOPE,
         request_fingerprint: str | None = None,
     ) -> DurableBridgeOperationSnapshot | None:
-        statement = select(HttpBridgeOperationRecord)
-        if api_key_scope is not None:
-            statement = statement.join(
-                HttpBridgeSessionRecord,
-                HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
-            ).where(HttpBridgeSessionRecord.api_key_scope == api_key_scope)
+        statement = self._scoped_operations(api_key_scope)
         operation = await self._session.scalar(
             statement.where(
                 HttpBridgeOperationRecord.parent_response_id == parent_response_id,

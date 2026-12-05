@@ -1809,6 +1809,22 @@ async def test_proxy_compact_forwarded_bridge_preflight_budget_exhausted_settles
         context=context,
     )
 
+    other_key = await async_client.post("/api/api-keys/", json={"name": "separate-compact-key"})
+    assert other_key.status_code == 200
+    separate_headers = build_owner_forward_headers(
+        headers={"authorization": f"Bearer {other_key.json()['key']}"},
+        payload=forwarded_payload,
+        context=context,
+    )
+    refused = await async_client.post(
+        "/internal/bridge/responses", json=forwarded_payload.model_dump_for_forwarding(), headers=separate_headers
+    )
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "bridge_forward_invalid"
+    async with SessionLocal() as session:
+        row = await session.get(ApiKeyUsageReservation, reservation.reservation_id)
+        assert row is not None and row.status == "reserved"
+
     # Force the compact preflight budget to read as exhausted (account selection
     # uses the real service.py deadline, so a healthy account is still selected;
     # the first compact-module budget check then trips the budget-exhausted

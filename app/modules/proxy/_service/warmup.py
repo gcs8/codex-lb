@@ -5,7 +5,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import uuid4
@@ -28,9 +28,10 @@ from app.core.openai.requests import ResponsesCompactRequest
 from app.core.resilience.toggles import bind_resilience_toggles
 from app.core.upstream_proxy import UpstreamProxyRouteError
 from app.db.models import Account, AccountStatus
-from app.modules.api_keys.service import ApiKeyData, ApiKeyUsageReservationData
+from app.modules.api_keys.service import TRAFFIC_CLASS_OPPORTUNISTIC, ApiKeyData, ApiKeyUsageReservationData
 from app.modules.proxy._service.support import _call_with_supported_optional_kwargs, _request_log_client_fields
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
+from app.modules.proxy.load_balancer import AccountSelection
 from app.modules.proxy.request_policy import (
     apply_prohibit_fast_mode,
     normalize_upstream_model_alias,
@@ -62,7 +63,22 @@ class _WarmupServiceProtocol(Protocol):
 
     async def _write_request_log(self, **kwargs: Any) -> None: ...
 
-    async def _release_websocket_reservation(self, reservation: ApiKeyUsageReservationData | None) -> None: ...
+    async def check_opportunistic_admission(
+        self, *, api_key: ApiKeyData, model: str, lease_kind: str
+    ) -> AccountSelection: ...
+
+    async def _reserve_websocket_api_key_usage(
+        self, api_key: ApiKeyData | None, *, request_model: str, request_service_tier: str | None
+    ) -> ApiKeyUsageReservationData | None: ...
+
+    async def _settle_compact_api_key_usage(
+        self,
+        *,
+        api_key: ApiKeyData | None,
+        api_key_reservation: ApiKeyUsageReservationData | None,
+        response: CompactResponsePayload | None,
+        request_service_tier: str | None,
+    ) -> None: ...
 
 
 def _service_core_compact_responses() -> _CompactResponses:
@@ -335,7 +351,18 @@ class _WarmupMixin:
         upstream_proxy_fail_closed_reason: str | None = None
         proxy = cast(_WarmupServiceProtocol, self)
 
+        response = None
         try:
+            if api_key is not None and api_key.traffic_class == TRAFFIC_CLASS_OPPORTUNISTIC:
+                target_key = replace(api_key, account_assignment_scope_enabled=True, assigned_account_ids=[account.id])
+                admission = await proxy.check_opportunistic_admission(
+                    api_key=target_key, model=warmup_model, lease_kind="response_create"
+                )
+                if admission.account is None:
+                    raise ProxyRateLimitError("Warmup capacity is unavailable")
+            reservation = await proxy._reserve_websocket_api_key_usage(
+                api_key, request_model=warmup_model, request_service_tier=None
+            )
             refresh_timeout = max(1.0, float(with_dashboard_overrides(get_settings()).upstream_connect_timeout_seconds))
             live_account = await proxy._ensure_fresh_with_budget(live_account, timeout_seconds=refresh_timeout)
             access_token = proxy._encryptor.decrypt(live_account.access_token_encrypted)
@@ -378,7 +405,6 @@ class _WarmupMixin:
                 upstream_proxy_fallback_used = route_trace.fallback_used
             await proxy._load_balancer.record_success(live_account)
             status = "success"
-            request_id = response.id or request_id
             usage = response.usage
             input_tokens = usage.input_tokens if usage else None
             output_tokens = usage.output_tokens if usage else None
@@ -471,7 +497,9 @@ class _WarmupMixin:
                     conversation_id=conversation_id,
                 )
             finally:
-                await proxy._release_websocket_reservation(reservation)
+                await proxy._settle_compact_api_key_usage(
+                    api_key=api_key, api_key_reservation=reservation, response=response, request_service_tier=None
+                )
 
         if status == "success":
             return _WarmupSubmitResult(success=True, request_id=request_id)

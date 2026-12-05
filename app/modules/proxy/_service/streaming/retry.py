@@ -503,7 +503,9 @@ class _StreamingRetryMixin:
             upstream_transport_policy_label = "recent_ws_failure"
         if rewritten_file_account_id is None and not file_account_resolution_complete:
             proxy._raise_for_unsupported_input_image_references(payload)
-            rewritten_file_account_id = await proxy._resolve_file_account_for_responses(payload, headers)
+            rewritten_file_account_id = await proxy._resolve_file_account_for_responses(
+                payload, headers, api_key=api_key
+            )
         affinity = _sticky_key_for_responses_request(
             payload,
             headers,
@@ -581,11 +583,10 @@ class _StreamingRetryMixin:
         estimated_lease_tokens = _facade()._estimated_lease_tokens_from_request_usage_budget(
             estimate_api_key_request_usage(payload)
         )
-        verified_fresh_replay_payload = _verified_cross_transport_fresh_replay(
-            proxy,
-            payload=payload,
-            headers=headers,
-            api_key=api_key,
+        verified_fresh_replay_payload = (
+            _verified_cross_transport_fresh_replay(proxy, payload=payload, headers=headers, api_key=api_key)
+            if turn_state_owner_account_id is None and file_preferred_account_id is None
+            else None
         )
 
         async def _release_tracked_stream_lease(lease: AccountLease | None) -> None:

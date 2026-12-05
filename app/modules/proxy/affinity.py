@@ -106,18 +106,33 @@ class _AffinityPolicy:
     # an operator whether unanchored threads are being held or are churning.
     prompt_cache_derivation_outcome: str | None = None
 
+    api_key_scope: str | None = None
+
+    def for_api_key(self, api_key_id: str | None) -> _AffinityPolicy:
+        if api_key_id is None:
+            return self
+        scoped = replace(self, api_key_scope=api_key_id)
+        return replace(scoped, seed_selection_key=scoped._scoped_key(self.seed_selection_key))
+
+    def _scoped_key(self, key: str | None) -> str | None:
+        if self.api_key_scope is None or key is None:
+            return key
+        scope = self.api_key_scope.encode()
+        digest = sha256(len(scope).to_bytes(8, "big") + scope + key.encode()).hexdigest()
+        return f"{_CODEX_SELECTION_KEY_PREFIX}:api_key:{digest}"
+
     @property
     def selection_key(self) -> str | None:
         if self.key is None:
             return self.key
         if self.codex_session_source == "history_session":
-            return _history_session_selection_key(self.key)
+            return self._scoped_key(_history_session_selection_key(self.key))
         if self.codex_session_source != "session_header":
-            return self.key
+            return self._scoped_key(self.key)
         # CODEX_SESSION historically mixed raw session and turn-state values.
         # Namespace only the newly soft source; raw legacy rows stay hard so a
         # rolling upgrade cannot reinterpret existing continuity ownership.
-        return _codex_session_selection_key(self.key)
+        return self._scoped_key(_codex_session_selection_key(self.key))
 
     @property
     def legacy_selection_key(self) -> str | None:
@@ -125,8 +140,8 @@ class _AffinityPolicy:
         # keys. Always consult this alongside the soft row: any raw hit may be
         # hard turn-state ownership and therefore takes precedence.
         if self.legacy_codex_session_key is not None:
-            return self.legacy_codex_session_key
-        return self.key if self.codex_session_source == "session_header" else None
+            return self._scoped_key(self.legacy_codex_session_key)
+        return self._scoped_key(self.key) if self.codex_session_source == "session_header" else None
 
     def selection_kwargs(self) -> _AffinitySelectionKwargs:
         """Expand routing policy once at the account-selection boundary."""
@@ -864,4 +879,4 @@ def _sticky_key_for_responses_request(
     ):
         policy = replace(policy, abandon_unavailable_legacy_owner=True)
     policy = replace(policy, prompt_cache_derivation_outcome=resolution.outcome)
-    return _affinity_with_payload_continuity(policy, payload)
+    return _affinity_with_payload_continuity(policy, payload).for_api_key(api_key.id if api_key else None)

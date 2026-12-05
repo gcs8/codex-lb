@@ -1021,6 +1021,7 @@ class _HTTPBridgeStreamingMixin:
         rewritten_file_account_id = await self._resolve_forwarded_file_account_for_responses(
             payload,
             headers,
+            api_key=api_key,
             forwarded_file_owner_account_id=forwarded_file_owner_account_id,
             require_forwarded_file_owner=forwarded_request,
         )
@@ -1415,6 +1416,7 @@ class _HTTPBridgeStreamingMixin:
                     request_id=request_id,
                     client_ip=client_ip,
                 )
+            request_state.file_required_preferred_account = rewritten_file_account_id is not None
             request_state.capacity_startup_wait_event = capacity_startup_wait_event
             request_state.capacity_startup_ready_event = capacity_startup_ready_event
             lifecycle = begin_bridge_lifecycle(request_state.api_key_reservation)
@@ -2468,7 +2470,6 @@ class _HTTPBridgeStreamingMixin:
             nonlocal durable_full_resend_is_account_neutral
             nonlocal durable_lookup
             nonlocal effective_payload
-            nonlocal file_required_preferred_account
             nonlocal force_local_recovery_creation
             nonlocal client_full_resend_fresh_upstream_request_text
             nonlocal fresh_upstream_request_text
@@ -2539,7 +2540,7 @@ class _HTTPBridgeStreamingMixin:
                 payload=fresh_payload,
                 durable_lookup=None,
             )
-            request_state.preferred_account_id = None
+            request_state.preferred_account_id = rewritten_file_account_id
             effective_payload = fresh_payload
             untrimmed_effective_payload = fresh_payload
             proxy_injected_previous_response_id = False
@@ -2556,7 +2557,6 @@ class _HTTPBridgeStreamingMixin:
             durable_lookup = None
             dead_owner_anchor = False
             dead_owner_process_epoch_mismatch = False
-            file_required_preferred_account = False
 
         if (
             dead_owner_anchor
@@ -2678,12 +2678,16 @@ class _HTTPBridgeStreamingMixin:
                         # rather than a transport problem to route around.
                         raise dead_anchor_error
                     exc_code, _exc_message = _proxy_error_code_message(exc)
-                    if not unanchored_fork_spill_attempted and _http_bridge_unanchored_fork_can_spill_on_cap(
-                        error_code=exc_code,
-                        affinity_kind=bridge_session_key.affinity_kind,
-                        original_request_unanchored=original_request_unanchored,
-                        payload=effective_payload,
-                        preferred_account_id=request_state.preferred_account_id,
+                    if (
+                        not file_required_preferred_account
+                        and not unanchored_fork_spill_attempted
+                        and _http_bridge_unanchored_fork_can_spill_on_cap(
+                            error_code=exc_code,
+                            affinity_kind=bridge_session_key.affinity_kind,
+                            original_request_unanchored=original_request_unanchored,
+                            payload=effective_payload,
+                            preferred_account_id=request_state.preferred_account_id,
+                        )
                     ):
                         unanchored_fork_spill_attempted = True
                         _log_http_bridge_event(
@@ -2949,6 +2953,7 @@ class _HTTPBridgeStreamingMixin:
                             ),
                             preferred_account_id=request_state.preferred_account_id,
                             preferred_account_has_continuity_provenance=preferred_account_has_continuity_provenance,
+                            fallback_on_preferred_account_unavailable=not file_required_preferred_account,
                             request_usage_budget=request_state.request_usage_budget,
                             session_header_fallback_key=session_header_fallback_key,
                             request_deadline=request_deadline,
@@ -3293,7 +3298,13 @@ class _HTTPBridgeStreamingMixin:
                 update={"previous_response_id": session.last_completed_response_id}
             )
             proxy_injected_previous_response_id = True
+            prior_owner = request_state.preferred_account_id
             request_state, text_data = prepare_bridge_request(effective_payload)
+            _apply_http_bridge_downstream_turn_state(
+                request_state,
+                downstream_turn_state=downstream_turn_state,
+                incoming_turn_state_header=incoming_turn_state_header,
+            )
             request_state.enforce_openai_sdk_contract = enforce_openai_sdk_contract
             request_state.affinity_policy = affinity
             request_state.affinity_observation = AffinityObservation.retaining_source(
@@ -3305,7 +3316,11 @@ class _HTTPBridgeStreamingMixin:
                 payload=effective_payload,
                 durable_lookup=durable_lookup,
             )
-            request_state.preferred_account_id = durable_lookup.account_id if durable_lookup is not None else None
+            request_state.preferred_account_id = resolve_required_account_id(
+                ("request", prior_owner),
+                ("input file", rewritten_file_account_id),
+                ("bridge", durable_lookup.account_id if durable_lookup else None),
+            )
             request_state.excluded_account_ids.update(fresh_replay_excluded_account_ids)
             request_state.proxy_injected_previous_response_id = True
             request_state.proxy_injected_anchor_had_full_resend_payload = session_level_payload_looks_like_full_resend
@@ -3984,7 +3999,7 @@ class _HTTPBridgeStreamingMixin:
                 retry_payload = _http_bridge_payload_without_previous_response_id(untrimmed_effective_payload)
                 retry_previous_response_id = None
                 retry_request_stage = "context_overflow_recover"
-                retry_preferred_account_id = None
+                retry_preferred_account_id = rewritten_file_account_id
                 allow_previous_response_recovery_rebind = False
             elif should_rollover_after_context_overflow:
                 _log_http_bridge_event(
@@ -4021,7 +4036,7 @@ class _HTTPBridgeStreamingMixin:
                 retry_payload = effective_payload
                 retry_previous_response_id = None
                 retry_request_stage = "stale_anchor_recover"
-                retry_preferred_account_id = None
+                retry_preferred_account_id = rewritten_file_account_id
                 allow_previous_response_recovery_rebind = False
             elif previous_response_rejected_same_owner_full_resend:
                 # The owner-pinned replacement does not bypass the source

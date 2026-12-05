@@ -66,12 +66,14 @@ class _FileOpsServiceProtocol(Protocol):
         self, account: Account, *, operation: str
     ) -> ResolvedUpstreamRoute | None: ...
     async def _proxy_files_call(self, **kwargs: Any) -> tuple[dict[str, JsonValue], str | None]: ...
-    async def _pin_file_account(self, file_id: str, account_id: str) -> None: ...
-    async def _resolve_file_account(self, file_id: str) -> str | None: ...
+    async def _pin_file_account(self, file_id: str, account_id: str, *, api_key: ApiKeyData | None = None) -> None: ...
+    async def _resolve_file_account(self, file_id: str, *, api_key: ApiKeyData | None = None) -> str | None: ...
     async def _resolve_file_account_for_responses(
         self,
         payload: ResponsesRequest | ResponsesCompactRequest,
         headers: Mapping[str, str],
+        *,
+        api_key: ApiKeyData | None = None,
     ) -> str | None: ...
 
 
@@ -194,6 +196,8 @@ class _FileOpsMixin:
         self,
         file_id: str,
         account_id: str,
+        *,
+        api_key: ApiKeyData | None = None,
     ) -> None:
         """Remember that ``file_id`` was registered through ``account_id``.
 
@@ -210,6 +214,7 @@ class _FileOpsMixin:
                     file_id,
                     account_id,
                     ttl_seconds=proxy._FILE_ACCOUNT_PIN_TTL_SECONDS,
+                    api_key_id=api_key.id if api_key else None,
                 )
         except FileAccountPinOwnershipConflict as exc:
             raise ProxyResponseError(
@@ -223,21 +228,28 @@ class _FileOpsMixin:
         except Exception as exc:
             raise _file_owner_unavailable_error() from exc
 
-    async def _resolve_file_account(self, file_id: str) -> str | None:
+    async def _resolve_file_account(self, file_id: str, *, api_key: ApiKeyData | None = None) -> str | None:
         """Return the pinned account_id for ``file_id`` if still live."""
         proxy = cast(_FileOpsServiceProtocol, self)
         if not file_id:
             return None
         try:
             async with proxy._file_pin_session_factory() as session:
-                return await FileAccountPinRepository(session).get_live_account_id(file_id)
+                owner = await FileAccountPinRepository(session).get_live_account_id(
+                    file_id, api_key_id=api_key.id if api_key else None
+                )
         except Exception as exc:
             raise _file_owner_unavailable_error() from exc
+        if owner is None and api_key is not None:
+            raise _file_owner_unavailable_error()
+        return owner
 
     async def _resolve_file_account_for_responses(
         self,
         payload: ResponsesRequest | ResponsesCompactRequest,
         headers: Mapping[str, str],
+        *,
+        api_key: ApiKeyData | None = None,
     ) -> str | None:
         """Resolve a ``preferred_account_id`` from durable ``input_file.file_id`` pins."""
         proxy = cast(_FileOpsServiceProtocol, self)
@@ -252,13 +264,15 @@ class _FileOpsMixin:
 
         try:
             async with proxy._file_pin_session_factory() as session:
-                account_ids_by_file_id = await FileAccountPinRepository(session).get_live_account_ids(file_ids)
+                account_ids_by_file_id = await FileAccountPinRepository(session).get_live_account_ids(
+                    file_ids, api_key_id=api_key.id if api_key else None
+                )
         except Exception as exc:
             raise _file_owner_unavailable_error() from exc
         resolved_account_ids = [account_ids_by_file_id.get(file_id) for file_id in file_ids]
 
         pinned_account_ids = [account_id for account_id in resolved_account_ids if account_id is not None]
-        if not pinned_account_ids:
+        if not pinned_account_ids and api_key is None:
             return None
         if len(pinned_account_ids) != len(resolved_account_ids):
             raise ProxyResponseError(
@@ -286,12 +300,13 @@ class _FileOpsMixin:
         payload: ResponsesRequest | ResponsesCompactRequest,
         headers: Mapping[str, str],
         *,
+        api_key: ApiKeyData | None = None,
         forwarded_file_owner_account_id: str | None,
         require_forwarded_file_owner: bool = False,
     ) -> str | None:
         """Revalidate signed bridge ownership against the shared database."""
         proxy = cast(_FileOpsServiceProtocol, self)
-        durable_owner_account_id = await proxy._resolve_file_account_for_responses(payload, headers)
+        durable_owner_account_id = await proxy._resolve_file_account_for_responses(payload, headers, api_key=api_key)
         if (
             require_forwarded_file_owner
             and durable_owner_account_id is not None
@@ -347,7 +362,7 @@ class _FileOpsMixin:
         async def persist_file_owner(result: dict[str, JsonValue], account_id: str) -> None:
             file_id = result.get("file_id")
             if isinstance(file_id, str) and file_id:
-                await proxy._pin_file_account(file_id, account_id)
+                await proxy._pin_file_account(file_id, account_id, api_key=api_key)
 
         result, _account_id = await proxy._proxy_files_call(
             log_model="files-create",
@@ -392,11 +407,11 @@ class _FileOpsMixin:
         proxy = cast(_FileOpsServiceProtocol, self)
 
         async def resolve_file_owner() -> str | None:
-            return await proxy._resolve_file_account(file_id)
+            return await proxy._resolve_file_account(file_id, api_key=api_key)
 
         async def persist_file_owner(result: dict[str, JsonValue], account_id: str) -> None:
             if result.get("status") == "success":
-                await proxy._pin_file_account(file_id, account_id)
+                await proxy._pin_file_account(file_id, account_id, api_key=api_key)
 
         result, _account_id = await proxy._proxy_files_call(
             log_model="files-finalize",
@@ -557,6 +572,7 @@ class _FileOpsMixin:
                     routing_strategy=routing_strategy,
                     model=None,
                     preferred_account_id=preferred_account_id,
+                    fallback_on_preferred_account_unavailable=preferred_account_id is None,
                     exclude_account_ids=excluded_account_ids,
                 )
 
