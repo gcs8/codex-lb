@@ -15678,3 +15678,147 @@ def test_responses_websocket_turn_refreshes_assigned_accounts(app_instance, monk
         websocket.send_json(_websocket_response_create("next turn"))
         assert websocket.receive()["code"] == 1008
     assert len(upstream.sent_text) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "disconnect_error",
+    [
+        WebSocketDisconnect(1006),
+        RuntimeError(
+            "Unexpected ASGI message 'websocket.send', after sending 'websocket.close' or response already completed."
+        ),
+    ],
+    ids=["websocket_disconnect", "uvicorn_closed_send"],
+)
+async def test_backend_responses_websocket_client_disconnect_during_connect_failure_completes_cleanup(
+    app_instance,
+    monkeypatch,
+    disconnect_error,
+):
+    from app.modules.api_keys.service import ApiKeyUsageReservationData
+
+    connect_entered = asyncio.Event()
+    fail_connect = asyncio.Event()
+    disconnected = False
+    send_failures = 0
+    released_reservations: list[ApiKeyUsageReservationData | None] = []
+    log_calls: list[dict[str, object]] = []
+    key = _capability_test_api_key("ws-disconnect-connect-failure")
+    reservation = ApiKeyUsageReservationData(
+        reservation_id="res-ws-disconnect-connect-failure",
+        key_id=key.id,
+        model="gpt-5.4",
+    )
+
+    class _FakeSettingsCache:
+        async def get(self):
+            return _websocket_settings()
+
+    async def fake_select_websocket_connect_account(self, *_args, **_kwargs):
+        del self
+        return SimpleNamespace(id="acct_ws_disconnect_connect_failure")
+
+    async def fake_try_open_websocket_connect_attempt(self, *_args, **_kwargs):
+        del self
+        connect_entered.set()
+        await fail_connect.wait()
+        raise proxy_module.ProxyResponseError(
+            503,
+            proxy_module.openai_error(
+                "upstream_connect_failed",
+                "Upstream connect failed after downstream disconnect.",
+                error_type="server_error",
+            ),
+        )
+
+    async def fake_release_reservation(self, item):
+        del self
+        released_reservations.append(item)
+
+    async def fake_write_request_log(self, **kwargs):
+        del self
+        log_calls.append(kwargs)
+
+    monkeypatch.setattr(proxy_api_module, "_websocket_firewall_denial_response", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_api_module, "validate_proxy_api_key_authorization", AsyncMock(return_value=key))
+    monkeypatch.setattr(proxy_module, "get_settings_cache", lambda: _FakeSettingsCache())
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_refresh_websocket_api_key_policy",
+        AsyncMock(return_value=key),
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_reserve_websocket_api_key_usage",
+        AsyncMock(return_value=reservation),
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_select_websocket_connect_account",
+        fake_select_websocket_connect_account,
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_try_open_websocket_connect_attempt",
+        fake_try_open_websocket_connect_attempt,
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_decide_websocket_failover_action",
+        lambda *args, **kwargs: asyncio.sleep(0, result="surface"),
+    )
+    monkeypatch.setattr(
+        proxy_module.ProxyService,
+        "_release_websocket_reservation",
+        fake_release_reservation,
+    )
+    monkeypatch.setattr(proxy_module.ProxyService, "_write_request_log", fake_write_request_log)
+
+    incoming: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    incoming.put_nowait(
+        {"type": "websocket.receive", "text": json.dumps(_websocket_response_create("disconnect during connect"))}
+    )
+
+    async def receive() -> dict[str, object]:
+        return await incoming.get()
+
+    async def send(message: dict[str, object]) -> None:
+        nonlocal send_failures
+        if message["type"] == "websocket.send" and disconnected:
+            send_failures += 1
+            raise disconnect_error
+
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "path": "/backend-api/codex/responses",
+        "raw_path": b"/backend-api/codex/responses",
+        "query_string": b"",
+        "headers": [(b"authorization", b"Bearer external-token")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+        "subprotocols": [],
+        "state": {},
+    }
+
+    route_task = asyncio.create_task(app_instance(scope, receive, send))
+    try:
+        await asyncio.wait_for(connect_entered.wait(), timeout=5.0)
+        disconnected = True
+        incoming.put_nowait({"type": "websocket.disconnect", "code": 1001})
+        fail_connect.set()
+        await asyncio.wait_for(route_task, timeout=5.0)
+    finally:
+        if not route_task.done():
+            route_task.cancel()
+
+    assert send_failures == 1
+    assert released_reservations == [reservation]
+    error_logs = [call for call in log_calls if call.get("status") == "error"]
+    assert len(error_logs) == 1
+    assert error_logs[0]["error_code"] == "upstream_connect_failed"
+    assert error_logs[0]["account_id"] == "acct_ws_disconnect_connect_failure"
