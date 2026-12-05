@@ -269,7 +269,7 @@ def test_a_loopback_origin_is_accepted(base_url: str) -> None:
 
 @pytest.mark.parametrize(
     "base_url",
-    ["http://10.0.0.113:19090/v1", "https://chatgpt.com/backend-api", "http://example.invalid/v1", "not-a-url"],
+    ["http://192.0.2.113:19090/v1", "https://chatgpt.com/backend-api", "http://example.invalid/v1", "not-a-url"],
 )
 def test_a_non_loopback_origin_is_refused(base_url: str) -> None:
     with pytest.raises(CaptureRefusal, match="loopback HTTP"):
@@ -290,7 +290,7 @@ def test_the_committed_default_catalog_is_accepted() -> None:
     """``--catalog`` has a committed default, so the "one command" needs no arguments beyond --out."""
 
     assert assert_catalog_path(DEFAULT_CATALOG) == DEFAULT_CATALOG.resolve()
-    assert build_parser().parse_args(["--model", "gpt-5.5", "--out", "/mnt/scratch/tmp/x"]).catalog == DEFAULT_CATALOG
+    assert build_parser().parse_args(["--model", "gpt-5.5", "--out", "/workspace/capture"]).catalog == DEFAULT_CATALOG
 
 
 def test_a_missing_catalog_is_refused(tmp_path: Path) -> None:

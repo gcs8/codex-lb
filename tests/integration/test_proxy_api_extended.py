@@ -4473,13 +4473,13 @@ async def test_proxy_stream_drops_forwarded_headers(async_client, monkeypatch):
 
     payload = {"model": "gpt-5.1", "instructions": "hi", "input": [], "stream": True}
     request_headers = {
-        "x-forwarded-for": "1.2.3.4",
+        "x-forwarded-for": "198.51.100.4",
         "x-forwarded-proto": "https",
-        "x-real-ip": "1.2.3.4",
-        "forwarded": "for=1.2.3.4;proto=https",
-        "cf-connecting-ip": "1.2.3.4",
+        "x-real-ip": "198.51.100.4",
+        "forwarded": "for=198.51.100.4;proto=https",
+        "cf-connecting-ip": "198.51.100.4",
         "cf-ray": "ray123",
-        "true-client-ip": "1.2.3.4",
+        "true-client-ip": "198.51.100.4",
         "user-agent": "codex-test",
     }
     async with async_client.stream(

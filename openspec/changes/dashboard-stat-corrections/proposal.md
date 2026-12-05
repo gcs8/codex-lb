@@ -1,6 +1,6 @@
 ## Why
 
-A read-only audit of every dashboard, reports, accounts and APIs figure against raw prod tables (gcs8/codex-lb#9) found stats that were technically computed but misleading: conversations are always 0 for Codex/Hermes traffic (it carries `session_id`), the 5 h donut shows weekly-only accounts as exhausted, cost is labelled as if it were what the subscription pays, and failed requests record `auto` as the served tier.
+Comparing dashboard, reports, accounts and API statistics with their source records found stats that were technically computed but misleading: conversations are always 0 for traffic identified by `session_id`, the 5 h donut shows weekly-only accounts as exhausted, cost is labelled as if it were what the subscription pays, and failed requests record `auto` as the served tier.
 
 ## What Changes
 

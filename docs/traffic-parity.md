@@ -56,17 +56,16 @@ name, and call/continuity identifiers as material.
     `capture_body_mode=full` only when the metadata capture cannot explain a
     difference.
 
-Raw captures can grow quickly. Keep them outside the repository, for example:
+Raw captures can grow quickly. Set `WORK_DIR` to a private directory outside the repository on persistent storage, for example `WORK_DIR="$HOME/codex-lb-work"`.
 
 ```bash
-RUN_DIR=/mnt/scratch/bench/codex-traffic-parity/$(date -u +%Y%m%dT%H%M%SZ)
-mkdir -p "$RUN_DIR"
 umask 077
+RUN_DIR="${WORK_DIR:?set WORK_DIR}/bench/codex-traffic-parity/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$RUN_DIR"
 openssl rand 32 > "$RUN_DIR/source-observer.key"
 ```
 
-`/mnt/scratch` is not backed up; move only a sanitized, curated result that is
-worth retaining to the appropriate durable storage tier.
+Only retain sanitized, curated results in long-term storage.
 
 ## Start a capture
 
@@ -210,7 +209,7 @@ body is recorded *in the origin* rather than at a TLS boundary:
 ```bash
 uv run python -m scripts.traffic_analysis.codex_body_capture \
   --model gpt-5.5 --model gpt-5.6-sol --transport http \
-  --out /mnt/scratch/tmp/codex-body-capture-$(date -u +%Y%m%d)
+  --out "${WORK_DIR:?set WORK_DIR}/codex-body-capture-$(date -u +%Y%m%d)"
 ```
 
 The script re-executes itself inside an unprivileged network namespace
@@ -353,15 +352,7 @@ or `stream_options` and the portability view declines unknown top-level fields.
 The rebuild is idempotent, and the gate asserts the recorded portability verdict
 is identical before and after it.
 
-This replaced a denylist that kept the captured text and rewrote the substrings
-a set of regexes recognised. It was bypassed twice; the second time measurably.
-A `function_call_output` carrying
-`PATH=/usr/local/bin:/home/jane/.local/bin` was rewritten to
-`PATH=/workspace/repo:/home/jane/.local/bin`, because the path pattern's
-lookbehind excluded a path sitting immediately after `:` — and the rewrite
-deleted the *only* substring the privacy scan could see, so the scan then
-reported a clean body with the operator's home directory in it. Neither failure
-mode has anywhere to happen now. Nothing rewrites a captured string, and a
+The previous redactor could leave part of a captured search path in a fixture even after the privacy scan passed. Nothing rewrites a captured string, and a
 captured string reaches the fixture only where a rule names the closed domain it
 came from — object keys, discriminators, JSON Schema keywords, booleans,
 bounded numbers, a model slug in slug shape, Codex's own tool names, and the
@@ -630,7 +621,7 @@ invocations have independent scheduling.
 
 ### Version and weekly fast canary
 
-This host installs a user timer that checks the installed Codex version daily.
+A systemd user timer can check the installed Codex version daily.
 It runs the controlled raw HTTP/2 suite and all seven failure scenarios when
 the version changes or seven days have elapsed since the last successful run:
 
@@ -640,22 +631,20 @@ journalctl --user -u codex-traffic-parity-canary.service -n 100
 
 # Check whether work is due without changing state.
 uv run python -m scripts.traffic_analysis.canary_runner \
-  --config /home/ubuntu/work/codex-lb/traffic-parity-canary/config.json \
+  --config "${WORK_DIR:?set WORK_DIR}/traffic-parity-canary/config.json" \
   --dry-run
 
 # Operator-forced run through the same lock and success contract.
 uv run python -m scripts.traffic_analysis.canary_runner \
-  --config /home/ubuntu/work/codex-lb/traffic-parity-canary/config.json \
+  --config "${WORK_DIR:?set WORK_DIR}/traffic-parity-canary/config.json" \
   --force
 ```
 
-The timer unit is `codex-traffic-parity-canary.timer`; its host-local config,
-state, and lock live under
-`/home/ubuntu/work/codex-lb/traffic-parity-canary/`. The config invokes the
+In this example, the timer is named `codex-traffic-parity-canary.timer` and its configuration, state and lock live under `<work-dir>/traffic-parity-canary/`. The config invokes the
 repository-owned `scripts.traffic_analysis.fast_canary_suite` module with
 explicit repo, runner, auth, and approved scratch paths; it contains no suite
 logic. Each run receives a new directory under
-`/mnt/scratch/bench/codex-traffic-parity/`. State advances only after the gates
+`<work-dir>/bench/codex-traffic-parity/`. State advances only after the gates
 pass, database/key/log cleanup completes, and the retained tree passes the
 credential-shape privacy scan. Overlap, command timeout, a missing scenario,
 or invalid result leaves the previous success unchanged.

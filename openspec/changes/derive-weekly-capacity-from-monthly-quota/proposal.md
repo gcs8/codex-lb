@@ -1,6 +1,6 @@
 ## Why
 
-Subscription quotas are published per month (Plus = 7,560 credits; Pro 100 = 5x, Pro 200 = 10x). codex-lb stored those monthly values as the 7-day ("secondary") capacity, so every weekly pool, pace projection and capacity-weighted routing weight was overstated by 30/7 (~4.3x). History calibration on a live deployment measured Pro 100 at ~9k credits/week, which matches 37,800 x 7/30 = 8,820 (gcs8/codex-lb#5, #7).
+Subscription quotas are published per month (Plus = 7,560 credits; Pro 100 = 5x, Pro 200 = 10x). codex-lb stored those monthly values as the 7-day ("secondary") capacity, so every weekly pool, pace projection and capacity-weighted routing weight was overstated by 30/7 (~4.3x). History calibration on a live deployment measured Pro 100 at ~9k credits/week, which matches 37,800 x 7/30 = 8,820.
 
 ## What Changes
 

@@ -69,7 +69,7 @@ async def _usage_rows_for(*account_ids: str) -> list[UsageHistory]:
 
 
 async def _wait_for_rows(account_id: str, *, timeout: float = 5.0) -> tuple[UsageHistory | None, UsageHistory | None]:
-    deadline = asyncio.get_event_loop().time() + timeout
+    deadline = asyncio.get_running_loop().time() + timeout
     while True:
         async with SessionLocal() as session:
             repo = UsageRepository(session)
@@ -77,7 +77,7 @@ async def _wait_for_rows(account_id: str, *, timeout: float = 5.0) -> tuple[Usag
             secondary = await repo.latest_entry_for_account(account_id, window="secondary")
         if primary is not None and secondary is not None:
             return primary, secondary
-        if asyncio.get_event_loop().time() >= deadline:
+        if asyncio.get_running_loop().time() >= deadline:
             return primary, secondary
         await asyncio.sleep(0.05)
 
@@ -136,8 +136,8 @@ async def test_live_ingestor_invalidates_rate_limit_header_cache(monkeypatch, db
         # invalidation (previously flaked as ``assert [] == [1]``). Only one
         # snapshot is published (and a re-publish would be de-duplicated), so
         # exactly one immediate invalidation is expected.
-        deadline = asyncio.get_event_loop().time() + 5.0
-        while not invalidations and asyncio.get_event_loop().time() < deadline:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not invalidations and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.05)
     finally:
         await ingestor.stop()
@@ -160,7 +160,7 @@ async def test_live_ingestor_trailing_invalidation_covers_throttled_writes(monke
 
     class _SpyHeadersCache:
         async def invalidate(self) -> None:
-            invalidations.append(asyncio.get_event_loop().time())
+            invalidations.append(asyncio.get_running_loop().time())
 
     monkeypatch.setattr(live_ingest_module, "get_rate_limit_headers_cache", lambda: _SpyHeadersCache())
     monkeypatch.setattr(live_ingest_module, "_CACHE_INVALIDATION_MIN_INTERVAL_SECONDS", 0.2)
@@ -172,8 +172,8 @@ async def test_live_ingestor_trailing_invalidation_covers_throttled_writes(monke
         # must still be covered by a trailing invalidation.
         ingestor.publish(_snapshot(), account_id="acc_live_trail_a")
         ingestor.publish(_snapshot(), account_id="acc_live_trail_b")
-        deadline = asyncio.get_event_loop().time() + 5.0
-        while len(invalidations) < 2 and asyncio.get_event_loop().time() < deadline:
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while len(invalidations) < 2 and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.05)
     finally:
         await ingestor.stop()
@@ -202,9 +202,9 @@ async def test_live_ingestor_carries_credits_on_secondary_only_snapshots(db_setu
     ingestor.start()
     try:
         ingestor.publish(snapshot, account_id="acc_live_secondary_only")
-        deadline = asyncio.get_event_loop().time() + 5.0
+        deadline = asyncio.get_running_loop().time() + 5.0
         secondary = None
-        while secondary is None and asyncio.get_event_loop().time() < deadline:
+        while secondary is None and asyncio.get_running_loop().time() < deadline:
             async with SessionLocal() as session:
                 secondary = await UsageRepository(session).latest_entry_for_account(
                     "acc_live_secondary_only", window="secondary"
@@ -240,9 +240,9 @@ async def test_live_ingestor_normalizes_monthly_only_snapshots(db_setup) -> None
     ingestor.start()
     try:
         ingestor.publish(snapshot, account_id="acc_live_monthly")
-        deadline = asyncio.get_event_loop().time() + 5.0
+        deadline = asyncio.get_running_loop().time() + 5.0
         monthly = None
-        while monthly is None and asyncio.get_event_loop().time() < deadline:
+        while monthly is None and asyncio.get_running_loop().time() < deadline:
             async with SessionLocal() as session:
                 monthly = await UsageRepository(session).latest_entry_for_account("acc_live_monthly", window="monthly")
             if monthly is None:

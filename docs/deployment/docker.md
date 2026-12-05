@@ -64,13 +64,15 @@ From the application's loopback interface, `GET /internal/drain/status` reports 
 | `request_persistence_state` | `pending`, `drained`, or `unknown` |
 | `request_persistence_pending` | Decimal count of registered persistence owners, present only when observation is known |
 
-A completed HTTP stream can report `in_flight=0`, bridge pending0 and bridge restart blockingfalse while its detached reservation finalizer still reports persistence `pending` with count1. Completed tasks remain counted until their callbacks finish transferring any follow-up ownership. Polling does not wait for settlement, query the database or change admission.
+A completed HTTP stream can report `in_flight=0`, zero queued or pending bridge requests and no bridge restart blocker while its detached reservation finalizer still reports persistence `pending` and `request_persistence_pending=1`. Completed tasks remain counted until their callbacks finish transferring any follow-up ownership. Polling does not wait for settlement, query the database or change admission.
 
-Treat absent or unknown observation as unsupported, never as zero. `drained` with count0 means no registered request-persistence ownership at that instant. It does not certify historical write success or replace admission, bridge and graceful-shutdown controls. Updating a later candidate does not add this observation to an already-running predecessor.
+Treat absent or unknown observation as unsupported, never as zero. `drained` with `request_persistence_pending=0` means no registered request-persistence ownership at that instant. It does not certify historical write success or replace admission, bridge and graceful-shutdown controls. Updating a later candidate does not add this observation to an already-running predecessor.
 
 ## Auth mode examples
 
 **Authelia / trusted header**
+
+Replace the example address with the immediate trusted proxy’s address as seen by the container. Use a single-host CIDR.
 
 ```bash
 docker run -d --name codex-lb \
@@ -78,16 +80,18 @@ docker run -d --name codex-lb \
   -e CODEX_LB_DASHBOARD_AUTH_MODE=trusted_header \
   -e CODEX_LB_DASHBOARD_AUTH_PROXY_HEADER=Remote-User \
   -e CODEX_LB_FIREWALL_TRUST_PROXY_HEADERS=true \
-  -e CODEX_LB_FIREWALL_TRUSTED_PROXY_CIDRS=172.18.0.0/16 \
+  -e CODEX_LB_FIREWALL_TRUSTED_PROXY_CIDRS=192.0.2.10/32 \
   -v codex-lb-data:/var/lib/codex-lb \
   ghcr.io/soju06/codex-lb:latest
 ```
 
 **Hard override / no app-level dashboard auth**
 
+Local use only. Anyone who can reach this dashboard can use it without signing in. Keep both published ports on loopback and keep untrusted peers off the container network.
+
 ```bash
 docker run -d --name codex-lb \
-  -p 2455:2455 -p 1455:1455 \
+  -p 127.0.0.1:2455:2455 -p 127.0.0.1:1455:1455 \
   -e CODEX_LB_DASHBOARD_AUTH_MODE=disabled \
   -v codex-lb-data:/var/lib/codex-lb \
   ghcr.io/soju06/codex-lb:latest

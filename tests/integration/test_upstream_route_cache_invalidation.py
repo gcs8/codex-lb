@@ -205,8 +205,8 @@ async def test_namespace_bump_clears_route_cache_via_lifespan_poller(async_clien
     assert poller is not None
     assert await poller.bump(namespace)
 
-    deadline = asyncio.get_event_loop().time() + 5.0
-    while asyncio.get_event_loop().time() < deadline:
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while asyncio.get_running_loop().time() < deadline:
         if get_upstream_route_cache().get("seeded-account") is None:
             break
         await asyncio.sleep(0.05)

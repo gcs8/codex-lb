@@ -15,9 +15,11 @@ Authorization: Bearer sk-clb-...
 
 The protected proxy routes covered by this setting are:
 
-- `/v1/*` (except `/v1/usage`, which always requires a valid key)
+- `/v1/*`
 - `/backend-api/codex/*`
 - `/backend-api/transcribe`
+
+`/v1/usage`, `/v1/reset-credit`, `/v1/lb/summary`, and the [Live Voice routes](live-voice.md) always require a registered proxy key, even for local requests with API key auth disabled.
 
 ## Creating keys
 

@@ -1,7 +1,7 @@
 ## 1. Reproduction and contract
 
 - [x] 1.1 Reproduce held real HTTP settlement on pinned main and record current counters, reservation and canonical drain result.
-- [x] 1.2 File focused issue2343 and record the accepted additive contract before behavior edits.
+- [x] 1.2 File focused issue #2343 and record the accepted additive contract before behavior edits.
 - [x] 1.3 Capture failing public status and completed-task callback handoff regressions.
 
 ## 2. Implementation and proof

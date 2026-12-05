@@ -4,12 +4,12 @@
 
 At the initial read-only handoff, the warm HTTP bridge admission defect was reproduced and fixed locally; production remained unchanged. On 2026-10-02 the operator explicitly authorized publishing the patch and proceeding with the isolated rehearsal and documented rollout plan. Subsequent rollout evidence is recorded separately from the initial results below. See [design.md](design.md) for the historical timeline and limits of the evidence; this is not a finding of leaked historical leases or a claim that every upstream interruption shares this cause.
 
-The deployed and original-main `request_submit.py` hash is `765848bc1fa8bc6edb330bc0bbff4dc7b57b6cf099be463df4fbd06b941339cd`. The fixed file hash is `2ab0bb6ee1c5a7b494609a0f311993aa2f510aa308d67535f73688868f8107fd`. Only this application file changes. There are no schema, dependency, quota-policy, configuration, or UI changes.
+Only `app/modules/proxy/_service/http_bridge/request_submit.py` changes in the application. There are no schema, dependency, quota-policy, configuration, or UI changes.
 
 Local source baselines:
 
-- Main baseline: `f8ffbac2099a113fba54dfd8d77774f5bca80ffa`, `../codex-lb-bridge-cap-fix`.
-- Deployed baseline: `e77106e519d02df644089f865e1a2c9a02f6241d`, `../codex-lb-bridge-cap-repro`.
+- Main baseline: `f8ffbac2099a113fba54dfd8d77774f5bca80ffa`.
+- Deployed baseline: `e77106e519d02df644089f865e1a2c9a02f6241d`.
 
 ## Completeness, correctness, coherence
 
@@ -53,16 +53,14 @@ Early unit runs hung because newly settings-aware anonymous reacquisition reache
 
 ## Independent review
 
-Read-only review session `5f0d10fd-5c73-4c31-a2c8-ffab634c80c0`, `openai-codex/gpt-5.5`, found **no actionable findings**. The review specifically covered preregistration, prewarm, closed/reconnected sessions, the `snapshot=None` fast path, lower/unlimited/partitioned caps, cleanup, and route-test validity. The reviewer did not run tests or modify files.
-
-Private local evidence is retained under `/tmp/codex-lb-cap-*`, including `baseline-main.log`, `baseline-deployed.log`, `focused.log`, `unit-broad.log`, `route-broad.log`, `main-baseline-idle.log`, `deployed-fixed.log`, `deployed-route-broad.log`, `validation.log`, and `independent-review.jsonl`. Historical production evidence is in `/tmp/codex-lb-labs-historical-stall.log` and `/tmp/codex-lb-labs-stall-selection-evidence.log`; do not publish raw logs or private configuration.
+Independent read-only review found **no actionable findings**. The review specifically covered preregistration, prewarm, closed/reconnected sessions, the `snapshot=None` fast path, lower/unlimited/partitioned caps, cleanup, and route-test validity. The reviewer did not run tests or modify files.
 
 ## Authorized rollout plan
 
-At the final read-only check (2026-10-02 19:19 UTC), production still runs `codex-lb:beta9-candidate-e77106e5`, image ID `sha256:496fd93c85ae90d18dbf4c085a005e84035e18a021886b6e6f944ab0a7b4ff67`, with zero restarts since September 18. The original source hash remains present. Local health/readiness return 200; this does not validate warm admission.
+At the pre-rollout check, the original image passed local health and readiness. Warm admission required a separate check.
 
 1. Obtain explicit authorization for publication and a production rollout. Do not deploy current main or bundle unrelated PRs as an incident workaround. Address or explicitly assess the separate baseline reader-handoff timeout before asserting the whole bridge is healthy.
-2. Build an immutable minimal candidate from the exact deployed image/source plus this reviewed application patch. Record its image digest and verify the fixed-file hash above. The local source-only patch SHA-256 is `c4f8060a7425034ba01991bb3717cea44f67469049ce6c359ae703b9dd175aeb`; no candidate image has yet been built.
+2. Build an immutable minimal candidate from the exact deployed image/source plus this reviewed application patch. Record the image digest and verify the patched file against the reviewed source.
 3. Rehearse that image with an isolated disposable database, stub upstream, and no production volume, port, or ring identity. Repeat the warm-turn test with eight occupied leases and cap 128, lower/unlimited/inherited cases, cancellation cleanup, and account pressure returning to its starting value. Local source tests are already complete but are not an image rehearsal.
 4. Preserve the current compose/image reference and take a consistent backup through the existing deployment runbook. Verify schema expectations are unchanged. Drain active requests using the supported procedure; a single-replica rollout can interrupt long-lived connections and needs an agreed window.
 5. Switch only to the verified candidate. Validate readiness/ring membership **and** fresh/reused Responses traffic on both entry routes. Observe a representative load window for warm-only capacity retries, ownership 502s, terminal request completion, and healthy-account behavior. Do not raise caps or generate excessive live upstream load merely to test this patch.

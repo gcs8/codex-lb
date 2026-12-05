@@ -1,5 +1,5 @@
 ## Why
-Proxy-key consumers need read-only explanations without dashboard authority (gcs8/codex-lb#1).
+Proxy-key consumers need read-only explanations without dashboard authority.
 
 ## What Changes
 Add an explicitly opted-in GET summary with closed aggregates and scoped quota cohorts. No migration, new environment switch, UI, redemption flag, transport instrumentation, or upstream changes.

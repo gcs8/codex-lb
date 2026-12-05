@@ -601,7 +601,7 @@ async def test_request_logs_search_matches_email_and_error(async_client, db_setu
     async with SessionLocal() as session:
         accounts_repo = AccountsRepository(session)
         logs_repo = RequestLogsRepository(session)
-        await accounts_repo.upsert(_make_account("acc_search", "example@myemail.com"))
+        await accounts_repo.upsert(_make_account("acc_search", "example@mail.example"))
         await accounts_repo.upsert(_make_account("acc_search_ip", "ip-search@other.test"))
 
         await logs_repo.add_log(

@@ -126,15 +126,10 @@ exemplar column carries PR numbers and the incident date instead of fix SHAs.
   sets `crossAccountDispatch`, and `UpstreamRespondsTo` makes `StartStream`,
   `CompleteTurn`, and `ClaimCompletedDelivery` unreachable for that turn.
   Fixed live as PR `1638`, *never inject a cross-account previous_response_id
-  anchor*. Session-level evidence for the resulting dead-anchor loops is in
-  `memory/codex-lb-formal/incidents/2026-08-06-keepalive-window/SESSIONS_TRACE.md`
-  (sessions `a0eb3b03df19` and `33755fa72727`, durable rows `60732a9c...` and
-  `8e04f345...`, retry circuits at 10 and 7 consecutive `stream_idle_timeout`
-  failures). The `bridge_reconnect_account_swap` torn state proven in
-  `memory/codex-lb-formal/EVENT_BUGS.md` is the same account-identity hazard
-  seen from the reconnect side.
-- **`weak-conflated-timers.cfg` -> `Inv11PreResponseBudget`.** The audit in
-  `memory/codex-lb-formal/MISCLASS.md` proved the `keepalive_count=6
+  anchor*. Two sessions retried the dead anchor until they reached
+  10 and 7 consecutive `stream_idle_timeout` failures. A reconnect that swaps
+  accounts can leave the same stale anchor.
+- **`weak-conflated-timers.cfg` -> `Inv11PreResponseBudget`.** The incident showed that the `keepalive_count=6
   max_keepalive_count=6` kill is a *pre-response-start* event-queue silence
   timer worth `6 * 10s = 60s`, not the configured `stream_idle_timeout_seconds
   = 7200s` it was reported as, and that it sat below the `300s` owner-side
@@ -147,8 +142,8 @@ exemplar column carries PR numbers and the incident date instead of fix SHAs.
   derivation `min(gate_retire, stream_idle)` floored by the keepalive cadence.
   The weakening restores the single shared name and TLC produces a healthy
   pre-start wait killed under the `stream_idle` budget.
-- **`weak-unbounded-backoff.cfg` -> `TearEventuallyRecovers`.** Both wedged
-  interactive sessions in `SESSIONS_TRACE.md` looped half-open -> circuit open
+- **`weak-unbounded-backoff.cfg` -> `TearEventuallyRecovers`.** Both affected
+  interactive sessions looped half-open -> circuit open
   -> reattach for hours with growing cooldowns, and the client side answered
   with ever longer sleeps - the observed extreme being a 29-hour client retry
   gap. Cooldown expiry is a retry gate, not a dead-anchor cleanup, so nothing
@@ -160,8 +155,7 @@ exemplar column carries PR numbers and the incident date instead of fix SHAs.
   live counterpart on the recovery path: a thread-recovery stream that
   completed an output item for a response that was never created left stateful
   clients waiting and retrying instead of finishing. The unbounded
-  `event_queue.get()` proven in `memory/codex-lb-formal/EVENT_BUGS.md`
-  (candidate 1, reachable when `sse_keepalive_interval_seconds <= 0`) is the
+  `event_queue.get()` (reachable when `sse_keepalive_interval_seconds <= 0`) is the
   server-side twin of the same "no bound, no recovery" shape, and is why
   `Inv11PreResponseBudget` requires the pre-response bound to exist and stay at
   or above the keepalive cadence floor.
@@ -171,9 +165,7 @@ kills (`docker stop` grace `10s` against a committed `30s + 25s` app drain, so
 `app/main.py` bridge cleanup never ran) and a same-container restart reusing
 the bridge instance id, so the startup purge did not retire the previous
 process's rows. That is a deploy-side inequality and a durable-identity gap
-rather than a new core-protocol invariant; it is tracked in
-`memory/codex-lb-formal/incidents/2026-08-06-keepalive-window/INCIDENT.md` and
-listed under Future Work below.
+rather than a new core-protocol invariant; see Future Work below.
 
 ## Conformance Gap Modeled
 

@@ -14,4 +14,4 @@ Issue #2594 documents this exact failure and has no linked implementation. The e
 
 ## Review and limits
 
-The committed production diff and existing overflow/cancellation paths were inspected manually. The independent review service rejected the request without a substantive review; no independent approval is claimed. No deployment or external provider test is part of this PR.
+The committed production diff and existing overflow/cancellation paths were inspected manually. Independent review was incomplete. No deployment or external provider test is part of this PR.

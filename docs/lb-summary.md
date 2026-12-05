@@ -1,7 +1,7 @@
 # Read-only LB summary
 
-Owner capabilities: [key-lb-summary](https://github.com/gcs8/codex-lb/tree/ryoko/integration/openspec/specs/key-lb-summary) and
-[usage sections](https://github.com/gcs8/codex-lb/tree/ryoko/integration/openspec/specs/account-pool-usage-v1-usage).
+Owner capabilities: [key-lb-summary](https://github.com/Soju06/codex-lb/blob/907c8bf00d7195f0d1b182844061af85eabb228c/openspec/specs/key-lb-summary/spec.md) and
+[usage sections](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/account-pool-usage-v1-usage).
 
 `GET /v1/lb/summary` accepts a normal proxy API key in `Authorization: Bearer …`.
 Dashboard sessions do not authorize it. It requires an explicit `lb_summary` entry
@@ -73,7 +73,7 @@ ranges let consumers distinguish partial/stale coverage from a measured zero.
 
 ## Bounded labels and SQLite cost
 
-Plans: free, plus, pro, team, business, enterprise, edu; statuses: active,
+Plans: free, plus, prolite, pro, team, business, enterprise, edu; statuses: active,
 rate_limited, quota_exceeded, paused, reauth_required, deactivated. Tiers: auto,
 default, flex, priority, scale. Errors: stream_incomplete, server_error, overloaded,
 rate_limit_exceeded, insufficient_quota, upstream_error, timeout,

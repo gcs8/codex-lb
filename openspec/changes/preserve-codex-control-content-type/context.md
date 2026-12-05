@@ -2,10 +2,8 @@
 
 ## Evidence
 
-Request `12333565-f752-4d0f-8b3d-a3042f110a2c` from Codex Desktop 0.153.4
-reached `/v1/alpha/search` on 2026-09-07 at 04:10:59 UTC. Account selection
-succeeded, then upstream returned HTTP 400 `Unsupported content type` at
-04:11:01 UTC. The request used account-bound egress.
+A Codex Desktop request reached `/v1/alpha/search`. Account selection
+succeeded, then upstream returned HTTP 400 `Unsupported content type`. The request used account-bound egress.
 
 With a native user agent and lowercase JSON content type, the deployed control
 header construction produces both `content-type: application/json` and

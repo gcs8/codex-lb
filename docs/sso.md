@@ -105,10 +105,12 @@ Notes that matter in the middle of an incident:
 
    A policy that still has a working door is never touched, so this is not a way to relax one; if you want it open regardless, run `admin local-login enable` yourself. The install-wide two-factor requirement is left as configured, so if the install requires two-factor the account is sent straight back to enrolment on its next sign-in. Then, in this order: **enrol a fresh authenticator, and only then re-tighten the policy** from Settings → Organisation settings. Until it enrols, the account is designated but no longer qualifying, and the dashboard refuses to tighten the policy anyway.
 
-## What is not here yet
+## Native OIDC and SCIM provisioning
 
-Native OIDC (the "Continue with your provider" button, the connection wizard and its test sign-in) and SCIM provisioning are later phases. Until they ship, a company login means the reverse-proxy route above.
+In **Settings → Organisation settings**, use **Connect company sign-in** to configure your OIDC provider. Complete the test sign-in and enable the connection. Users can then select their provider on the sign-in screen. [OIDC requirements](https://github.com/Soju06/codex-lb/tree/main/openspec/changes/oidc-provider-backend/specs/identity-providers)
+
+With company sign-in enabled, open **Automatic account management** in the same settings group. Copy the SCIM base URL and issue a bearer token for your identity provider. It can provision and deactivate dashboard users through `/scim/v2/Users`. [SCIM requirements](https://github.com/Soju06/codex-lb/tree/main/openspec/changes/scim-v2-users/specs/scim-provisioning)
 
 ---
 
-*Specs: [admin-auth](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/admin-auth) · [identity-providers](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/identity-providers) · [dashboard-users](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/dashboard-users)*
+*Specs: [admin-auth](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/admin-auth) · [identity-providers](https://github.com/Soju06/codex-lb/tree/main/openspec/changes/auth-provider-abstraction/specs/identity-providers) · [dashboard-users](https://github.com/Soju06/codex-lb/tree/main/openspec/changes/manage-dashboard-users-and-invites/specs/dashboard-users)*

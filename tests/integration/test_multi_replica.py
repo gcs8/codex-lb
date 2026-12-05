@@ -300,13 +300,13 @@ async def test_audit_log_records_from_different_modules(db_session):
 
     await AuditService.log(
         "account_created",
-        actor_ip="1.2.3.4",
+        actor_ip="198.51.100.4",
         details={"name": "test"},
         request_id="req-1",
     )
     await AuditService.log(
         "api_key_created",
-        actor_ip="1.2.3.5",
+        actor_ip="198.51.100.5",
         details={"name": "key1"},
         request_id="req-2",
     )

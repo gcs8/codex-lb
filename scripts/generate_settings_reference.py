@@ -24,6 +24,7 @@ from pydantic_core import PydanticUndefined
 
 from app.core.config.settings import _REMOVED_SETTINGS, Settings
 from app.core.config.tiers import DASHBOARD_HOMES, SETTING_TIERS
+from app.core.openai.host_models import _HOST_MODEL_CANDIDATES, _IMAGE_HOST_MODEL_CANDIDATES
 from app.db.models import DashboardSettings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -363,14 +364,17 @@ def render_settings_reference() -> str:
         lines.append("")
         lines.extend(_render_section_table(names, fields))
 
+    image_hosts = ", ".join(f"`{model}`" for model in _IMAGE_HOST_MODEL_CANDIDATES)
+    probe_hosts = ", ".join(f"`{model}`" for model in _HOST_MODEL_CANDIDATES)
     lines.extend(
         [
             "",
             "## Removed",
             "",
-            "Images and default account probes choose `gpt-5.6-luna`, then `gpt-5.5`,",
-            "using registry plan visibility and suppression. If neither qualifies, they",
-            "use `gpt-5.6-luna`. Catalog visibility does not guarantee account access.",
+            f"Images try these hosts in order: {image_hosts}.",
+            f"Default account probes try {probe_hosts}, in that order. Each selects the first",
+            "unsuppressed model with registry plan visibility and falls back to the first model in that",
+            "list if none qualifies. Catalog visibility does not guarantee account access.",
             "There is no host-model setting. See the",
             "[Images spec](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/images-api-compat)",
             "and [probe spec](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/usage-refresh-policy).",
