@@ -2,7 +2,9 @@
 
 ## Purpose
 Repository automation around the Codex review merge gate: the `Codex review labels` workflow and its synchronization script keep `🤖 codex: ok` / `🤖 codex: needs work` labels faithful to current-head CI state and Codex review evidence, keep `needs rebase` faithful to confirmed merge-conflict state, and use token sourcing that stays within GitHub API quotas and degrades safely when privileged credentials are unavailable.
+
 ## Requirements
+
 ### Requirement: CI required check contexts remain stable under path filtering
 
 The CI workflow SHALL create every branch-protection-required check context for
@@ -36,7 +38,7 @@ core-navigation maximum item count together with the source file and array
 name it is read from. A dedicated `Simplicity budgets` workflow, separate from
 the main CI workflow, SHALL run `.github/scripts/check_simplicity_budgets.py`
 (stdlib-only) on pull requests (including `labeled`/`unlabeled` events),
-pushes to `main`, and `merge_group` events, and the check SHALL fail when any
+pushes to `main` and `ryoko/integration`, and `merge_group` events, and the check SHALL fail when any
 measured value exceeds its budget. Budget increases are made by editing
 `.github/simplicity-budgets.toml`, which keeps every exceedance a reviewable
 diff (see the `contribution-simplicity` capability for the governing
@@ -174,7 +176,7 @@ body-only edit could then mint passing checks for a red or untested head.
 
 ### Requirement: CI strictly validates changed active OpenSpec folders
 
-The required OpenSpec CI job MUST retain canonical capability validation and MUST strictly validate each surviving active change folder touched by the event diff. Pull requests MUST compare their head against its merge base with the event's target commit. Pushes MUST compare the event's before and after commits; merge queue events MUST compare their base and head commits. Missing or invalid comparison history MUST fail the job. A new branch push without a before commit MUST consider every tracked path at its head.
+The required OpenSpec CI job MUST retain canonical capability validation and MUST strictly validate each surviving active change folder touched by the event diff. Pull requests MUST compare their head against its merge base with the event's target commit. Pushes MUST compare the event's before and after commits when the before commit is available. For a push with an unavailable previous tip, the gate MUST compare the after commit with its first parent and MUST fail explicitly if that parent is also unavailable. A new branch push with an all-zero before SHA MUST consider every tracked path at its head. Merge queue events MUST compare their base and head commits. Missing comparison history for a pull request or merge queue event MUST fail the job.
 
 Changed paths MUST include both sides of renames and deleted files. Each surviving immediate folder under `openspec/changes/` MUST be validated once, except `archive`. Fully deleted folders and archived changes MUST be skipped. Unrelated active changes MUST NOT affect this validation. A strict validation failure MUST fail the required job.
 
@@ -197,10 +199,34 @@ Changed paths MUST include both sides of renames and deleted files. Each survivi
 
 #### Scenario: Missing comparison commit
 
-- **WHEN** the event's comparison commit cannot be resolved
+- **WHEN** neither the previous push tip nor the event head's first parent can be resolved
 - **THEN** validation fails instead of reporting no changed folders
 
 #### Scenario: Push or merge queue event
 
 - **WHEN** a push or merge queue event touches an active change
 - **THEN** the folder is strictly validated using the event's commit range
+
+#### Scenario: Push after history is rewritten
+
+- **GIVEN** the push's previous tip is absent from the checkout
+- **WHEN** the event head's first parent is available
+- **THEN** surviving active changes in that parent-to-head diff are strictly validated
+
+### Requirement: Upstream jobs run only in the upstream repository
+
+Every job in the beta preparation, Release Please, and stale-item workflows, together with the documentation deploy job, MUST require the upstream repository identity in addition to its event and ref conditions. The documentation build job MUST remain unguarded so forks continue to validate documentation builds.
+
+#### Scenario: A fork receives a matching event
+
+- **WHEN** a matching workflow event occurs in a fork
+- **THEN** GitHub Actions skips every job in the beta preparation, Release Please, and stale-item workflows as well as the documentation deploy job, while still running the documentation build check
+
+### Requirement: Rust inputs select the jobs that consume them
+
+Changes to the root Cargo manifest, lockfile, Rust toolchain file or any file under `crates/` MUST select Docker, backend and Rust CI. Changes to `tests/integration/test_native_websocket_events.py` MUST select Rust CI.
+
+#### Scenario: A pull request changes only the toolchain
+
+- **WHEN** the changed-area detector receives only `rust-toolchain.toml`
+- **THEN** it selects Docker, backend and Rust CI

@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / ".github/scripts/validate_changed_openspec.py"
 
 
@@ -134,6 +136,7 @@ def test_missing_history_fails_without_validating_unrelated_changes(tmp_path: Pa
     repo = setup_repo(tmp_path)
     result = run_gate(repo, "push", {"before": "a" * 40, "after": git(repo, "rev-parse", "HEAD")})
     assert result.returncode != 0
+    assert "previous tip and first parent are both unavailable" in result.stderr
     assert "VALIDATE " not in result.stdout
 
 
@@ -155,3 +158,22 @@ def test_option_like_folder_is_a_positional_change_name(tmp_path: Path) -> None:
     result = run_gate(repo, "push", {"before": base, "after": head})
     assert result.returncode == 0, result.stderr
     assert "--type change --strict --no-interactive -- --help" in result.stdout
+
+
+@pytest.mark.parametrize("before", [None, "a" * 40])
+def test_push_without_previous_tip_compares_event_head_to_parent(tmp_path: Path, before: str | None) -> None:
+    repo = setup_repo(tmp_path)
+    change(repo, "pushed-change")
+    head = commit(repo)
+    change(repo, "later-change")
+    commit(repo)
+    event = {"after": head}
+    if before is not None:
+        event["before"] = before
+
+    result = run_gate(repo, "push", event)
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split(" -- ")[1] for line in result.stdout.splitlines() if line.startswith("VALIDATE ")] == [
+        "pushed-change"
+    ]
