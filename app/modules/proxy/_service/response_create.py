@@ -22,8 +22,6 @@ from app.core.clients.proxy import (
     _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE,
     CODEX_INSTALLATION_ID_HEADER,
     UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
-    ImageFetchSession,
-    ProxyResponseError,
     _agent_control_tool_output_occurrences,
     _finalize_responses_lite_reasoning_context,
     _historical_agent_control_output_occurrences,
