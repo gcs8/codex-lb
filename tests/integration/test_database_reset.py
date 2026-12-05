@@ -35,3 +35,31 @@ async def test_reset_restores_seed_rows_and_identity(db_setup, schema_change):
         if schema_change == "ledger":
             await session.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
         await session.commit()
+
+
+def test_sqlite_template_restore_tolerates_open_wal_handle(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from tests.conftest import _restore_sqlite_template
+
+    template = tmp_path / "template.db"
+    target = tmp_path / "target.db"
+    with closing(sqlite3.connect(template)) as src:
+        src.execute("PRAGMA journal_mode=WAL")
+        src.execute("CREATE TABLE sentinels (name TEXT PRIMARY KEY, value TEXT)")
+        src.commit()
+    with closing(sqlite3.connect(target)) as dst:
+        dst.execute("PRAGMA journal_mode=WAL")
+        dst.execute("CREATE TABLE sentinels (name TEXT PRIMARY KEY, value TEXT)")
+        dst.execute("INSERT INTO sentinels VALUES ('key', 'stale')")
+        dst.commit()
+
+    with closing(sqlite3.connect(target)) as dangling:
+        assert dangling.execute("SELECT value FROM sentinels").fetchall() == [("stale",)]
+        _restore_sqlite_template(template, target)
+
+    with closing(sqlite3.connect(target)) as fresh:
+        assert fresh.execute("SELECT value FROM sentinels").fetchall() == []
+        fresh.execute("INSERT INTO sentinels VALUES ('key', 'current')")
+        fresh.commit()

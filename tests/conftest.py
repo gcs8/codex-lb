@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import os
-import shutil
+import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -205,14 +206,24 @@ def _reset_postgres(conn: Connection, baseline: list) -> None:
     _seed_test_schema(conn)
 
 
+def _restore_sqlite_template(template: Path, target: Path) -> None:
+    # Copy pages through SQLite's online backup API instead of unlinking
+    # -wal/-shm and overwriting the file in place: a TestClient worker thread
+    # from a previous test can still be closing an open WAL handle, and
+    # unlinking WAL/SHM under an open handle triggers SQLITE_IOERR.
+    with (
+        closing(sqlite3.connect(f"file:{template}?mode=ro", uri=True)) as src,
+        closing(sqlite3.connect(str(target), timeout=30.0)) as dst,
+    ):
+        src.backup(dst)
+
+
 @pytest_asyncio.fixture
 async def _reset_db_state(_test_db_template, _postgres_schema):
     if not await close_db():
         raise RuntimeError("Database teardown did not drain before test reset")
     if _test_db_template is not None:
-        for suffix in ("-wal", "-shm", "-journal"):
-            TEST_DB_PATH.with_name(TEST_DB_PATH.name + suffix).unlink(missing_ok=True)
-        shutil.copyfile(_test_db_template, TEST_DB_PATH)
+        _restore_sqlite_template(_test_db_template, TEST_DB_PATH)
     else:
         async with engine.begin() as conn:
             if _postgres_schema is None:
