@@ -62,8 +62,6 @@ def _event_payload_size(item: object) -> int:
     """Queued payload bytes of one helper event: its base64 ``data`` (ASCII, so
     the string length is the byte length) or UTF-8 SSE text and type metadata."""
     if isinstance(item, NativeWebSocketMessage):
-        text_bytes = len(item.text.encode("utf-8")) if item.text is not None else 0
-        copies = 2 if item.responses_interpreted else 1
         metadata_bytes = len(item.event_type.encode("utf-8")) if item.event_type is not None else 0
         if item.routing is not None:
             if item.routing.payload_response_id is not None:
@@ -72,7 +70,7 @@ def _event_payload_size(item: object) -> int:
                 metadata_bytes += len(str(item.routing.sequence_number))
         if item.close_reason is not None:
             metadata_bytes += len(item.close_reason.encode("utf-8"))
-        return copies * text_bytes + (len(item.data) if item.data is not None else 0) + metadata_bytes
+        return item.body_bytes() + metadata_bytes
     if not isinstance(item, dict):
         return 0
     data = item.get("data")
@@ -114,17 +112,22 @@ class _ByteBoundedQueue[T](asyncio.Queue[T]):
         # zero-byte event (``end``/``error``/``cancelled`` or a failure object)
         # is always accepted as long as the event cap has room so a complete
         # response is never discarded at the boundary. An event arriving at an
-        # empty HTTP queue is accepted (the SSE size cap bounds it separately).
-        # Decoded WebSocket queues disable that allowance to enforce their
-        # byte budget even for a single message.
+        # empty helper event queue is accepted (the transport bounds it
+        # separately). A lone decoded Responses frame can exceed the budget
+        # only by its metadata, and its entire size counts until it drains.
         size = _event_payload_size(item)
-        if (
-            size
-            and self.queued_bytes + size > self._max_bytes
-            and (not self._allow_large_first_event or not self.empty())
-        ):
+        if size and self.queued_bytes + size > self._max_bytes and not (self.empty() and self._fits_empty_queue(item)):
             raise asyncio.QueueFull
         super().put_nowait(item)
+
+    def _fits_empty_queue(self, item: T) -> bool:
+        if self._allow_large_first_event:
+            return True
+        return (
+            isinstance(item, NativeWebSocketMessage)
+            and item.responses_interpreted
+            and item.body_bytes() <= self._max_bytes
+        )
 
     def _put(self, item: T) -> None:
         super()._put(item)
@@ -230,6 +233,11 @@ class NativeWebSocketMessage:
     event_type: str | None = None
     payload: dict[str, JsonValue] | None = None
     routing: NativeWebSocketRoutingMetadata | None = None
+
+    def body_bytes(self) -> int:
+        text_bytes = len(self.text.encode("utf-8")) if self.text is not None else 0
+        copies = 2 if self.responses_interpreted else 1
+        return copies * text_bytes + (len(self.data) if self.data is not None else 0)
 
 
 class NativeEgressClient(Protocol):

@@ -12,6 +12,7 @@ from app.core.clients.native_egress import (
     NativeEgressWebSocket,
     SubprocessNativeEgressClient,
 )
+from app.core.clients.proxy import MAX_SSE_EVENT_BYTES
 from app.core.clients.proxy_websocket import NativeUpstreamWebSocket, is_account_neutral_websocket_error_code
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio, pytest.mark.timeout(10)]
@@ -66,6 +67,62 @@ async def test_native_large_frames_enforce_byte_budget():
     with pytest.raises(NativeEgressTransportError) as error:
         await ws.receive()
     assert error.value.failure_phase == "consumer_backpressure"
+    owner._abort_request.assert_awaited_once()
+
+
+def interpreted_event(text_bytes: int) -> dict[str, object]:
+    event_type = "response.output_text.delta"
+    prefix = f'{{"type":"{event_type}","response_id":"r","sequence_number":1,"delta":"'
+    suffix = '"}'
+    padding_bytes = text_bytes - len((prefix + "é" + suffix).encode("utf-8"))
+    delta = "é" + "x" * padding_bytes
+    return {
+        "type": "websocket_responses_text",
+        "text": prefix + delta + suffix,
+        "event_type": event_type,
+        "payload": {"type": event_type, "response_id": "r", "sequence_number": 1, "delta": delta},
+        "payload_response_id": "r",
+        "sequence_number": 1,
+    }
+
+
+async def test_native_max_size_interpreted_frame_is_delivered_on_empty_queue():
+    ws, events, owner = socket()
+    event = interpreted_event(MAX_SSE_EVENT_BYTES)
+    events.put_nowait(event)
+    events.put_nowait({"type": "websocket_close", "code": 1000})
+    await ws._pump_task
+    upstream = NativeUpstreamWebSocket(ws)
+    frame = await upstream.receive()
+    assert frame.kind == "text"
+    assert frame.responses_interpreted
+    assert frame.text == event["text"]
+    assert frame.payload == event["payload"]
+    assert frame.routing is not None and frame.routing.payload_response_id == "r"
+    assert (await upstream.receive()).kind == "close"
+    owner._abort_request.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "frame_sizes",
+    [
+        pytest.param((MAX_SSE_EVENT_BYTES, 1), id="next-frame"),
+        pytest.param((MAX_SSE_EVENT_BYTES - 1, 1), id="buffered-metadata-counts"),
+        pytest.param((1, MAX_SSE_EVENT_BYTES), id="queue-already-occupied"),
+        pytest.param((MAX_SSE_EVENT_BYTES + 1,), id="text-exceeds-budget"),
+    ],
+)
+async def test_native_interpreted_frame_byte_budget(frame_sizes: tuple[int, ...]):
+    ws, events, owner = socket()
+    for size in frame_sizes:
+        if size == 1:
+            events.put_nowait({"type": "websocket_text", "text": "x"})
+        else:
+            events.put_nowait(interpreted_event(size))
+    events.put_nowait({"type": "websocket_close", "code": 1000})
+    await ws._pump_task
+    error = await NativeUpstreamWebSocket(ws).receive()
+    assert error.error_code == "upstream_consumer_backpressure"
     owner._abort_request.assert_awaited_once()
 
 
