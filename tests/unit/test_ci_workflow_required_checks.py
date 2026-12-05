@@ -1,5 +1,8 @@
 import re
+import tomllib
 from pathlib import Path
+
+import yaml
 
 CI_WORKFLOW = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
 
@@ -195,3 +198,36 @@ def test_fork_build_branch_push_runs_full_suite_without_cancellation() -> None:
     assert (
         "group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/ryoko/integration' && github.sha || github.ref }}"
     ) in concurrency_block
+
+
+def test_upstream_workflows_guard_every_job_and_preserve_event_conditions() -> None:
+    upstream = "github.repository == 'Soju06/codex-lb'"
+    conditions = {
+        "prepare-beta-release": {
+            "sync-beta-release-pr": upstream
+            + " && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')",
+        },
+        "release-please": {"release-please": upstream},
+        "docs": {
+            "build": upstream,
+            "deploy": upstream + " && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'",
+        },
+        "stale": {"stale": upstream},
+    }
+    for name, expected in conditions.items():
+        workflow = yaml.safe_load(CI_WORKFLOW.with_name(f"{name}.yml").read_text())
+        assert {job: config.get("if") for job, config in workflow["jobs"].items()} == expected, name
+
+
+def test_simplicity_budgets_run_on_both_build_branches() -> None:
+    workflow = yaml.load(CI_WORKFLOW.with_name("simplicity-budgets.yml").read_text(), Loader=yaml.BaseLoader)
+    assert set(workflow["on"]["push"]["branches"]) == {"main", "ryoko/integration"}
+
+
+def test_cargo_deny_exception_tracks_pinned_hyper() -> None:
+    root = CI_WORKFLOW.parents[2]
+    manifest = tomllib.loads((root / "Cargo.toml").read_text())
+    advisories = tomllib.loads((root / "deny.toml").read_text())["advisories"]
+    pinned = manifest["workspace"]["dependencies"]["hyper"] == "=1.8.1"
+    assert ("RUSTSEC-2026-0441" in advisories.get("ignore", [])) == pinned
+    assert advisories["yanked"] == "deny"

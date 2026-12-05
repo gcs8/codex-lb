@@ -1,6 +1,8 @@
 [advisories]
 version = 2
 yanked = "deny"
+# hyper 1.8.1 pulls in unmaintained pin-utils 0.1.0. Remove after upgrading hyper past 1.8.1.
+ignore = ["RUSTSEC-2026-0441"]
 
 [bans]
 multiple-versions = "warn"

@@ -92,6 +92,7 @@ def test_detect_changed_areas_falls_back_to_full_suite_after_github_outage(monke
     [
         "Cargo.toml",
         "Cargo.lock",
+        "rust-toolchain.toml",
         "crates/codex-lb-protocol/src/lib.rs",
         "crates/codex-lb-protocol/tests/fixtures/handshake-v1.json",
         "Dockerfile",
@@ -113,6 +114,7 @@ def test_native_packaging_paths_trigger_the_backend_suite(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
+        "tests/integration/test_native_websocket_events.py",
         "app/core/clients/codex.py",
         "app/core/clients/http.py",
         "app/core/clients/proxy.py",
@@ -129,3 +131,17 @@ def test_native_routed_python_paths_trigger_rust_probe(path: str) -> None:
     detect_changed_areas = _load_script_module("detect_changed_areas")
 
     assert detect_changed_areas._matches(path, detect_changed_areas.FILTERS["rust"])
+
+
+@pytest.mark.parametrize("path", ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/worker/src/lib.rs"])
+def test_rust_workspace_paths_trigger_docker_build(path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    detect_changed_areas = _load_script_module("detect_changed_areas")
+    event = tmp_path / "event.json"
+    event.write_text('{"pull_request": {"url": "https://api.github.test/prs/1"}}')
+    output = tmp_path / "outputs"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(detect_changed_areas, "request_json", lambda url: ([{"filename": path}], None))
+
+    assert detect_changed_areas.main() == 0
+    assert {"docker=true", "backend=true", "rust=true"} <= set(output.read_text().splitlines())
