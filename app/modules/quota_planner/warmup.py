@@ -18,6 +18,7 @@ from app.core.crypto import TokenEncryptor
 from app.core.openai.parsing import parse_sse_event
 from app.core.openai.requests import ResponsesRequest
 from app.core.resilience.toggles import bind_resilience_toggles
+from app.core.upstream_proxy import resolve_upstream_route
 from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountStatus, DashboardSettings, QuotaPlannerDecision
@@ -605,12 +606,17 @@ class QuotaWarmupService:
         # C2-3 resilience toggles: background probe, no request snapshot to
         # inherit; take one here so the breaker gate follows the dashboard.
         bind_resilience_toggles(await get_settings_cache().get())
+        route = await resolve_upstream_route(
+            self._session, account_id=account.id, operation="quota_warmup", encryptor=self._encryptor
+        )
         async for event_block in stream_responses(
             payload,
             headers,
             access_token,
             upstream_account_id,
             raise_for_status=True,
+            route=route,
+            allow_direct_egress=route is None,
             # The probe's own live signals must not pre-write fresh usage
             # rows: _record_warmup_effect measures the post-probe window via
             # its controlled refresh, which would otherwise skip as fresh

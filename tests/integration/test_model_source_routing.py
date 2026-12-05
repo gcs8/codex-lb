@@ -17,7 +17,7 @@ from app.core.clients import http as http_module
 from app.core.clients.http import get_http_client
 from app.core.utils.sse import parse_sse_data_json
 from app.core.utils.time import utcnow
-from app.db.models import ApiKeyUsageReservation, RequestLog
+from app.db.models import ApiKeyUsageReservation, ModelSource, RequestLog
 from app.db.session import SessionLocal
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import ApiKeyData, ApiKeysService, ApiKeyUsageReservationData
@@ -4503,3 +4503,94 @@ async def test_direct_source_routing_forwards_only_constructed_headers(async_cli
     assert_source_saw_only_constructed_headers(seen_headers[0], source_token="token-header-proof")
     assert "client_metadata" not in seen_bodies[0]
     assert "stream_options" not in seen_bodies[0]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://source.test/v1?",
+        "https://source.test/v1#",
+        "https://reader@source.test",
+        "ftp://source.test",
+        "https://[source.test",
+        "https://source.test:invalid",
+    ],
+)
+async def test_model_source_base_url_is_validated_on_create_and_update(async_client, url):
+    payload = {"name": "source", "baseUrl": url, "models": [{"model": "source-model"}]}
+    response = await async_client.post("/api/model-sources/", json=payload)
+    assert response.status_code == 400
+    source = await _create_model_source(
+        async_client, name="source", model="source-model", base_url="https://source.test/v1"
+    )
+    response = await async_client.patch(f"/api/model-sources/{source}", json={"baseUrl": url})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_model_source_payload"
+
+
+async def test_forwarding_validates_previously_saved_base_url(async_client, source_upstream):
+    received = []
+
+    async def respond(request):
+        received.append(request.path)
+        return _embedding_success_response("source-model")
+
+    base = await source_upstream(respond)
+    source_id = await _create_model_source(
+        async_client, name="source", model="source-model", base_url=base, supports_embeddings=True
+    )
+    async with SessionLocal() as session:
+        source = await session.get(ModelSource, source_id)
+        assert source is not None
+        source.base_url = f"{base}?"
+        await session.commit()
+
+    response = await async_client.post("/v1/embeddings", json={"model": "source-model", "input": "request"})
+    assert received == []
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "model_source_unreachable"
+
+
+@pytest.mark.parametrize(
+    "endpoint, streaming",
+    [
+        ("embeddings", False),
+        ("audio/transcriptions", False),
+        ("responses", False),
+        ("responses", True),
+        ("chat/completions", False),
+        ("chat/completions", True),
+    ],
+)
+async def test_source_forwarding_stops_at_redirect(async_client, source_upstream, endpoint, streaming):
+    calls = []
+
+    async def source(request):
+        calls.append(request.path)
+        return web.Response(status=307, headers={"Location": "/complete"}) if len(calls) == 1 else web.json_response({})
+
+    base = await source_upstream(source)
+    model = "source-model"
+    await _create_model_source(
+        async_client,
+        name="source",
+        model=model,
+        base_url=base,
+        supports_responses=True,
+        supports_audio_transcriptions=True,
+        supports_embeddings=True,
+    )
+    if endpoint == "audio/transcriptions":
+        response = await async_client.post(
+            f"/v1/{endpoint}", data={"model": model}, files={"file": ("audio.wav", b"audio", "audio/wav")}
+        )
+    else:
+        payload = {"model": model, "input": "request"}
+        if endpoint != "embeddings":
+            payload["stream"] = streaming
+        if endpoint == "chat/completions":
+            payload.pop("input")
+            payload["messages"] = [{"role": "user", "content": "request"}]
+        response = await async_client.post(f"/v1/{endpoint}", json=payload)
+    assert calls == [f"/v1/{endpoint}"]
+    assert response.status_code == 502

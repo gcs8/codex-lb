@@ -21,7 +21,8 @@ def _request(service: object) -> Request:
     return Request(
         {
             "type": "http",
-            "client": ("127.0.0.1", 50000),
+            "client": ("192.0.2.8", 50000),
+            "_codex_lb_raw_socket_peer": ("127.0.0.1", 50000),
             "headers": [],
             "app": SimpleNamespace(state=SimpleNamespace(proxy_service=service)),
         }

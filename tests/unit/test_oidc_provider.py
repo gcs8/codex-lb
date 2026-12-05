@@ -843,3 +843,92 @@ async def test_basic_authentication_is_used_when_the_identity_provider_asks_for_
     [exchange] = idp.token_requests()
     assert exchange.headers["Authorization"].startswith("Basic ")
     assert "client_secret" not in exchange.data
+
+
+@pytest.mark.parametrize("address", [0x64400001, 0xE0000001, 0xC0000201])
+async def test_oidc_metadata_and_exchange_require_public_dns_results(monkeypatch, idp, address):
+    import asyncio
+    import socket
+    from ipaddress import IPv4Address
+    from unittest.mock import AsyncMock
+
+    from app.core.auth.providers import oidc
+    from app.core.utils.public_ip import resolve_global_ips
+
+    config = _config()
+    metadata = await fetch_metadata(config)
+    idp.requests.clear()
+    dns = AsyncMock(
+        return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (str(IPv4Address(ip)), 443))
+            for ip in [0x08080808, address]
+        ]
+    )
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
+    monkeypatch.setattr(oidc, "resolve_global_ips", resolve_global_ips)
+    with pytest.raises(OidcMetadataError):
+        await fetch_metadata(config)
+    with pytest.raises(oidc.OidcExchangeError):
+        await get_oidc_provider()._exchange(
+            config=config, metadata=metadata, code="code", code_verifier="verifier", redirect_uri=config.redirect_uri
+        )
+    assert dns.await_count == 2
+    assert idp.requests == []
+
+
+@pytest.mark.parametrize("tls_ready", [True, False])
+async def test_oidc_socks_tunnel_preserves_validated_address_and_tls_name(monkeypatch, tls_ready):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import aiohttp
+    from yarl import URL
+
+    from app.core.clients import oidc as transport
+
+    sock = Mock()
+    connect = AsyncMock(return_value=sock)
+    settings = SimpleNamespace(upstream_websocket_proxy_env=lambda: {"SOCKS_PROXY": "socks5://proxy.test:1080"})
+    monkeypatch.setattr(transport, "get_settings", lambda: settings)
+    monkeypatch.setattr(transport.Proxy, "from_url", lambda url: SimpleNamespace(connect=connect))
+    protocol = Mock()
+    start_tls = AsyncMock(return_value=(Mock(), protocol))
+    if not tls_ready:
+        start_tls.side_effect = OSError("TLS unavailable")
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "create_connection", start_tls)
+    async with transport.oidc_http_session("https://idp.test:8443") as session:
+        request = aiohttp.ClientRequest("GET", URL("https://192.0.2.1:8443"), loop=loop, server_hostname="idp.test")
+        connector = session.connector
+        assert isinstance(connector, transport._OidcSocksConnector)
+        connection = connector._create_connection(request, [], aiohttp.ClientTimeout(total=5))
+        if tls_ready:
+            assert await connection is protocol
+        else:
+            with pytest.raises(OSError):
+                await connection
+            sock.close.assert_called_once()
+        connect.assert_awaited_once_with("192.0.2.1", 8443, timeout=5)
+        assert start_tls.await_args is not None
+        assert start_tls.await_args.kwargs["server_hostname"] == "idp.test"
+        assert start_tls.await_args.kwargs["ssl"].check_hostname
+
+
+async def test_oidc_http_proxy_selection_uses_original_authority(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from yarl import URL
+
+    from app.core.clients import oidc as transport
+
+    original = "https://idp.test:8443/token"
+    settings = SimpleNamespace(upstream_websocket_proxy_env=lambda: {})
+    monkeypatch.setattr(transport, "get_settings", lambda: settings)
+    lookup = Mock(return_value=(URL("http://proxy.test:8080"), None))
+    monkeypatch.setattr(transport, "get_env_proxy_for_url", lookup)
+    async with transport.oidc_http_session(original) as session:
+        assert session.trust_env is False
+        assert session._default_proxy == URL("http://proxy.test:8080")
+    lookup.assert_called_once_with(URL(original))

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import AsyncExitStack
 from datetime import datetime, timedelta, timezone
 from typing import cast
 from uuid import uuid4
@@ -22,6 +23,7 @@ from app.core.auth import (
 from app.core.auth.api_key_cache import get_api_key_cache
 from app.core.auth.refresh import RefreshError
 from app.core.cache.invalidation import NAMESPACE_API_KEY, get_cache_invalidation_poller
+from app.core.clients.codex import CodexClient, CodexTransportError, create_codex_session, release_codex_response
 from app.core.clients.http import lease_http_session
 from app.core.clients.usage import (
     ConsumeRateLimitResetCreditResponse,
@@ -289,7 +291,7 @@ class AccountsService:
 
     async def _fetch_usage_payload_for_reset_credits(self, account: Account) -> UsagePayload:
         access_token = self._encryptor.decrypt(account.access_token_encrypted)
-        route = await self._resolve_usage_reset_credit_route(account, operation="usage_reset_credits_read")
+        route = await self._resolve_account_route(account, operation="usage_reset_credits_read")
         try:
             return await fetch_usage(
                 access_token=access_token,
@@ -309,7 +311,7 @@ class AccountsService:
             if not account.chatgpt_account_id:
                 raise AccountUsageResetCreditsUnavailableError("Account is missing ChatGPT account identity") from exc
             access_token = self._encryptor.decrypt(account.access_token_encrypted)
-            retry_route = await self._resolve_usage_reset_credit_route(account, operation="usage_reset_credits_read")
+            retry_route = await self._resolve_account_route(account, operation="usage_reset_credits_read")
             return await fetch_usage(
                 access_token=access_token,
                 account_id=account.chatgpt_account_id,
@@ -381,7 +383,7 @@ class AccountsService:
             raise AccountUsageResetConsumeUnavailableError("Account is missing ChatGPT account identity")
         effective_redeem_request_id = redeem_request_id or str(uuid4())
         access_token = self._encryptor.decrypt(account.access_token_encrypted)
-        route = await self._resolve_usage_reset_credit_route(account, operation="usage_reset_credits_consume")
+        route = await self._resolve_account_route(account, operation="usage_reset_credits_consume")
         try:
             response = await consume_rate_limit_reset_credit(
                 access_token=access_token,
@@ -403,7 +405,7 @@ class AccountsService:
             if not account.chatgpt_account_id:
                 raise AccountUsageResetConsumeUnavailableError("Account is missing ChatGPT account identity") from exc
             access_token = self._encryptor.decrypt(account.access_token_encrypted)
-            retry_route = await self._resolve_usage_reset_credit_route(account, operation="usage_reset_credits_consume")
+            retry_route = await self._resolve_account_route(account, operation="usage_reset_credits_consume")
             response = await consume_rate_limit_reset_credit(
                 access_token=access_token,
                 account_id=account.chatgpt_account_id,
@@ -413,7 +415,7 @@ class AccountsService:
             )
             return response, account
 
-    async def _resolve_usage_reset_credit_route(
+    async def _resolve_account_route(
         self,
         account: Account,
         *,
@@ -734,7 +736,9 @@ class AccountsService:
 
         access_token = self._encryptor.decrypt(probe_account.access_token_encrypted)
         probe_model = model or resolve_default_host_model()
+        route = await self._resolve_account_route(probe_account, operation="account_probe")
         probe_status = await self._send_probe_request(
+            route=route,
             access_token=access_token,
             chatgpt_account_id=probe_account.chatgpt_account_id,
             model=probe_model,
@@ -783,6 +787,7 @@ class AccountsService:
         access_token: str,
         chatgpt_account_id: str | None,
         model: str,
+        route: ResolvedUpstreamRoute | None,
     ) -> int:
         settings = get_settings()
         base = settings.upstream_base_url.rstrip("/")
@@ -813,12 +818,30 @@ class AccountsService:
             sock_connect=PROBE_CONNECT_TIMEOUT_SECONDS,
         )
         try:
+            if route is not None:
+                async with AsyncExitStack() as cleanup:
+                    client = CodexClient(create_codex_session())
+                    cleanup.push_async_callback(client.close)
+                    response = await client.request(
+                        "POST",
+                        url,
+                        route=route,
+                        headers=headers,
+                        json=body,
+                        timeout=timeout,
+                        buffer_response=False,
+                        allow_redirects=False,
+                    )
+                    cleanup.push_async_callback(release_codex_response, response)
+                    return response.status
             async with lease_http_session() as session:
-                async with session.post(url, headers=headers, json=body, timeout=timeout) as resp:
+                async with session.post(
+                    url, headers=headers, json=body, timeout=timeout, allow_redirects=False
+                ) as resp:
                     # Initiating the request is enough to wake the upstream
                     # rate-limiter; we do not consume the SSE body.
                     return resp.status
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (aiohttp.ClientError, asyncio.TimeoutError, CodexTransportError) as exc:
             logger.warning(
                 "Probe upstream request failed account=%s error=%s",
                 chatgpt_account_id,

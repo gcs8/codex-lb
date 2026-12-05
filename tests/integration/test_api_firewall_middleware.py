@@ -89,8 +89,30 @@ async def test_firewall_middleware_does_not_restrict_dashboard_routes(async_clie
 
 @pytest.mark.asyncio
 async def test_firewall_middleware_does_not_restrict_codex_usage_route(async_client):
-    add_response = await async_client.post("/api/firewall/ips", json={"ipAddress": "203.0.113.7"})
+    add_response = await async_client.post("/api/firewall/ips", json={"ipAddress": "127.0.0.1"})
     assert add_response.status_code == 200
 
     response = await async_client.get("/api/codex/usage")
     assert response.status_code == 401
+
+
+@pytest.mark.parametrize("root", ["", "/mounted"])
+async def test_proxy_http_allowlist_uses_mount_relative_routes(app_instance, root):
+    from httpx import ASGITransport, AsyncClient
+
+    await _add_firewall_ip("203.0.113.7")
+    async with AsyncClient(
+        transport=ASGITransport(app=app_instance, root_path=root), base_url="http://lb.test"
+    ) as client:
+        for method, path in [
+            ("GET", "/v1/models"),
+            ("GET", "/backend-api/codex/models"),
+            ("POST", "/backend-api/transcribe"),
+            ("POST", "/backend-api/files"),
+            ("GET", "/backend-api/wham/agent-identities/jwks"),
+            ("GET", "/api/codex/usage/"),
+            ("POST", "/api/codex/rate-limit-reset-credits/consume/"),
+        ]:
+            response = await client.request(method, root + path)
+            assert response.status_code == 403, path
+            assert response.json()["error"]["code"] == "ip_forbidden", path

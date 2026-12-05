@@ -1503,3 +1503,44 @@ async def test_quota_planner_warm_now_rate_limited_api_key_is_skipped(monkeypatc
 
     assert result.status == "skipped"
     assert result.reason.startswith("api_key_rate_limit_exceeded:")
+
+
+@pytest.mark.parametrize("mode", ["bound", "direct", "unavailable"])
+async def test_warmup_probe_requires_an_account_route_decision(monkeypatch, db_setup, mode):
+    from unittest.mock import AsyncMock
+
+    from app.core.upstream_proxy import UpstreamProxyRouteError
+    from app.core.upstream_proxy.types import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+    from app.modules.quota_planner import warmup
+
+    route = (
+        ResolvedUpstreamRoute("account_bound", "pool", ResolvedProxyEndpoint("ep", "https", "proxy.test", 443))
+        if mode == "bound"
+        else None
+    )
+    resolve = AsyncMock(return_value=route)
+    if mode == "unavailable":
+        resolve.side_effect = UpstreamProxyRouteError("default_pool_unconfigured")
+    monkeypatch.setattr(warmup, "resolve_upstream_route", resolve)
+    calls = []
+
+    async def stream(*args, **kwargs):
+        calls.append(kwargs)
+        yield ""
+
+    monkeypatch.setattr(warmup, "stream_responses", stream)
+    async with SessionLocal() as session:
+        service = QuotaWarmupService(session)
+        account = Account(id="bound", access_token_encrypted=TokenEncryptor().encrypt("access"))
+        probe = service._send_warmup_probe(account=account, model="model", request_id="warmup")
+        if mode == "unavailable":
+            with pytest.raises(UpstreamProxyRouteError):
+                await probe
+            assert calls == []
+        else:
+            await probe
+            assert len(calls) == 1
+            assert calls[0]["route"] is route
+            assert calls[0]["allow_direct_egress"] is (mode == "direct")
+        assert resolve.await_args is not None
+        assert resolve.await_args.kwargs["account_id"] == account.id

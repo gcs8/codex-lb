@@ -305,6 +305,8 @@ async def probe_account(
     requested_model = body.model if body is not None else None
     try:
         result = await context.service.probe_account(account_id, model=requested_model)
+    except UpstreamProxyRouteError as exc:
+        raise DashboardUpstreamError("Account probe route unavailable", code="upstream_proxy_unavailable") from exc
     except AccountNotProbableError as exc:
         raise DashboardConflictError(str(exc), code="account_not_probable") from exc
     except RefreshError as exc:

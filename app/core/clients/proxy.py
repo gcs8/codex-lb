@@ -5,12 +5,10 @@ import base64
 import contextlib
 import contextvars
 import hashlib
-import ipaddress
 import json
 import logging
 import os
 import re
-import socket
 import time
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -112,6 +110,9 @@ from app.core.usage.live_hub import publish_live_usage
 from app.core.usage.live_snapshots import EVENT_MARKER, parse_rate_limit_event_text, parse_rate_limit_headers
 from app.core.utils.json_guards import is_json_mapping
 from app.core.utils.proxy_env import resolve_http_proxy_from_env
+from app.core.utils.public_ip import is_disallowed_ip as _is_disallowed_ip
+from app.core.utils.public_ip import parse_ip_literal as _parse_ip_literal
+from app.core.utils.public_ip import resolve_global_ips as _resolve_global_ips
 from app.core.utils.request_id import get_request_id
 from app.core.utils.shared_future import _await_cleanup_deferring_cancellation, _await_task_deferring_cancellation
 from app.core.utils.sse import (
@@ -223,6 +224,7 @@ _SSE_READ_CHUNK_SIZE = 16 * 1024
 # Longest separator is 4 bytes; a separator can straddle a chunk boundary by
 # at most 3 bytes, so rescans back up this far into already-scanned bytes.
 _SSE_SEPARATOR_OVERLAP = 3
+_IMAGE_INLINE_MAX_URLS = 8
 _IMAGE_INLINE_MAX_BYTES = 8 * 1024 * 1024
 _IMAGE_INLINE_CHUNK_SIZE = 64 * 1024
 _IMAGE_INLINE_TIMEOUT_SECONDS = 8.0
@@ -3377,12 +3379,59 @@ def _should_slim_historical_tool_output(output: str) -> bool:
     return "data:image/" in output or len(output.encode("utf-8")) > 32 * 1024
 
 
+def _count_external_image_urls(payload: dict[str, JsonValue]) -> int:
+    """Count input_image items that still reference an external (non data:) URL."""
+    input_value = payload.get("input")
+    if not isinstance(input_value, list):
+        return 0
+    count = 0
+    for item in input_value:
+        if not isinstance(item, dict):
+            continue
+        content_value = item.get("content")
+        content_parts = content_value if isinstance(content_value, list) else [content_value]
+        if item.get("type") == "input_image":
+            content_parts = [item, *content_parts]
+        for part in content_parts:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") != "input_image":
+                continue
+            image_url = part.get("image_url")
+            if isinstance(image_url, str) and image_url.startswith(("http://", "https://")):
+                count += 1
+    return count
+
+
 async def _inline_input_image_urls(
     payload: JsonObject,
     session: "ImageFetchSession",
     connect_timeout: float,
+    *,
+    allow_direct_egress: bool = True,
 ) -> dict[str, JsonValue]:
     payload_dict = dict(payload)
+    external_count = _count_external_image_urls(payload_dict)
+    if not external_count:
+        return payload_dict
+    if external_count > _IMAGE_INLINE_MAX_URLS:
+        raise ProxyResponseError(
+            400,
+            openai_error(
+                "too_many_image_urls",
+                f"At most {_IMAGE_INLINE_MAX_URLS} external input images are allowed",
+                "invalid_request_error",
+            ),
+            local_pre_dispatch_refusal=True,
+        )
+    if not allow_direct_egress:
+        raise ProxyResponseError(
+            400,
+            openai_error(
+                "image_download_unavailable", "Provide inline image data for this route", "invalid_request_error"
+            ),
+            local_pre_dispatch_refusal=True,
+        )
     input_value = payload_dict.get("input")
     if not isinstance(input_value, list):
         return payload_dict
@@ -3468,9 +3517,9 @@ async def _fetch_image_data_url(
                 if resp.status != 200:
                     continue
                 content_type = resp.headers.get("Content-Type")
-                mime_type = content_type.split(";", 1)[0].strip() if isinstance(content_type, str) else ""
-                if not mime_type:
-                    mime_type = "application/octet-stream"
+                mime_type = content_type.split(";", 1)[0].strip().lower() if isinstance(content_type, str) else ""
+                if not re.fullmatch(r"image/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}", mime_type):
+                    continue
                 data = bytearray()
                 async for chunk in resp.content.iter_chunked(_IMAGE_INLINE_CHUNK_SIZE):
                     if not chunk:
@@ -3556,53 +3605,6 @@ async def _is_safe_image_fetch_url(url: str, *, connect_timeout: float) -> bool:
     return target is not None
 
 
-def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        return None
-
-
-async def _resolve_global_ips(host: str, *, timeout_seconds: float) -> list[str] | None:
-    loop = asyncio.get_running_loop()
-    try:
-        infos = await asyncio.wait_for(
-            loop.getaddrinfo(host, None, proto=socket.IPPROTO_TCP),
-            timeout=timeout_seconds,
-        )
-    except (OSError, asyncio.TimeoutError):
-        return None
-    if not infos:
-        return None
-
-    resolved_ips: list[str] = []
-    seen: set[str] = set()
-    for info in infos:
-        sockaddr = info[4]
-        if not sockaddr:
-            return None
-        addr = sockaddr[0]
-        if not isinstance(addr, str):
-            return None
-        ip = _parse_ip_literal(addr)
-        if ip is None:
-            return None
-        if _is_disallowed_ip(ip):
-            return None
-        normalized_ip = ip.compressed
-        if normalized_ip in seen:
-            continue
-        seen.add(normalized_ip)
-        resolved_ips.append(normalized_ip)
-    return resolved_ips or None
-
-
-def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if ip.is_multicast:
-        return True
-    return not ip.is_global
-
-
 class ImageFetchContent(Protocol):
     def iter_chunked(self, size: int) -> AsyncIterator[bytes]: ...
 
@@ -3650,7 +3652,6 @@ async def stream_responses(
     synthesize_routing_hint: bool = False,
     thread_cache_identity: ThreadCacheIdentity | None = None,
 ) -> AsyncIterator[str]:
-    effective_allow_direct_egress = allow_direct_egress or (route is None and session is not None)
     # aclosing() at every hop lets a consumer's aclose() reach the upstream
     # response teardown synchronously instead of via the asyncgen finalizer.
     async with (
@@ -3668,7 +3669,7 @@ async def stream_responses(
                 route=route,
                 codex_client=codex_client,
                 route_trace=route_trace,
-                allow_direct_egress=effective_allow_direct_egress,
+                allow_direct_egress=allow_direct_egress,
                 codex_installation_id=codex_installation_id,
                 enforce_openai_sdk_contract=enforce_openai_sdk_contract,
                 codex_lb_account_id=codex_lb_account_id,
@@ -3769,6 +3770,7 @@ async def _stream_responses_with_session(
         payload_dict,
         _as_image_fetch_session(client_session),
         effective_connect_timeout,
+        allow_direct_egress=route is None and allow_direct_egress,
     )
     http_payload_dict = dict(payload_dict)
     _strip_responses_lite_websocket_client_metadata(http_payload_dict)
@@ -4881,6 +4883,7 @@ class _CompactCommandTransport:
             payload_dict,
             _as_image_fetch_session(self.session),
             effective_connect_timeout,
+            allow_direct_egress=self.route is None and self.allow_direct_egress,
         )
         _finalize_responses_lite_reasoning_context(
             payload_dict,

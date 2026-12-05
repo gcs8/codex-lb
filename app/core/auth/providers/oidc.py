@@ -27,6 +27,7 @@ rather than left to a library's defaults:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -44,6 +45,7 @@ from cryptography.hazmat.primitives.asymmetric.ec import EllipticCurvePublicKey
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from fastapi import Request
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
+from yarl import URL
 
 from app.core.auth.providers import (
     DEFAULT_PROVIDER_KEY,
@@ -51,7 +53,8 @@ from app.core.auth.providers import (
     MAX_SUBJECT_LENGTH,
     ExternalIdentity,
 )
-from app.core.clients.http import lease_http_session
+from app.core.clients.oidc import oidc_http_session
+from app.core.utils.public_ip import resolve_global_ips
 from app.db.models import AuthProviderKind, DashboardAuthProvider
 from app.modules.auth_providers.config import OidcProviderConfig, oidc_config_fingerprint, validate_https_url
 from app.modules.dashboard_users.repository import is_valid_email, normalize_email
@@ -66,8 +69,7 @@ logger = logging.getLogger(__name__)
 #: below bounds anyway.
 OIDC_CLOCK_SKEW_SECONDS: Final[int] = 60
 
-#: Every server-to-server fetch this module makes. The shared client session is
-#: built with ``total=None``, so a call site that brings no timeout has none.
+#: Total budget for DNS, connection establishment and reading each document.
 _FETCH_TIMEOUT_SECONDS: Final[float] = 10.0
 _MAX_DOCUMENT_BYTES: Final[int] = 256 * 1024
 _MAX_JWKS_KEYS: Final[int] = 20
@@ -248,17 +250,31 @@ async def _read_bounded(content: aiohttp.StreamReader) -> bytes:
     return b"".join(chunks)
 
 
+async def _public_destination(url: str) -> tuple[str, str, str]:
+    endpoint = URL(validate_https_url(url, field="endpoint"))
+    hostname = endpoint.raw_host
+    authority = endpoint.host_port_subcomponent
+    if not hostname or not authority:
+        raise ValueError("OIDC endpoint requires a hostname")
+    addresses = await resolve_global_ips(hostname, timeout_seconds=_FETCH_TIMEOUT_SECONDS)
+    if not addresses:
+        raise ValueError("OIDC endpoint requires public addresses")
+    return str(endpoint.with_host(addresses[0])), hostname, authority
+
+
 async def _fetch_json(url: str, *, stage: str) -> dict[str, Any]:
     """One bounded, redirect-refusing, JSON-only GET against an operator URL."""
 
     timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
     try:
-        async with lease_http_session() as session:
+        async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS), oidc_http_session(url) as session:
+            target, hostname, authority = await _public_destination(url)
             async with session.get(
-                url,
+                target,
+                server_hostname=hostname,
                 allow_redirects=False,
                 timeout=timeout,
-                headers={"Accept": "application/json"},
+                headers={"Accept": "application/json", "Host": authority},
             ) as response:
                 if response.status != 200:
                     # A redirect lands here too, deliberately: a redirect is how
@@ -800,9 +816,12 @@ class OidcProvider:
             headers["Authorization"] = "Basic " + b64encode(":".join(parts).encode()).decode("ascii")
         timeout = aiohttp.ClientTimeout(total=_FETCH_TIMEOUT_SECONDS)
         try:
-            async with lease_http_session() as session:
+            async with asyncio.timeout(_FETCH_TIMEOUT_SECONDS), oidc_http_session(metadata.token_endpoint) as session:
+                target, hostname, authority = await _public_destination(metadata.token_endpoint)
+                headers["Host"] = authority
                 async with session.post(
-                    metadata.token_endpoint,
+                    target,
+                    server_hostname=hostname,
                     data=form,
                     headers=headers,
                     allow_redirects=False,

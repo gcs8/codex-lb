@@ -386,3 +386,20 @@ async def test_finalize_file_transport_timeout_yields_502(monkeypatch: pytest.Mo
         )
     assert info.value.status_code == 502
     assert info.value.payload["error"]["code"] == "upstream_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separator", ["/", chr(92), "..", "?", "#", " ", chr(9), chr(127)])
+async def test_finalize_identifier_validation_precedes_dispatch(separator):
+    session = _FakeSession([])
+    with pytest.raises(FileProxyError) as error:
+        await finalize_file(
+            file_id=f"file{separator}alpha",
+            headers={},
+            access_token="",
+            account_id=None,
+            session=_client_session(session),
+            allow_direct_egress=True,
+        )
+    assert error.value.status_code == 400
+    assert session.calls == []

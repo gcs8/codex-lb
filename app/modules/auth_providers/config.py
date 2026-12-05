@@ -7,24 +7,8 @@ the product's single :class:`TokenEncryptor` -- and nowhere else. There is no
 ``Settings`` field, no ``.env.example`` line and no configuration tier for any
 of it.
 
-Everything an operator types that the server will later *fetch* is validated
-here, once, at write time: the callback carries an authorization code and the
-token request carries the client secret, so both legs must be ``https``, and a
-URL aimed at the instance metadata endpoint or at a private-range address is
-refused rather than fetched. This is a configuration-time check over the name
-the operator wrote; it does not resolve DNS and so does not defend against
-rebinding (see the change's design notes). It *does* normalise the name first,
-because a check that refuses ``169.254.169.254`` and accepts ``2852039166`` --
-the same address, spelled as one decimal integer, which is what the resolver
-hands the socket -- is not a check at all. The redirect URI is validated the
-same way and is the *only* source of the redirect URI the flow sends: nothing
-in the stack validates or rewrites ``Host``, so a redirect URI reflected from
-the request would be attacker-controllable.
-
-:func:`validate_https_url` is also the gate for the endpoints the *discovery
-document* advertises (``jwks_uri``, ``authorization_endpoint``,
-``token_endpoint``), which is why the spelling gap mattered beyond the operator
-who typed the issuer: the token endpoint is where the client secret is sent.
+Provider URLs are validated at configuration and discovery. Server-side requests
+resolve the destination and connect to a validated public address.
 """
 
 from __future__ import annotations
@@ -39,6 +23,7 @@ from urllib.parse import SplitResult, urlsplit
 
 from app.core.crypto import TokenEncryptor
 from app.core.exceptions import DashboardValidationError
+from app.core.utils.public_ip import is_disallowed_ip
 from app.db.models import DashboardAuthProvider
 
 #: Where the identity provider sends the browser back. The stored redirect URI
@@ -119,7 +104,7 @@ def validate_https_url(raw: str, *, field: str, allow_query: bool = True) -> str
     parts = _split(value, field=field)
     if parts.scheme != "https":
         raise _refuse(field, "must be an https URL")
-    if parts.username or parts.password:
+    if parts.username is not None:
         raise _refuse(field, "must not carry a userinfo component")
     if parts.fragment:
         raise _refuse(field, "must not carry a fragment")
@@ -142,7 +127,7 @@ def _literal_address(name: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address
     ``inet_aton`` is exactly the parser the resolver reaches for first, so
     asking it is asking the question the connection will answer. It resolves
     nothing: a name it cannot parse is a name, not an address, and is left to
-    the rule above and to the DNS caveat in this module's docstring.
+    connection-time address validation.
     """
 
     try:
@@ -162,14 +147,8 @@ def _assert_public_host(host: str, *, field: str) -> None:
     address = _literal_address(name)
     if address is None:
         return
-    if (
-        address.is_loopback
-        or address.is_link_local
-        or address.is_private
-        or address.is_reserved
-        or address.is_unspecified
-    ):
-        raise _refuse(field, "must not name a loopback, link-local or private address")
+    if is_disallowed_ip(address):
+        raise _refuse(field, "must name a global unicast address")
 
 
 def default_discovery_url(issuer: str) -> str:

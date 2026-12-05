@@ -289,3 +289,11 @@ def test_the_masked_projection_never_carries_the_secret() -> None:
 def test_a_short_secret_is_masked_whole() -> None:
     config = build_oidc_config(provider_config_document(client_secret="abcd"))
     assert mask_oidc_config(config)["clientSecret"] == "****"
+
+
+@pytest.mark.parametrize("address", [0x64400001, 0xE0000001])
+def test_oidc_provider_requires_global_unicast(address):
+    from ipaddress import IPv4Address
+
+    with pytest.raises(InvalidProviderConfigError):
+        validate_https_url(f"https://{IPv4Address(address)}", field="issuer")

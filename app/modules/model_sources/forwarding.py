@@ -27,6 +27,7 @@ from app.core.utils.shared_future import (
 from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.core.utils.sse import extract_sse_data
 from app.db.models import ModelSource
+from app.modules.model_sources.service import ModelSourceValidationError, normalize_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -306,11 +307,13 @@ async def forward_chat_completion(
         response = await stack.enter_async_context(
             session.post(
                 _source_url(source, "/chat/completions"),
+                allow_redirects=False,
                 headers=_source_headers(source, encryptor=encryptor),
                 json=payload,
                 timeout=_source_client_timeout(source),
             )
         )
+        _reject_redirect(response)
         data = await _response_json(response)
         if response.status >= 400:
             raise _upstream_status_error(response, source, encryptor=encryptor, error_payload=_error_payload(data))
@@ -398,10 +401,12 @@ async def forward_responses(
             # budget are bounded here (no header/first-frame deadline).
             async with session.post(
                 _source_url(source, "/responses"),
+                allow_redirects=False,
                 headers=_source_headers(source, encryptor=encryptor),
                 json=payload,
                 timeout=_source_client_timeout(source),
             ) as response:
+                _reject_redirect(response)
                 if response.status >= 400:
                     if recode_credential_failures and response.status in _CREDENTIAL_REJECTION_STATUSES:
                         raise _credentials_rejected_error(response, source)
@@ -446,10 +451,12 @@ async def forward_audio_transcription(
         async with lease_model_source_session() as session:
             async with session.post(
                 _source_url(source, "/audio/transcriptions"),
+                allow_redirects=False,
                 headers=_source_headers(source, encryptor=encryptor, accept="*/*", content_type=None),
                 data=form,
                 timeout=_source_client_timeout(source),
             ) as response:
+                _reject_redirect(response)
                 body = await response.read()
                 response_content_type = response.headers.get("Content-Type")
                 if response.status >= 400:
@@ -481,10 +488,12 @@ async def forward_embeddings(
         async with lease_model_source_session() as session:
             async with session.post(
                 _source_url(source, "/embeddings"),
+                allow_redirects=False,
                 headers=_source_headers(source, encryptor=encryptor),
                 json=payload,
                 timeout=_source_client_timeout(source),
             ) as response:
+                _reject_redirect(response)
                 data = await _response_json(response)
                 if response.status >= 400:
                     raise _upstream_status_error(
@@ -750,6 +759,7 @@ async def _open_source_stream(
                 response = await stack.enter_async_context(
                     session.post(
                         _source_url(source, path),
+                        allow_redirects=False,
                         headers=_source_headers(source, encryptor=encryptor, stream=True),
                         json=payload,
                         timeout=_source_client_timeout(source),
@@ -766,6 +776,7 @@ async def _open_source_stream(
                 # Only the source's total budget was armed: the pre-hardening verdict.
                 raise _unreachable_error(exc) from exc
             raise _timeout_error("header", source, elapsed=clock.monotonic() - opened_at) from exc
+        _reject_redirect(response)
         if response.status >= 400:
             if recode_credential_failures and response.status in _CREDENTIAL_REJECTION_STATUSES:
                 raise _credentials_rejected_error(response, source)
@@ -846,6 +857,21 @@ def _retry_after_header(response: aiohttp.ClientResponse) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _reject_redirect(response: aiohttp.ClientResponse) -> None:
+    if 300 <= response.status < 400:
+        raise ModelSourceForwardingError(
+            status_code=502,
+            payload={
+                "error": {
+                    "code": "invalid_upstream_response",
+                    "type": "upstream_error",
+                    "message": "Model source returned a redirect",
+                }
+            },
+            upstream_status_code=response.status,
+        )
 
 
 def _upstream_status_error(
@@ -981,7 +1007,11 @@ def _unreachable_error(exc: Exception, *, timeout_phase: TimeoutPhase | None = N
 
 
 def _source_url(source: ModelSource, path: str) -> str:
-    return f"{source.base_url.rstrip('/')}{path}"
+    try:
+        base_url = normalize_base_url(source.base_url)
+    except ModelSourceValidationError as exc:
+        raise _unreachable_error(exc) from exc
+    return f"{base_url}{path}"
 
 
 def _source_headers(

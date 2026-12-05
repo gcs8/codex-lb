@@ -209,3 +209,85 @@ async def test_fetch_image_data_url_uses_fallback_ip_when_first_fails(monkeypatc
     assert len(session.calls) == 2
     assert session.calls[0]["url"] == "https://[2001:db8::1]/a.png"
     assert session.calls[1]["url"] == "https://93.184.216.34/a.png"
+
+
+@pytest.mark.parametrize(
+    "media_type, expected",
+    [
+        ("", None),
+        ("text/plain", None),
+        ("image/", None),
+        ("image/png,other", None),
+        ("Image/PNG; charset=binary", "image/png"),
+    ],
+)
+async def test_image_data_uri_requires_an_image_media_type(monkeypatch, media_type, expected):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(proxy_module, "_resolve_global_ips", AsyncMock(return_value=["192.0.2.9"]))
+    session = FakeSession(FakeResponse(200, {"Content-Type": media_type}, [b"abc"]))
+    url = await proxy_module._fetch_image_data_url(
+        cast(proxy_module.ImageFetchSession, session), "https://image.test/a", 1
+    )
+    assert url == (f"data:{expected};base64,YWJj" if expected else None)
+
+
+@pytest.mark.parametrize(
+    "count, direct, expected_error",
+    [(8, True, None), (9, True, "too_many_image_urls"), (1, False, "image_download_unavailable")],
+)
+async def test_request_image_count_and_egress_are_checked_before_fetch(monkeypatch, count, direct, expected_error):
+    from unittest.mock import AsyncMock
+
+    fetch = AsyncMock(return_value=None)
+    monkeypatch.setattr(proxy_module, "_fetch_image_data_url", fetch)
+    image = {"type": "input_image", "image_url": "https://image.test/a"}
+    result = proxy_module._inline_input_image_urls(
+        {"input": [image, {"role": "user", "content": [image] * (count - 1)}]},
+        cast(proxy_module.ImageFetchSession, object()),
+        1,
+        allow_direct_egress=direct,
+    )
+    if expected_error:
+        with pytest.raises(proxy_module.ProxyResponseError) as error:
+            await result
+        assert error.value.payload["error"]["code"] == expected_error
+        fetch.assert_not_awaited()
+    else:
+        await result
+        assert fetch.await_count == count
+
+
+@pytest.mark.parametrize("operation", ["compact", "stream"])
+async def test_routed_responses_require_inline_image_data(monkeypatch, operation):
+    from unittest.mock import AsyncMock
+
+    from app.core.upstream_proxy.types import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+
+    route = ResolvedUpstreamRoute("account_bound", "pool", ResolvedProxyEndpoint("ep", "https", "proxy.test", 443))
+    payload = {
+        "model": "model",
+        "instructions": "read",
+        "input": [{"role": "user", "content": [{"type": "input_image", "image_url": "https://image.test/a"}]}],
+    }
+    fetch = AsyncMock()
+    monkeypatch.setattr(proxy_module, "_fetch_image_data_url", fetch)
+    session = cast(proxy_module.aiohttp.ClientSession, object())
+    with pytest.raises(proxy_module.ProxyResponseError) as error:
+        if operation == "compact":
+            await proxy_module.compact_responses(
+                proxy_module.ResponsesCompactRequest.model_validate(payload),
+                {},
+                "access",
+                None,
+                session=session,
+                route=route,
+            )
+        else:
+            stream = proxy_module.stream_responses(
+                proxy_module.ResponsesRequest.model_validate(payload), {}, "access", None, session=session, route=route
+            )
+            await anext(stream)
+    assert error.value.status_code == 400
+    assert error.value.local_pre_dispatch_refusal
+    fetch.assert_not_awaited()

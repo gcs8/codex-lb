@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.convertors import Convertor, register_url_convertor
+from starlette.convertors import Convertor, PathConvertor, register_url_convertor
 from starlette.datastructures import Headers
 from starlette.websockets import WebSocketState
 
@@ -46,7 +46,7 @@ from app.core.auth.dependencies import (
 )
 from app.core.auth.refresh import RefreshError
 from app.core.cache.invalidation import NAMESPACE_RESET_CREDITS, bump_cache_invalidation_local
-from app.core.clients.files import FileProxyError
+from app.core.clients.files import FileProxyError, validate_file_id
 from app.core.clients.proxy import (
     _SSE_SEPARATOR_OVERLAP,
     CODEX_0150_RESPONSES_WEBSOCKET_WIRE_PROFILE,
@@ -428,6 +428,12 @@ class _RealtimeLiveCallIdConvertor(Convertor[str]):
         return value
 
 
+class _FileIdConvertor(PathConvertor):
+    # Capture the full identifier so finalization returns its validation envelope.
+    regex = r"(?s:.*)"
+
+
+register_url_convertor("file_id_path", _FileIdConvertor())
 register_url_convertor("realtime_live_call_id", _RealtimeLiveCallIdConvertor())
 
 router = APIRouter(
@@ -2758,10 +2764,10 @@ async def backend_files_create(
     return JSONResponse(content=result)
 
 
-@files_router.post("/files/{file_id}/uploaded")
+@files_router.post("/files/{file_id:file_id_path}/uploaded")
 async def backend_files_finalize(
     request: Request,
-    file_id: str = Path(..., min_length=1),
+    file_id: str = Path(...),
     context: ProxyContext = Depends(get_proxy_context),
     api_key: ApiKeyData | None = Security(validate_proxy_api_key),
 ) -> JSONResponse:
@@ -2772,6 +2778,10 @@ async def backend_files_finalize(
     polls upstream for up to 30 s while ``status == "retry"``; we return
     the final payload verbatim so the caller sees what upstream saw.
     """
+    try:
+        validate_file_id(file_id)
+    except FileProxyError as exc:
+        return _logged_error_json_response(request, exc.status_code, exc.payload)
     capability_transport_denial = await _required_capability_http_transport_denial(request, api_key)
     if capability_transport_denial is not None:
         return capability_transport_denial
