@@ -112,10 +112,10 @@ from app.modules.dashboard_auth.service import (
     get_invite_lookup_rate_limiter,
     get_login_failed_audit_rate_limiter,
     get_password_address_rate_limiter,
+    get_password_management_rate_limiter,
     get_password_rate_limiter,
     get_step_up_cookie_store,
     get_totp_rate_limiter,
-    hash_password,
     is_local_password_session,
     log_login_failed,
     session_clock,
@@ -585,6 +585,15 @@ async def get_dashboard_auth_session(
     )
 
 
+async def _limit_password_management(request: Request, context: DashboardAuthContext) -> None:
+    try:
+        await get_password_management_rate_limiter().check_and_increment(
+            _session_client_key(request, prefix="password_management"), context.session
+        )
+    except DashboardRateLimitError as exc:
+        raise _rate_limit_error(exc, code="password_rate_limited") from exc
+
+
 @router.post("/password/setup", response_model=DashboardAuthSessionResponse)
 async def setup_password(
     request: Request,
@@ -621,6 +630,7 @@ async def setup_password(
             raise DashboardAuthError("Invalid dashboard bootstrap token.", code="invalid_bootstrap_token")
     password = payload.password.strip()
     _validate_password_length(password)
+    await _limit_password_management(request, context)
     try:
         user = await context.service.setup_password(password, delegated=delegated_setup)
     except PasswordAlreadyConfiguredError as exc:
@@ -801,6 +811,7 @@ async def change_password(
     new_password = payload.new_password.strip()
     _validate_password_length(new_password)
 
+    await _limit_password_management(request, context)
     try:
         await context.service.change_password(
             resolved.user,
@@ -884,6 +895,7 @@ async def remove_password(
 ) -> JSONResponse:
     resolved = await _require_management_session(request, context)
 
+    await _limit_password_management(request, context)
     try:
         await context.service.remove_password(
             resolved.user,
@@ -1020,7 +1032,7 @@ async def accept_invite(
             user = await users.service.accept_invite(
                 payload.token,
                 username=payload.username,
-                password_hash=hash_password(password),
+                password=password,
                 display_name=payload.display_name,
                 actor_ip=_client_host(request),
             )

@@ -1472,3 +1472,18 @@ async def test_a_disabled_colleague_still_counts_as_a_second_account_for_totp_di
         await _disable_own_totp(admin2)
         assert await _policy_flag() is False
     await _totp_policy(False)
+
+
+@pytest.mark.asyncio
+async def test_invite_is_validated_before_password_work(async_client, monkeypatch):
+    from app.modules.dashboard_users import service
+
+    def unexpected(_password):
+        pytest.fail("Only a pending invite may start password work")
+
+    monkeypatch.setattr(service, "hash_password", unexpected)
+    response = await async_client.post(
+        "/api/dashboard-auth/invite/accept", json={"token": "unused", "password": PASSWORD}
+    )
+    assert response.status_code == 404
+    assert _error(response) == "invite_not_found"

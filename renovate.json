@@ -16,8 +16,7 @@
       "matchManagers": ["github-actions"],
       "groupName": "github-actions",
       "schedule": ["before 7am on monday"],
-      "automerge": true,
-      "automergeType": "pr",
+      "automerge": false,
       "matchUpdateTypes": ["minor", "patch"]
     },
     {

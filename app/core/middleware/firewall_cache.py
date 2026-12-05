@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import time
-from dataclasses import dataclass
-
 import anyio
+
+from app.core.cache.bounded import ExpiringEntries
 
 # Default TTL when the firewall cache is constructed before settings are
 # resolved. The application normally tunes this via
@@ -14,18 +13,12 @@ import anyio
 DEFAULT_FIREWALL_IP_CACHE_TTL_SECONDS = 30
 
 
-@dataclass(slots=True)
-class _CachedFirewallDecision:
-    allowed: bool
-    expires_at: float
-
-
 class FirewallIPCache:
-    def __init__(self, ttl_seconds: int = DEFAULT_FIREWALL_IP_CACHE_TTL_SECONDS) -> None:
+    def __init__(self, ttl_seconds: int = DEFAULT_FIREWALL_IP_CACHE_TTL_SECONDS, *, max_entries: int = 10000) -> None:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
         self._ttl_seconds = ttl_seconds
-        self._cache: dict[str, _CachedFirewallDecision] = {}
+        self._cache = ExpiringEntries[str, bool](max_entries)
         self._lock = anyio.Lock()
         self._version = 0
 
@@ -38,21 +31,14 @@ class FirewallIPCache:
         return self._version
 
     async def is_allowed(self, ip: str) -> bool | None:
-        entry = self._cache.get(ip)
-        if entry is None:
-            return None
-        if time.monotonic() >= entry.expires_at:
-            return None
-        return entry.allowed
+        entry = self._cache.lookup(ip)
+        return entry[0] if entry is not None else None
 
     async def set(self, ip: str, allowed: bool, *, if_version: int | None = None) -> None:
         async with self._lock:
             if if_version is not None and if_version != self._version:
                 return
-            self._cache[ip] = _CachedFirewallDecision(
-                allowed=allowed,
-                expires_at=time.monotonic() + self._ttl_seconds,
-            )
+            self._cache.store(ip, allowed, self._ttl_seconds)
 
     def invalidate_all(self) -> None:
         self._cache.clear()

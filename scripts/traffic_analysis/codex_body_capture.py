@@ -461,7 +461,8 @@ def _build_origin(
             if prewarm_path.exists():
                 captured.append({**record, "prewarm": True})
                 return
-            prewarm_path.write_bytes(decoded)
+            with os.fdopen(os.open(prewarm_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+                handle.write(decoded)
             captured.append(
                 {
                     **record,
@@ -475,7 +476,8 @@ def _build_origin(
             # A retry or a second turn: keep the first body, never overwrite it.
             captured.append(record)
             return
-        body_path.write_bytes(decoded)
+        with os.fdopen(os.open(body_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+            handle.write(decoded)
         atomic_write_json(headers_path, dict(headers))
         captured.append(
             {

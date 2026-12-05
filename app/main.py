@@ -45,6 +45,7 @@ from app.core.config.spool_retention import (
     warn_spool_retention_below_floor,
 )
 from app.core.handlers import add_exception_handlers
+from app.core.metrics import get_metrics_bind_host
 from app.core.metrics.middleware import MetricsMiddleware, MetricsRefreshMiddleware
 from app.core.metrics.prometheus import MULTIPROCESS_MODE, PROMETHEUS_AVAILABLE, make_scrape_registry, mark_process_dead
 from app.core.middleware import (
@@ -765,7 +766,7 @@ async def lifespan(app: FastAPI):
             # on uvicorn.* loggers and raise uvicorn.access to WARNING.
             config = uvicorn.Config(
                 metrics_app,
-                host="0.0.0.0",
+                host=get_metrics_bind_host(),
                 port=settings.metrics_port,
                 log_config=None,
                 log_level=None,

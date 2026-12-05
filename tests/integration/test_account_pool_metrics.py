@@ -70,11 +70,13 @@ async def test_lifespan_wires_fresh_account_metrics_into_standalone_scrape_app(a
     from starlette.types import ASGIApp
 
     monkeypatch.setattr(get_settings(), "metrics_enabled", True)
+    monkeypatch.setattr("app.core.metrics._bind_host", "192.0.2.17")
     apps: list[ASGIApp] = []
 
     class CapturedMetricsServer:
         def __init__(self, config: uvicorn.Config) -> None:
             """Capture the configured ASGI app without binding a host port."""
+            assert config.host == "192.0.2.17"
             apps.append(cast(ASGIApp, config.app))
             self.should_exit = False
 

@@ -42,6 +42,7 @@ from app.core.clients.codex import (
     CodexTransportError,
     codex_transport_error_message,
     create_codex_session,
+    multipart_content_type,
     release_codex_response,
     require_route_or_direct_egress_opt_in,
 )
@@ -5913,9 +5914,7 @@ async def _transcribe_audio_with_session(
     normalized_filename = filename.strip() if filename else ""
     if not normalized_filename:
         normalized_filename = "audio.wav"
-    normalized_content_type = content_type.strip() if content_type else ""
-    if not normalized_content_type:
-        normalized_content_type = "application/octet-stream"
+    normalized_content_type = multipart_content_type(content_type or "")
 
     form = aiohttp.FormData()
     form.add_field(

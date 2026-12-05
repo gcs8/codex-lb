@@ -118,3 +118,20 @@ def test_provider_active_follows_row_and_mode(
 
 def test_provider_kinds_are_the_wire_values() -> None:
     assert {kind.value for kind in AuthProviderKind} == {"password", "trusted_header", "oidc"}
+
+
+@pytest.mark.asyncio
+async def test_identity_cache_reloads_evicted_subject(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.auth.providers import ExternalIdentity
+    from app.modules.dashboard_users.identity_resolver import Denied, IdentityResolutionCache, IdentityResolver
+
+    resolve = AsyncMock(return_value=Denied("identity_not_provisioned"))
+    monkeypatch.setattr(IdentityResolver, "resolve", resolve)
+    cache = IdentityResolutionCache(max_entries=1)
+    for subject in ("first", "second", "second", "first"):
+        await cache.resolve(
+            ExternalIdentity("trusted_header", "default", subject), DashboardAuthProvider(), actor_ip=None
+        )
+    assert resolve.await_count == 3

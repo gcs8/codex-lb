@@ -11314,6 +11314,17 @@ async def test_v1_responses_http_bridge_rejects_oversized_response_create_before
     monkeypatch,
     tmp_path,
 ):
+    import threading
+
+    request_thread = threading.get_ident()
+    writer_threads = []
+    original_writer = proxy_module._write_response_create_dump
+
+    def record_writer(*args, **kwargs):
+        writer_threads.append(threading.get_ident())
+        return original_writer(*args, **kwargs)
+
+    monkeypatch.setattr(proxy_module, "_write_response_create_dump", record_writer)
     _install_bridge_settings(monkeypatch, enabled=True)
     monkeypatch.setattr(proxy_module, "_UPSTREAM_RESPONSE_CREATE_WARN_BYTES", 64)
     monkeypatch.setattr(proxy_module, "_UPSTREAM_RESPONSE_CREATE_MAX_BYTES", 128)
@@ -11345,6 +11356,7 @@ async def test_v1_responses_http_bridge_rejects_oversized_response_create_before
     assert payload["error"]["param"] == "input"
     assert "response.create is too large for upstream websocket" in payload["error"]["message"]
 
+    assert writer_threads and request_thread not in writer_threads
     meta_files = list(tmp_path.glob("*.meta.json"))
     assert len(meta_files) == 1
     meta = json.loads(meta_files[0].read_text(encoding="utf-8"))

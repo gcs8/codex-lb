@@ -912,3 +912,27 @@ async def test_totp_replay_is_refused_per_user(monkeypatch: pytest.MonkeyPatch) 
         await service.verify_totp(session_id=_session_for(store, admin), code=code, ttl_seconds=3600)
     with pytest.raises(TotpInvalidCodeError):
         await service.disable_totp(session_id=verified, code=code)
+
+
+@pytest.mark.asyncio
+async def test_password_hash_and_verification_use_worker_threads(monkeypatch):
+    import threading
+
+    from app.modules.dashboard_auth import service as auth
+
+    threads = []
+
+    def hash_sample(password):
+        threads.append(threading.get_ident())
+        return "stored-" + password
+
+    def check_sample(password, stored):
+        threads.append(threading.get_ident())
+        return stored == "stored-" + password
+
+    monkeypatch.setattr(auth, "hash_password", hash_sample)
+    monkeypatch.setattr(auth, "_check_password", check_sample)
+    service = _service(_FakeRepository())
+    await service.setup_password("sample")
+    assert await service.verify_password("sample")
+    assert len(threads) == 2 and threading.get_ident() not in threads

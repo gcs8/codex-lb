@@ -759,3 +759,19 @@ async def test_roles_without_all_scope_dashboard_read_are_refused_by_the_session
         assert refused.status_code == 403, (path, refused.text)
         assert refused.json()["error"]["code"] == "permission_required"
         assert refused.json()["error"]["param"] == "dashboard:read"
+
+
+@pytest.mark.asyncio
+async def test_management_endpoints_share_a_bounded_address_budget(async_client, monkeypatch):
+    from app.modules.dashboard_auth.service import get_password_management_rate_limiter
+
+    monkeypatch.setattr(get_password_management_rate_limiter(), "max_attempts", 1)
+    await _setup(async_client)
+    for method, path, payload in (
+        ("POST", "/setup", {"password": "another-sample"}),
+        ("POST", "/change", {"currentPassword": "password123", "newPassword": "another-sample"}),
+        ("DELETE", "", {"password": "password123"}),
+    ):
+        response = await async_client.request(method, "/api/dashboard-auth/password" + path, json=payload)
+        assert response.status_code == 429
+        assert int(response.headers["Retry-After"]) > 0

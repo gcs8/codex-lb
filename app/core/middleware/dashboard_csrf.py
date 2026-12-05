@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.errors import dashboard_error
+from app.core.runtime_logging import printable_log_field
 
 CROSS_SITE_REQUEST_REJECTED_CODE = "cross_site_request_rejected"
 CROSS_SITE_REQUEST_REJECTED_MESSAGE = "Cross-site dashboard requests are not allowed"
@@ -154,9 +155,9 @@ class DashboardCsrfMiddleware:
         logger.warning(
             "dashboard_error_response method=%s path=%s status=403 code=%s %s",
             scope.get("method"),
-            get_route_path(scope),
+            printable_log_field(get_route_path(scope)),
             CROSS_SITE_REQUEST_REJECTED_CODE,
-            reason,
+            printable_log_field(reason),
         )
         response = JSONResponse(
             status_code=403,

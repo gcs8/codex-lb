@@ -45,6 +45,7 @@ from app.core.middleware.request_body_limit import (
     request_ingress_error_response,
 )
 from app.core.multipart import MultipartPayloadTooLarge
+from app.core.openai.images import DEFAULT_PUBLIC_IMAGE_MODEL
 from app.core.runtime_logging import log_error_response
 from app.modules.proxy.images_observability import (
     IMAGE_ROUTE_MODEL_STATE,
@@ -171,7 +172,13 @@ async def _record_image_route_exception_observability(
     if route is None:
         return
 
-    model, stream = await _image_request_model_and_stream(request, route)
+    if outcome == "auth_error":
+        # JSON image routes have a public default even before body admission.
+        json_route = route == "generations" or (path == _CODEX_JSON_IMAGE_EDIT_PATH and _is_json_request(request))
+        model = DEFAULT_PUBLIC_IMAGE_MODEL if json_route else None
+        stream = False
+    else:
+        model, stream = await _image_request_model_and_stream(request, route)
     started_at = getattr(request.state, IMAGE_ROUTE_STARTED_AT_STATE, None)
     if not isinstance(started_at, float):
         started_at = time.perf_counter()
@@ -404,6 +411,7 @@ def add_exception_handlers(app: FastAPI) -> None:
             return JSONResponse(
                 status_code=exc.status_code,
                 content=dashboard_error(f"http_{exc.status_code}", detail),
+                headers=exc.headers,
             )
         if fmt == "openai":
             if exc.status_code == 400 and _image_route_from_path(get_route_path(request.scope)) == "edits":
@@ -437,7 +445,11 @@ def add_exception_handlers(app: FastAPI) -> None:
                 detail,
                 category="openai_error_response",
             )
-            return JSONResponse(status_code=exc.status_code, content=openai_error(code, detail, error_type=error_type))
+            return JSONResponse(
+                status_code=exc.status_code,
+                headers=exc.headers,
+                content=openai_error(code, detail, error_type=error_type),
+            )
         if fmt == "scim":
             log_error_response(
                 logger,
@@ -448,9 +460,7 @@ def add_exception_handlers(app: FastAPI) -> None:
                 category="scim_error_response",
             )
             response = _scim_response(exc.status_code, detail)
-            allow = (exc.headers or {}).get("Allow")
-            if allow is not None:
-                response.headers["Allow"] = allow
+            response.headers.update(exc.headers or {})
             return response
         return await http_exception_handler(request, exc)
 

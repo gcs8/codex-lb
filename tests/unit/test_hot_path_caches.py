@@ -673,3 +673,60 @@ def test_firewall_cache_singleton_reflects_configured_ttl(monkeypatch: pytest.Mo
     finally:
         reset_firewall_ip_cache_for_testing()
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_selection_cache_bounds_model_keys():
+    from app.modules.proxy.account_cache import AccountSelectionCache
+    from app.modules.proxy.load_balancer import SelectionInputs
+
+    cache = AccountSelectionCache(ttl_seconds=30, max_entries=1)
+    inputs = SelectionInputs([], {}, {}, {})
+    first = ("first", None, None, "", None)
+    second = ("second", None, None, "", None)
+    await cache.set(inputs, first)
+    await cache.set(inputs, second)
+    assert await cache.get(first) is None
+    assert await cache.get(second) is inputs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "query"), [("get_user", "get_by_id"), ("get_user_by_username", "get_by_username")])
+async def test_dashboard_user_cache_bounds_negative_lookups(monkeypatch, method, query):
+    from app.core.auth import dashboard_users_cache as users
+
+    lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(users.DashboardUsersRepository, query, lookup)
+    cache = users.DashboardUsersCache(max_entries=1)
+    read = getattr(cache, method)
+    for key in ("first", "second", "second", "first"):
+        assert await read(key) is None
+    assert lookup.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_dashboard_invalidation_can_complete_during_user_read(monkeypatch):
+    import asyncio
+
+    from app.core.auth import dashboard_users_cache as users
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def read(_repo, key):
+        reads.append(key)
+        entered.set()
+        await release.wait()
+        return None
+
+    monkeypatch.setattr(users.DashboardUsersRepository, "get_by_id", read)
+    cache = users.DashboardUsersCache()
+    task = asyncio.create_task(cache.get_user("first"))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        await asyncio.wait_for(cache.invalidate(propagate=False), 2)
+    finally:
+        release.set()
+        await task
+    await cache.get_user("first")
+    assert reads == ["first", "first"]

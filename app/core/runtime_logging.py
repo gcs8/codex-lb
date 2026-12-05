@@ -99,7 +99,7 @@ _INVITE_PATH_PRECHECK = "/api/dashboard-auth/invite/"
 # one spelling of a parameter the route accepts in several. Values are never
 # decoded: they are replaced whole, so nothing decoded is ever written back out.
 _OIDC_CALLBACK_PRECHECK = "/api/dashboard-auth/oidc/callback"
-_OIDC_CALLBACK_QUERY_PATTERN = re.compile(re.escape(_OIDC_CALLBACK_PRECHECK) + r"\?([^\s\"'<>]*)")
+_OIDC_CALLBACK_QUERY_PATTERN = re.compile(r"(" + re.escape(_OIDC_CALLBACK_PRECHECK) + r"/?)\?([^\s\"'<>]*)")
 #: Kept as groups so the separators survive the rebuild verbatim.
 _OIDC_CALLBACK_PARAMETER_SPLIT = re.compile(r"([&;])")
 _OIDC_CALLBACK_CREDENTIAL_KEYS = frozenset({"code", "state"})
@@ -154,9 +154,9 @@ def _redact_oidc_callback_parameter(parameter: str) -> str:
 def _redact_oidc_callback_query(match: re.Match[str]) -> str:
     """Mask ``code`` and ``state`` inside one callback query, keeping the rest readable."""
 
-    parts = _OIDC_CALLBACK_PARAMETER_SPLIT.split(match.group(1))
+    parts = _OIDC_CALLBACK_PARAMETER_SPLIT.split(match.group(2))
     query = "".join(part if index % 2 else _redact_oidc_callback_parameter(part) for index, part in enumerate(parts))
-    return f"{_OIDC_CALLBACK_PRECHECK}?{query}"
+    return f"{match.group(1)}?{query}"
 
 
 def _redact_oidc_callback_on_line(text: str) -> str:
@@ -284,6 +284,14 @@ class UtcDefaultFormatter(_RedactingFormatterMixin, DefaultFormatter):
 
 
 class UtcAccessFormatter(_RedactingFormatterMixin, AccessFormatter):
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            client, method, path, version, status = record.args
+            if isinstance(path, str) and not path.isprintable():
+                record = copy.copy(record)
+                record.args = (client, method, printable_log_field(path), version, status)
+        return super().formatMessage(record)
+
     converter: Callable[[float | None], time.struct_time] = staticmethod(_utc_converter)
 
 
@@ -574,6 +582,10 @@ def install_redacting_loop_exception_handler(loop: asyncio.AbstractEventLoop) ->
     loop.set_exception_handler(_handler)
 
 
+def printable_log_field(value: str) -> str:
+    return value if value.isprintable() else "".join(ch if ch.isprintable() else " " for ch in value)
+
+
 def log_error_response(
     logger: logging.Logger,
     request: Request,
@@ -591,7 +603,7 @@ def log_error_response(
         category,
         get_request_id(),
         request.method,
-        request.url.path,
+        printable_log_field(request.url.path),
         status_code,
         _error_log_field(code),
         _error_log_field(message),

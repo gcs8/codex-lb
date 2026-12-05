@@ -516,6 +516,7 @@ from app.modules.proxy.request_policy import (
     validate_model_access,
     validate_top_level_compaction_trigger_input_shape,
 )
+from app.modules.proxy.response_create_limit import write_guarded_response_dump
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED, selection_failure_response
 from app.modules.proxy.tool_call_dedupe import (
     mark_duplicate_tool_call_downstream_event,
@@ -2743,10 +2744,12 @@ class _WebSocketMixin:
                                 request_state.fresh_upstream_request_text,
                                 account,
                             )
-                            _websocket_enforce_response_create_text_size(request_state, fresh_upstream_request_text)
+                            async with write_guarded_response_dump():
+                                _websocket_enforce_response_create_text_size(request_state, fresh_upstream_request_text)
                             request_state.fresh_upstream_request_text = fresh_upstream_request_text
                         request_state.request_text = text_data
-                        _facade()._enforce_response_create_size_limit(request_state)
+                        async with write_guarded_response_dump():
+                            _facade()._enforce_response_create_size_limit(request_state)
                     if (
                         text_data is not None
                         and request_state is not None
@@ -3434,18 +3437,19 @@ class _WebSocketMixin:
             request_usage_budget=estimate_api_key_request_usage(responses_payload),
         )
         try:
-            request_state, text_data = proxy._prepare_response_bridge_request_state(
-                responses_payload,
-                api_key=refreshed_api_key,
-                api_key_reservation=reservation,
-                include_type_field=True,
-                attach_event_queue=False,
-                transport=_REQUEST_TRANSPORT_WEBSOCKET,
-                client_metadata=client_metadata,
-                headers=headers,
-                session_id=session_id,
-            )
-        except ProxyResponseError:
+            async with write_guarded_response_dump():
+                request_state, text_data = proxy._prepare_response_bridge_request_state(
+                    responses_payload,
+                    api_key=refreshed_api_key,
+                    api_key_reservation=reservation,
+                    include_type_field=True,
+                    attach_event_queue=False,
+                    transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                    client_metadata=client_metadata,
+                    headers=headers,
+                    session_id=session_id,
+                )
+        except (ProxyResponseError, asyncio.CancelledError):
             await proxy._release_websocket_reservation(reservation)
             raise
         request_state.useragent = useragent
@@ -7128,7 +7132,8 @@ class _WebSocketMixin:
                     request_error_param = "input"
             if index == last_index:
                 try:
-                    _facade()._maybe_dump_oversized_response_create_request(
+                    await asyncio.to_thread(
+                        _facade()._maybe_dump_oversized_response_create_request,
                         request_state,
                         account_id_value=account_id_value,
                         error_code=request_error_code,

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import queue
+import tempfile
 import threading
 import time
 import zlib
@@ -528,10 +529,14 @@ def _recover_corrupt_gzip_archive(path: Path) -> None:
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     backup = path.with_name(f"{path.name}.corrupt-{timestamp}")
-    recovered = path.with_name(f".{path.name}.recovered-{timestamp}")
+    recovered: Path | None = None
     recovered_count = 0
     try:
-        with gzip.open(path, "rb") as source, recovered.open("wb") as target:
+        with (
+            gzip.open(path, "rb") as source,
+            tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.recovered-", delete=False) as target,
+        ):
+            recovered = Path(target.name)
             while True:
                 try:
                     line = source.readline()
@@ -553,7 +558,8 @@ def _recover_corrupt_gzip_archive(path: Path) -> None:
             },
         )
     except Exception:
-        recovered.unlink(missing_ok=True)
+        if recovered is not None:
+            recovered.unlink(missing_ok=True)
         logger.warning("Failed to recover corrupt conversation archive gzip", exc_info=True)
 
 

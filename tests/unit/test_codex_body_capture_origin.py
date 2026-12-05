@@ -19,6 +19,8 @@ then sends the turn, carrying ``previous_response_id`` for the primed response.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -216,3 +218,19 @@ def test_a_second_turn_never_overwrites_the_first_capture(tmp_path: Path) -> Non
     body_path = destination / f"body-gpt-5.5-websocket-{_STAMP}.json"
     assert json.loads(body_path.read_text(encoding="utf-8"))["instructions"] == "base"
     assert [entry["extra_turn"] for entry in captured] == [False, True]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX creation modes")
+def test_captured_turn_prewarm_and_headers_are_private(tmp_path):
+    client, _, destination = _origin(tmp_path, slug="sample", transport="websocket")
+    previous = os.umask(0)
+    try:
+        with client.websocket_connect("/v1/responses") as websocket:
+            websocket.send_json(_prewarm_frame("sample"))
+            websocket.send_json(_turn_frame("sample"))
+            assert websocket.receive_json()["type"]
+    finally:
+        os.umask(previous)
+    files = list(destination.iterdir())
+    assert {p.name.split("-")[0] for p in files} == {"prewarm", "body", "headers"}
+    assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files)

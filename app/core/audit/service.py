@@ -6,6 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Protocol
 
+from pydantic.alias_generators import to_snake
+
 from app.core.audit.types import (
     AuditActor,
     AuditAuthMethod,
@@ -19,7 +21,7 @@ from app.core.audit.types import (
 from app.core.shutdown import is_control_plane_task_admission_open, wait_for_tasks_to_drain
 from app.core.utils.request_id import get_request_id
 from app.db.models import AuditLog
-from app.db.session import get_session
+from app.db.session import get_background_session
 
 __all__ = [
     "AuditActor",
@@ -41,20 +43,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-_REDACTED_DETAIL_KEYS = frozenset(
-    {
-        "access_token",
-        "api_key",
-        "authorization",
-        "id_token",
-        "key",
-        "password",
-        "refresh_token",
-        "secret",
-        "token",
-    }
-)
-
+_REDACTED_DETAIL_FRAGMENTS = ("secret", "token", "password", "apikey", "privatekey", "authorization")
+_MAX_AUDIT_TASKS = 128
 _AUDIT_LOG_TASKS: set[asyncio.Task[None]] = set()
 
 
@@ -62,7 +52,14 @@ def _sanitize_details(details: AuditDetails | None) -> dict[str, AuditDetailValu
     if not details:
         return None
 
-    sanitized = {key: value for key, value in details.items() if key.strip().lower() not in _REDACTED_DETAIL_KEYS}
+    sanitized = {}
+    for key, value in details.items():
+        normalized = to_snake(key.strip())
+        if not normalized.endswith(("_id", "_prefix")):
+            compact = normalized.replace("_", "")
+            if compact == "key" or any(fragment in compact for fragment in _REDACTED_DETAIL_FRAGMENTS):
+                continue
+        sanitized[key] = value
     return sanitized or None
 
 
@@ -78,7 +75,7 @@ class DatabaseAuditSink:
     async def emit(self, event: AuditEvent) -> None:
         actor = event.actor
         target = event.target
-        async for session in get_session():
+        async with get_background_session() as session:
             session.add(
                 AuditLog(
                     timestamp=event.timestamp,
@@ -136,7 +133,7 @@ def _build_event(
         target=target,
         severity=severity,
         details=_sanitize_details(details),
-        request_id=request_id,
+        request_id=request_id or get_request_id(),
     )
 
 
@@ -170,11 +167,14 @@ class AuditService:
         if not is_control_plane_task_admission_open():
             logger.warning("Audit log task rejected after shutdown admission closed: %s", action)
             return
+        if len(_AUDIT_LOG_TASKS) >= _MAX_AUDIT_TASKS:
+            logger.warning("Audit log task limit reached for action %s", action)
+            return
         event = _build_event(
             action,
             actor_ip,
             details,
-            request_id or get_request_id(),
+            request_id,
             actor=actor,
             target=target,
             severity=severity,

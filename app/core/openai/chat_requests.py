@@ -489,6 +489,6 @@ def _is_oversized_data_url(url: str) -> bool:
         return False
     if ";base64" not in header:
         return False
-    padding = data.count("=")
+    padding = int(data.endswith("=")) + int(data.endswith("=="))
     size = (len(data) * 3) // 4 - padding
     return size > 8 * 1024 * 1024

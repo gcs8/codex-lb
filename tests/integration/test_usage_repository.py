@@ -1859,3 +1859,19 @@ async def test_list_quota_keys_postgres_loose_scan_matches_distinct(db_setup):
     assert "codex_spark" in since_keys
     emitted_sql = "\n".join(statements).lower()
     assert "distinct" not in emitted_sql
+
+
+def test_bulk_history_since_sqlite_cache_evicts_oldest_query(tmp_path, monkeypatch):
+    from app.modules.usage import repository
+
+    db = str(tmp_path / "usage.db")
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "create table usage_history (id integer primary key, account_id text, used_percent real, "
+            "recorded_at text, reset_at real, window_minutes integer, window text)"
+        )
+    monkeypatch.setattr(repository, "_BULK_HISTORY_SQLITE_CACHE", {})
+    monkeypatch.setattr(repository, "_BULK_HISTORY_SQLITE_MAX_ENTRIES", 2)
+    for account in ("first", "second", "third"):
+        _bulk_history_since_sqlite(db, [account], "primary", datetime(2026, 1, 1))
+    assert [key[1] for key in repository._BULK_HISTORY_SQLITE_CACHE] == [("second",), ("third",)]

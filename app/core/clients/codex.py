@@ -687,6 +687,10 @@ def _native_timeout_parts(value: Any) -> tuple[float | None, float | None, float
     return total, connect, response_head
 
 
+def multipart_content_type(value: str) -> str:
+    return "".join(ch for ch in value if ch.isprintable()).strip() or "application/octet-stream"
+
+
 def _encode_native_multipart(data: Any, files: Any) -> tuple[bytes, str] | None:
     data_items = _form_items(data)
     file_items = _form_items(files)
@@ -718,6 +722,7 @@ def _encode_native_multipart(data: Any, files: Any) -> tuple[bytes, str] | None:
         filename = str(value[0] or name)
         file_value = value[1]
         content_type = str(value[2]) if len(value) >= 3 and value[2] else "application/octet-stream"
+        content_type = multipart_content_type(content_type)
         if isinstance(file_value, str):
             payload = file_value.encode()
         elif isinstance(file_value, (bytes, bytearray, memoryview)):
@@ -823,7 +828,7 @@ def _add_form_file(form: aiohttp.FormData, name: str, value: Any) -> None:
             name,
             file_value,
             filename=str(filename) if filename else None,
-            content_type=str(content_type) if content_type else None,
+            content_type=multipart_content_type(str(content_type)) if content_type else None,
         )
         return
     form.add_field(name, value)

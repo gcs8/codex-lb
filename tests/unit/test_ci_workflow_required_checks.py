@@ -231,3 +231,11 @@ def test_cargo_deny_exception_tracks_pinned_hyper() -> None:
     pinned = manifest["workspace"]["dependencies"]["hyper"] == "=1.8.1"
     assert ("RUSTSEC-2026-0441" in advisories.get("ignore", [])) == pinned
     assert advisories["yanked"] == "deny"
+
+
+def test_action_dependency_updates_require_explicit_merge() -> None:
+    import json
+
+    config = json.loads((Path(__file__).parents[2] / "renovate.json").read_text())
+    rules = [rule for rule in config["packageRules"] if "github-actions" in rule.get("matchManagers", [])]
+    assert rules and all(rule.get("automerge", False) is False for rule in rules)

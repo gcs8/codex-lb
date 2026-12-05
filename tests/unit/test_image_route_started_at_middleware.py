@@ -252,3 +252,45 @@ async def test_mid_stream_generator_failure_propagates_without_terminator() -> N
     # BaseHTTPMiddleware used to append a synthetic ``more_body=False`` chunk before
     # re-raising; pure ASGI leaves the stream unterminated so the server closes it.
     assert bodies == [(b"one", True), (b"two", True)]
+
+
+@pytest.mark.parametrize("path", _IMAGE_PATHS)
+async def test_image_authentication_error_leaves_body_unread(path):
+    app = FastAPI()
+    add_exception_handlers(app)
+
+    @app.post(path)
+    async def deny():
+        raise ProxyAuthError("credentials required")
+
+    reads = []
+    sent = []
+
+    async def receive():
+        reads.append(True)
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    await app(_http_scope(path, json_body=True), receive, send)
+    assert sent[0]["status"] == 401
+    assert reads == []
+
+
+@pytest.mark.parametrize("path", ["/api/sample", "/v1/sample", "/scim/sample"])
+async def test_framework_errors_preserve_protocol_headers(path):
+    from fastapi import HTTPException
+
+    app = FastAPI()
+    add_exception_handlers(app)
+    headers = {"Allow": "POST", "WWW-Authenticate": "Bearer", "Retry-After": "10"}
+
+    @app.get(path)
+    async def endpoint():
+        raise HTTPException(status_code=429, headers=headers)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://service.test") as client:
+        response = await client.get(path)
+    assert response.status_code == 429
+    assert all(response.headers[name] == value for name, value in headers.items())

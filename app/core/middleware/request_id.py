@@ -17,19 +17,28 @@ from app.core.utils.request_id import (
 
 
 def _inbound_request_id(scope: Scope) -> str | None:
-    """Return the first ``x-request-id`` value, else the first ``request-id`` value."""
+    """Choose one bounded correlation ID for context, forwarding and the response."""
+    headers = scope.get("headers", [])
     x_request_id: bytes | None = None
     request_id: bytes | None = None
-    for name, value in scope.get("headers", []):
+    normalize = False
+    for name, value in headers:
         lowered = name.lower()
-        if x_request_id is None and lowered == b"x-request-id":
+        if lowered not in {b"x-request-id", b"request-id"}:
+            continue
+        if not value or len(value) > 100 or any(byte < 33 or byte > 126 for byte in value):
+            normalize = True
+            continue
+        if lowered == b"x-request-id" and x_request_id is None:
             x_request_id = value
-        elif request_id is None and lowered == b"request-id":
+        elif lowered == b"request-id" and request_id is None:
             request_id = value
-    inbound = x_request_id or request_id
-    if not inbound:
-        return None
-    return inbound.decode("latin-1")
+    chosen = x_request_id or request_id
+    if normalize:
+        chosen = chosen or str(uuid4()).encode("ascii")
+        scope["headers"] = [(k, v) for k, v in headers if k.lower() not in {b"x-request-id", b"request-id"}]
+        scope["headers"].append((b"x-request-id", chosen))
+    return chosen.decode("ascii") if chosen else None
 
 
 class RequestIdMiddleware:

@@ -1034,3 +1034,14 @@ def test_chat_rejects_unknown_message_role():
     }
     with pytest.raises(ValidationError, match="Unsupported message role"):
         ChatCompletionsRequest.model_validate(payload)
+
+
+def test_inline_image_size_deducts_only_terminal_padding():
+    from app.core.openai.chat_requests import _is_oversized_data_url
+
+    limit = 8 * 1024 * 1024
+    encoded_length = ((limit + 2) // 3) * 4
+    prefix = "data:image/png;base64,"
+    assert not _is_oversized_data_url(prefix + "a" * (encoded_length - 1) + "=")
+    assert _is_oversized_data_url(prefix + "=" + "a" * (encoded_length - 1))
+    assert _is_oversized_data_url(prefix + "a" * encoded_length + "====")

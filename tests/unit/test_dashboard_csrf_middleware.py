@@ -329,3 +329,12 @@ async def test_rejection_log_marks_unparsable_origin_and_null(caplog: pytest.Log
     assert len(records) == 2
     assert "origin=- expected=https://dashboard.example:8443" in records[0]
     assert "origin=null expected=https://dashboard.example:8443" in records[1]
+
+
+async def test_logged_rejection_fields_are_printable(caplog):
+    async with _client() as client:
+        response = await client.post("/api/section%0Aname", headers={"Sec-Fetch-Site": "cross" + chr(31) + "site"})
+    assert response.status_code == 403
+    message = caplog.records[-1].getMessage()
+    assert message.isprintable()
+    assert "sec_fetch_site=cross site" in message

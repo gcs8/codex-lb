@@ -561,3 +561,20 @@ def test_utc_default_formatter_formats_without_converter_binding_error():
     record.created = 0.0
 
     assert formatter.format(record) == "1970-01-01T00:00:00Z hello"
+
+
+@pytest.mark.parametrize(("args", "expected"), [([], "192.0.2.10"), (["--host", "192.0.2.11"], "192.0.2.11")])
+def test_cli_passes_selected_host_to_the_metrics_listener(monkeypatch, args, expected):
+    from app.core import metrics
+
+    monkeypatch.setattr(metrics, "_bind_host", "127.0.0.1")
+
+    monkeypatch.setenv("HOST", "192.0.2.10")
+    hosts = []
+
+    def record(_app, **options):
+        hosts.extend((options["host"], metrics.get_metrics_bind_host()))
+
+    monkeypatch.setattr(cli, "_run_server", record)
+    cli.main(args)
+    assert hosts == [expected, expected]
