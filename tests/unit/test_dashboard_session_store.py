@@ -163,3 +163,20 @@ def test_garbage_and_empty_cookies_are_rejected() -> None:
     assert store.get("") is None
     assert store.get("   ") is None
     assert store.get("not-a-fernet-token") is None
+
+
+@pytest.mark.parametrize("_key_rotation", range(2))
+def test_cookie_stores_use_current_test_key(temp_key_file, _key_rotation: int) -> None:
+    """Each invocation seals with its own fixture key after the stores have been used."""
+    from app.modules.dashboard_auth.oidc_flows import get_oidc_flow_cookie_store, get_oidc_pending_cookie_store
+    from app.modules.dashboard_auth.service import get_dashboard_session_store, get_step_up_cookie_store
+
+    cookies = (
+        get_dashboard_session_store().create_guest_session(ttl_seconds=60, guest_session_generation=1),
+        get_step_up_cookie_store().create("user", session_generation=1, verified_at=_NOW),
+        get_oidc_flow_cookie_store().create("state"),
+        get_oidc_pending_cookie_store().create(provider_id="provider", reference="reference"),
+    )
+    current = TokenEncryptor(key_file=temp_key_file)
+    for cookie in cookies:
+        assert json.loads(current.decrypt(cookie.encode("ascii")))["exp"] > 0

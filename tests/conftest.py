@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="codex-lb-tests-"))
+atexit.register(shutil.rmtree, TEST_DB_DIR)
 TEST_DB_PATH = TEST_DB_DIR / "codex-lb.db"
 
 os.environ["CODEX_LB_DATABASE_URL"] = os.environ.get(
@@ -427,8 +430,17 @@ def temp_key_file(monkeypatch):
     key_path = TEST_DB_DIR / f"encryption-{uuid4().hex}.key"
     monkeypatch.setenv("CODEX_LB_ENCRYPTION_KEY_FILE", str(key_path))
     from app.core.config.settings import get_settings
+    from app.modules.dashboard_auth.oidc_flows import get_oidc_flow_cookie_store, get_oidc_pending_cookie_store
+    from app.modules.dashboard_auth.service import get_dashboard_session_store, get_step_up_cookie_store
 
     get_settings.cache_clear()
+    for store in (
+        get_dashboard_session_store(),
+        get_step_up_cookie_store(),
+        get_oidc_flow_cookie_store(),
+        get_oidc_pending_cookie_store(),
+    ):
+        store._encryptor = None
     return key_path
 
 
@@ -464,6 +476,11 @@ def _reset_codex_version_cache():
 
 def _reset_global_state() -> None:
     """Reset global singletons that leak between tests."""
+    from app.core.auth.providers.oidc import get_oidc_metadata_cache
+    from app.modules.usage.repository import _clear_bulk_history_since_sqlite_cache
+
+    get_oidc_metadata_cache().clear()
+    _clear_bulk_history_since_sqlite_cache()
     try:
         from app.core.auth.api_key_cache import get_api_key_cache
 
@@ -570,8 +587,13 @@ def _reset_global_state() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_hot_path_caches():
-    """Reset T20 hot-path caches between tests to prevent state leakage."""
+def _reset_hot_path_caches(monkeypatch):
+    """Give each test fresh rate-limit stores, including their locks and generations."""
+    from app.modules.proxy import rate_limit_cache
+    from app.modules.rate_limit_reset_credits import store
+
+    monkeypatch.setattr(rate_limit_cache, "_rate_limit_headers_cache", rate_limit_cache.RateLimitHeadersCache())
+    monkeypatch.setattr(store, "_rate_limit_reset_credits_store", store.RateLimitResetCreditsStore())
     _reset_global_state()
     yield
     _reset_global_state()

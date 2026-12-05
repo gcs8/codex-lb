@@ -12,9 +12,9 @@ Use this runbook when investigating `fast` tier behavior for `Codex CLI`.
 
 ## Preconditions
 
-- Repo path: `/home/egor/services/codex-lb-defin85`
+- Run commands from the repository root.
 - Python env: `.venv`
-- DB connection is configured in `.env.local`
+- Configure the app database in `.env.local` and set the matching libpq connection parameters for `psql`. Use a read-only database role.
 - The target account is already imported into `codex-lb`
 - `codex` CLI is installed on the host
 
@@ -34,7 +34,7 @@ Use this runbook when investigating `fast` tier behavior for `Codex CLI`.
 Check that the account exists and note its plan:
 
 ```bash
-PGPASSWORD='p-123456' psql -h 127.0.0.1 -U root -d codex_lb -c "select email,plan_type,status,chatgpt_account_id from accounts where email='TARGET_EMAIL';"
+psql -d codex_lb -c "select email,plan_type,status,chatgpt_account_id from accounts where email='TARGET_EMAIL';"
 ```
 
 Interpretation:
@@ -49,7 +49,7 @@ This probe bypasses `codex-lb` selection and measures what the upstream returns 
 Run:
 
 ```bash
-set -a && source /home/egor/services/codex-lb-defin85/.env.local && set +a && cd /home/egor/services/codex-lb-defin85 && .venv/bin/python - <<'PY'
+set -a && source ./.env.local && set +a && .venv/bin/python - <<'PY'
 import asyncio, json
 from sqlalchemy import select
 
@@ -149,7 +149,7 @@ background usage/model-registry loops may run and do not affect the probe):
 Prepare an isolated `HOME` for the CLI:
 
 ```bash
-tmp_home="$(mktemp -d /tmp/codex-ws-check.XXXXXX)"
+tmp_home="$(mktemp -d)"
 mkdir -p "$tmp_home/.codex"
 cp "$HOME/.codex/auth.json" "$tmp_home/.codex/auth.json"
 cat > "$tmp_home/.codex/config.toml" <<'EOF'
@@ -169,13 +169,13 @@ EOF
 Run the CLI:
 
 ```bash
-HOME="$tmp_home" RUST_LOG=debug codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -C /home/egor/services/codex-lb-defin85 "Reply with OK only." > /tmp/codex-ws-run.out 2> /tmp/codex-ws-run.err
+HOME="$tmp_home" RUST_LOG=debug codex exec --sandbox read-only -C "$PWD" "Reply with OK only." > "$tmp_home/run.out" 2> "$tmp_home/run.err"
 ```
 
 Confirm that websocket transport was used:
 
 ```bash
-rg -n "connecting to websocket|successfully connected to websocket|POST /backend-api/codex/responses|fallback|Unsupported service_tier" /tmp/codex-ws-run.err
+rg -n "connecting to websocket|successfully connected to websocket|POST /backend-api/codex/responses|fallback|Unsupported service_tier" "$tmp_home/run.err"
 ```
 
 Useful signals:
@@ -185,13 +185,13 @@ Useful signals:
 - The command output file should contain the model result, for example:
 
 ```bash
-sed -n '1,40p' /tmp/codex-ws-run.out
+sed -n '1,40p' "$tmp_home/run.out"
 ```
 
 Check the latest request log written by `codex-lb`:
 
 ```bash
-PGPASSWORD='p-123456' psql -h 127.0.0.1 -U root -d codex_lb -c "select requested_at,account_id,request_id,model,service_tier,status,error_code,error_message from request_logs order by requested_at desc limit 5;"
+psql -d codex_lb -c "select requested_at,account_id,request_id,model,service_tier,status,error_code,error_message from request_logs order by requested_at desc limit 5;"
 ```
 
 Dashboard shortcut:

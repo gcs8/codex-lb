@@ -264,9 +264,9 @@ def test_retag_skips_legacy_sqlite_without_model_provider_column(tmp_path: Path)
 
 
 def test_sqlite_uri_path_normalizes_windows_separators() -> None:
-    quoted = codex_sessions_retag._quote_sqlite_uri_path(r"C:\Users\nicef\.codex\state_5.sqlite")
+    quoted = codex_sessions_retag._quote_sqlite_uri_path(r"C:\Users\example\.codex\state_5.sqlite")
 
-    assert quoted == "C:/Users/nicef/.codex/state_5.sqlite"
+    assert quoted == "C:/Users/example/.codex/state_5.sqlite"
     assert "%5C" not in quoted
 
 
@@ -370,7 +370,7 @@ def test_wsl_codex_home_does_not_scan_other_windows_profiles(
 
 
 def test_windows_userprofile_maps_to_wsl_mount_path() -> None:
-    assert codex_sessions_retag._wsl_path_from_windows_userprofile("C:\\Users\\nicef") == Path("/mnt/c/Users/nicef")
+    assert codex_sessions_retag._wsl_path_from_windows_userprofile("C:\\Users\\example") == Path("/mnt/c/Users/example")
 
 
 def test_container_cgroup_detection_is_scoped_to_retag_module(tmp_path: Path) -> None:

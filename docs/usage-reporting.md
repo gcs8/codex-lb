@@ -29,12 +29,6 @@ When a model's price becomes available, retained subscription requests with miss
 
 The Codex client-version fallback is also retained across restarts. Bundled prices and the stable Codex version are maintained by a daily update workflow that opens a reviewable PR. Operators do not need an extra API key or configuration setting.
 
-*Spec: [upstream-metadata](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/upstream-metadata)*
-
----
-
-*Spec: [frontend-architecture](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/frontend-architecture)*
-
 ## Plan Capacity and Tier Overrides
 
 Subscription quotas are published per month as multiples of the $20 Plus plan
@@ -63,3 +57,9 @@ as a raw monthly credit allowance, optionally with an end date:
 
 Rolling back to a build without overrides keeps the columns but ignores them,
 so capacity falls back to that build's constants.
+
+For key-scoped usage, `/v1/usage` and `/v1/lb/summary` require a registered proxy key even when global proxy authentication is disabled. The same rule covers `/v1/reset-credit` and [Live Voice](live-voice.md).
+
+---
+
+*Specs: [frontend-architecture](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/frontend-architecture) · [upstream-metadata](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/upstream-metadata) · [usage-refresh-policy](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/usage-refresh-policy)*

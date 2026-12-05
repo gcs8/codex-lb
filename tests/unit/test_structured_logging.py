@@ -280,12 +280,12 @@ def test_build_log_config_exposes_app_loggers_via_root_handler(monkeypatch):
 # --- rendered-record redaction backstop -------------------------------------
 
 
-_PROXY_AUTHORITY = "183.110.26.193:6014"
+_PROXY_AUTHORITY = "198.51.100.10:6014"
 
 
 def _connection_key_line(proxy_url: str) -> str:
     # Exact shape uvloop's default exception handler logs for aiohttp
-    # Connection.__del__ (evidence: prod 'Unclosed connection' ERROR lines).
+    # Connection.__del__.
     return (
         "Unclosed connection\n"
         "client_connection: Connection<ConnectionKey(host='chatgpt.com', port=443, is_ssl=True, ssl=True, "
@@ -364,7 +364,7 @@ def test_redact_rendered_log_text_masks_raw_userinfo_with_apostrophe():
 
 
 def test_redact_rendered_log_text_leaves_quoted_host_only_url_before_quoted_email_alone():
-    line = "proxy=URL('http://183.110.26.193:6014'), owner='ops@example.com'"
+    line = "proxy=URL('http://198.51.100.10:6014'), owner='ops@example.com'"
 
     assert runtime_logging.redact_rendered_log_text(line) == line
 

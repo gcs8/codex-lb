@@ -86,9 +86,9 @@ _SKILLS = (
     "</skills_instructions>"
 )
 _ENVIRONMENT = (
-    "<environment_context>\n  <cwd>/mnt/scratch/checkout</cwd>\n  <shell>zsh</shell>\n"
+    "<environment_context>\n  <cwd>/workspace/example-checkout</cwd>\n  <shell>zsh</shell>\n"
     "  <current_date>2026-09-11</current_date>\n  <timezone>Europe/Berlin</timezone>\n"
-    "  <filesystem><workspace_roots><root>/mnt/scratch/checkout</root></workspace_roots></filesystem>\n"
+    "  <filesystem><workspace_roots><root>/workspace/example-checkout</root></workspace_roots></filesystem>\n"
     "</environment_context>"
 )
 
@@ -319,7 +319,7 @@ def test_nothing_the_capture_authored_survives_the_realistic_body() -> None:
         _LIVE_TURN,
         _LIVE_INSTALLATION,
         _HOME,
-        "/mnt/scratch/checkout",
+        "/workspace/example-checkout",
         "acme-payroll-export",
         "Europe/Berlin",
         "2026-09-11",

@@ -390,7 +390,7 @@ async def test_privacy_quick_check_identifying_values_never_serialize(async_sess
     encryptor = TokenEncryptor()
     account = Account(
         id="account-private-id",
-        email="alice@corp.com",
+        email="alice@org.example",
         workspace_id="W1",
         plan_type="team",
         access_token_encrypted=encryptor.encrypt("access-private"),
@@ -425,7 +425,7 @@ async def test_privacy_quick_check_identifying_values_never_serialize(async_sess
             account_id=account.id,
             model="corp-internal-gpt",
             useragent_group="senpi",
-            useragent="senpi/1.0 alice@corp.com",
+            useragent="senpi/1.0 alice@org.example",
             client_ip="192.0.2.9",
             # Error status so the private code exercises the top-errors
             # sanitizer; cancelled/success rows are excluded from that metric.
@@ -445,7 +445,7 @@ async def test_privacy_quick_check_identifying_values_never_serialize(async_sess
 
     for private_value in (
         "alice",
-        "corp.com",
+        "org.example",
         "W1",
         "corp-internal-gpt",
         "senpi",

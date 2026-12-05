@@ -2649,18 +2649,18 @@ def test_compact_trimming_preserves_historical_side_effect_tool_pair():
         "call_id": "call-gitea-pr-create",
         "arguments": json.dumps(
             {
-                "cmd": "tea-cli pulls create --repo postgis/postgis --head Komzpa:fix/docs-solid-renderer-6105",
-                "workdir": "/home/kom/proj/ai_pr/postgis-docs-solid-renderer-6105",
+                "cmd": "tea-cli pulls create --repo example/project --head contributor:fix/docs",
+                "workdir": "/workspace/project",
             }
         ),
     }
     pr_create_output = {
         "type": "function_call_output",
         "call_id": "call-gitea-pr-create",
-        "output": "Created pull request https://gitea.osgeo.org/postgis/postgis/pulls/478",
+        "output": "Created pull request https://forge.example/example/project/pulls/1",
     }
     input_items = [
-        {"role": "user", "content": "open a PostGIS Gitea PR"},
+        {"role": "user", "content": "open a project PR"},
         {"role": "assistant", "content": "pre-side-effect filler " + "x" * 260_000},
         pr_create_call,
         pr_create_output,

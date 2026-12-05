@@ -1,6 +1,6 @@
 # codex-lb concurrency bug taxonomy
 
-Evidence base: I mined the full local `origin/main` history in this worktree after `git fetch origin`. As of this run `git log --oneline origin/main | wc -l` reports 1063 commits, not the approximate 1600 in the prompt; the taxonomy below is therefore scoped to the complete fetched `origin/main` visible here. I used keyword unions over fix/test/deflake subjects and read representative diffs for the strongest chains, especially reservation leaks, bridge continuity, timeout budgets, drain/shutdown, and cross-replica ownership.
+This taxonomy covers the 1,063 commits in the reviewed `origin/main` snapshot. The review searched fix, test and deflake commit subjects and traced representative diffs for reservation leaks, bridge continuity, timeout budgets, drain and shutdown, and cross-replica ownership.
 
 The CSV companion is `taxonomy.csv`; it has one classified row per evidence commit. Large aggregate commits are assigned to their dominant class in the CSV, while cross-class recurrence is called out in prose below.
 

@@ -187,12 +187,12 @@ fixture-shape test must therefore go through
 
 ## Capture a new body
 
-One command. No ChatGPT credentials, no upstream contact, no quota:
+Set `WORK_DIR` to a private directory outside the repository on persistent storage, for example `WORK_DIR="$HOME/codex-lb-work"`. Captures run locally without ChatGPT credentials or quota.
 
 ```bash
 uv run python -m scripts.traffic_analysis.codex_body_capture \
   --model gpt-5.5 --model gpt-5.6-sol --transport http \
-  --out /mnt/scratch/tmp/codex-body-capture-$(date -u +%Y%m%d)
+  --out "${WORK_DIR:?set WORK_DIR}/codex-body-capture-$(date -u +%Y%m%d)"
 ```
 
 The script re-executes itself inside an unprivileged network namespace

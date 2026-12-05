@@ -22,5 +22,3 @@ Source usage parsing MUST preserve reported nonnegative integer reasoning tokens
 - **WHEN** usage is parsed
 - **THEN** that usage is treated as unavailable rather than causing request-log persistence to overflow
 - **AND** the existing fail-closed behavior for API-key limits requiring usage is preserved
-
-## MODIFIED Requirements

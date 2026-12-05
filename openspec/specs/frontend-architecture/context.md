@@ -59,7 +59,7 @@ sections with their controls disabled by the existing `canWrite` gating.
 
 ### Purpose and scope
 
-The dashboard overview and request-log listing are independent operator surfaces. A request-log storage or listing outage should not remove healthy fleet quota and account controls. Normative behavior lives in [`spec.md`](./spec.md); while the change is active, its added requirement lives in [`../../changes/preserve-dashboard-overview-on-log-failure/specs/frontend-architecture/spec.md`](../../changes/preserve-dashboard-overview-on-log-failure/specs/frontend-architecture/spec.md).
+The dashboard overview and request-log listing are independent operator surfaces. A request-log storage or listing outage should not remove healthy fleet quota and account controls. Normative behavior lives in [`spec.md`](./spec.md); while the change is active, its added requirement lives in [`../../changes/archive/2026-08-13-preserve-dashboard-overview-on-log-failure/specs/frontend-architecture/spec.md`](../../changes/archive/2026-08-13-preserve-dashboard-overview-on-log-failure/specs/frontend-architecture/spec.md).
 
 ### Decision rationale
 

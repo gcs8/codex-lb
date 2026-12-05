@@ -18,7 +18,7 @@ _LOOP_FACTORIES = [
     pytest.param(asyncio.new_event_loop, id="asyncio"),
     pytest.param(uvloop.new_event_loop, id="uvloop"),
 ]
-_PROXY_AUTHORITY = "183.110.26.193:6014"
+_PROXY_AUTHORITY = "198.51.100.10:6014"
 
 
 class _LeakyConnection:

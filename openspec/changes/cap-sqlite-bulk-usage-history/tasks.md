@@ -34,4 +34,4 @@
   - Update `test_dashboard_projections_ewma_tail_cap_matches_uncapped_history` to assert `capped_rows == 18 + 64` across both PostgreSQL and SQLite.
 - [x] 3.3 Run test suite: `PYTHONFAULTHANDLER=1 uv run pytest tests/integration/test_usage_repository.py -k "test_bulk_history_since"`.
 - [x] 3.4 Run linting and type checking: `uv run ruff check .`, `uv run ruff format --check .`, and `uv run ty check`.
-- [x] 3.5 Author summary report in `/tmp/work/proposer-report.md`.
+- [x] 3.5 Summarize the verification results.
