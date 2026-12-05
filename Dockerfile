@@ -70,14 +70,15 @@ RUN adduser --disabled-password --gecos "" app \
 
 COPY --from=python-build /opt/venv /opt/venv
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
-COPY --chmod=a=rX app app
-COPY --chmod=a=rX config config
-COPY --chmod=a=rX scripts/docker-entrypoint.sh scripts/docker-entrypoint.sh
-COPY --from=frontend-build --chmod=a=rX /app/app/static app/static
+COPY app app
+COPY config config
+COPY scripts/docker-entrypoint.sh scripts/docker-entrypoint.sh
+COPY --from=frontend-build /app/app/static app/static
 
 # The runtime image copies source files instead of installing the project, so
 # recreate the console-script entry point that pyproject would normally install.
-RUN chmod +x /app/scripts/docker-entrypoint.sh \
+RUN chmod -R a+rX,go-w /app/app /app/config /app/scripts/docker-entrypoint.sh \
+    && chmod +x /app/scripts/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/codex-lb-native-egress \
     && printf '%s\n' '#!/bin/sh' 'exec python -m app.cli "$@"' > /usr/local/bin/codex-lb \
     && chmod +x /usr/local/bin/codex-lb

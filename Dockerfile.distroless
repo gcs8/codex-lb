@@ -21,7 +21,8 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile
 
 COPY frontend ./
-RUN bun run build
+RUN bun run build \
+    && chmod -R a+rX,go-w /app/app/static
 
 FROM python:3.14-slim-bookworm AS python-build
 
@@ -62,6 +63,12 @@ RUN /usr/local/bin/python -m pip uninstall -y pip setuptools wheel || true \
         /usr/local/lib/python*/site-packages/setuptools* \
         /usr/local/lib/python*/site-packages/wheel*
 
+COPY app /staged-app/app
+COPY config /staged-app/config
+COPY scripts/distroless-entrypoint.py /staged-app/scripts/distroless-entrypoint.py
+RUN chmod -R a+rX,go-w /staged-app \
+    && test -z "$(find /staged-app -type f ! -perm -0004 -print -quit)"
+
 FROM gcr.io/distroless/base-debian12:nonroot AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -76,10 +83,10 @@ COPY --from=python-build /usr/local /usr/local
 COPY --from=python-build /opt/venv /opt/venv
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
 COPY --from=python-build --chown=nonroot:nonroot /var/lib/codex-lb /var/lib/codex-lb
-COPY --chmod=a=rX app app
-COPY --chmod=a=rX config config
-COPY --chmod=a=rX scripts/distroless-entrypoint.py scripts/distroless-entrypoint.py
-COPY --from=frontend-build --chmod=a=rX /app/app/static app/static
+COPY --from=python-build /staged-app/app app
+COPY --from=python-build /staged-app/config config
+COPY --from=python-build /staged-app/scripts/distroless-entrypoint.py scripts/distroless-entrypoint.py
+COPY --from=frontend-build /app/app/static app/static
 
 EXPOSE 2455 1455
 

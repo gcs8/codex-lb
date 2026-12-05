@@ -38,11 +38,12 @@ def test_runtime_image_packaging(name: str) -> None:
     dockerfile = (_ROOT / name).read_text()
     assert "--extra metrics --extra tracing" in dockerfile
     assert "/usr/local/bin/pip3.*" in dockerfile
-    for source in ("app app", "config config"):
-        assert f"COPY --chmod=a=rX {source}" in dockerfile
+    assert "--chmod=a=rX" not in dockerfile
+    assert "chmod -R a+rX,go-w" in dockerfile
     assert " scripts scripts" not in dockerfile
     if name.endswith(".distroless"):
         assert "legacy.so" in dockerfile
+        assert "find /staged-app -type f ! -perm -0004" in dockerfile
     else:
         assert "openssl-provider-legacy" in dockerfile
 
