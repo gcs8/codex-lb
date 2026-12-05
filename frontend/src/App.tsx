@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { AppHeader } from "@/components/layout/app-header";
@@ -17,7 +18,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthGate } from "@/features/auth/components/auth-gate";
 import { StepUpDialog } from "@/features/auth/components/step-up-dialog";
-import { hasPermission, useAuthStore } from "@/features/auth/hooks/use-auth";
+import { hasPermission, useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { signedInLoginDestination } from "@/features/auth/oidc-window";
 import { TelemetryConsentDialog } from "@/features/settings/components/telemetry-consent-dialog";
 import { useTimeFormatStore } from "@/hooks/use-time-format";
@@ -55,6 +56,18 @@ function RouteGuard() {
     return pathname === "/dashboard" ? <NotFoundPage /> : <Navigate to="/dashboard" replace />;
   }
   return <Outlet />;
+}
+
+function DashboardRoute() {
+  const { t } = useTranslation();
+  const canReadAccounts = usePermission("accounts:read");
+  if (canReadAccounts) return <DashboardPage />;
+  return (
+    <div className="space-y-2">
+      <h1 className="text-2xl font-semibold tracking-tight">{t("dashboard.page.title")}</h1>
+      <p className="text-sm text-muted-foreground">{t("dashboard.page.accountsRequired")}</p>
+    </div>
+  );
 }
 
 function AppLayout() {
@@ -116,7 +129,7 @@ export default function App() {
                 the card that started it rather than on the dashboard. */}
             <Route path="/login" element={<Navigate to={signedInLoginDestination()} replace />} />
             <Route element={<RouteGuard />}>
-              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/dashboard" element={<DashboardRoute />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/accounts" element={<AccountsPage />} />
               <Route path="/automations" element={<AutomationsPage />} />

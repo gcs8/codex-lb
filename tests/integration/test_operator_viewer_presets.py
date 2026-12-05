@@ -338,6 +338,10 @@ async def test_enabling_a_totp_requirement_needs_the_actors_own_secret(async_cli
         before = (await async_client.get("/api/settings")).json()
         assert before["totpRequiredForAdminRole"] is False
         assert "totpConfigured" not in before  # per-account: the session response carries it
+        viewer_settings = await viewer.get("/api/settings")
+        assert viewer_settings.status_code == 200
+        assert viewer_settings.json()["usersWithoutTotpCount"] == 0
+        assert viewer_settings.json()["adminsWithoutTotpCount"] == 0
         assert before["usersWithoutTotpCount"] == 5
         assert before["adminsWithoutTotpCount"] == 3  # admin, admin2, auditor
 

@@ -285,7 +285,7 @@ describe("SettingsPage", () => {
     expect(screen.getByText("Telemetry Settings")).toBeInTheDocument();
   });
 
-  it("renders the security-bearing controls read-only for an operator (write without security:write)", async () => {
+  it("shows operational settings and hides the firewall for an operator", async () => {
     useAuthStore.setState({ permissions: OPERATOR_PERMISSIONS });
     useUpstreamProxyAdminMock.mockReturnValue({
       upstreamProxyQuery: { data: createUpstreamProxyAdmin(), error: null },
@@ -303,7 +303,7 @@ describe("SettingsPage", () => {
 
     await expandAdvancedSettings();
 
-    expect(firewallSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
+    expect(firewallSectionMock).not.toHaveBeenCalled();
     expect(upstreamProxySettingsMock).toHaveBeenCalledWith(
       expect.objectContaining({ busy: false, canCreateEndpoint: false }),
     );
@@ -345,7 +345,7 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("Password Settings")).not.toBeInTheDocument();
     expect(screen.queryByText("Session Settings")).not.toBeInTheDocument();
     expect(importSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: true }));
-    expect(telemetrySettingsMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
+    expect(telemetrySettingsMock).not.toHaveBeenCalled();
     // Backend answers API-key and upstream-proxy reads with 403 for guests, so
     // the section is not mounted and the admin query is never enabled.
     expect(screen.queryByText("API Keys Section")).not.toBeInTheDocument();
@@ -356,7 +356,8 @@ describe("SettingsPage", () => {
     await expandAdvancedSettings();
 
     expect(routingSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: true }));
-    expect(firewallSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
+    expect(firewallSectionMock).not.toHaveBeenCalled();
+    expect(modelSourcesSettingsMock).not.toHaveBeenCalled();
     expect(quotaPlannerSectionMock).toHaveBeenCalledWith(expect.objectContaining({ disabled: true }));
     expect(dataRetentionSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: true }));
     expect(upstreamTimeoutSettingsMock).toHaveBeenCalledWith(expect.objectContaining({ busy: true }));

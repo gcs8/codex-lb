@@ -1512,6 +1512,7 @@ class RequestLogsRepository:
         model_options: list[tuple[str, str | None]] | None = None,
         models: list[str] | None = None,
         reasoning_efforts: list[str] | None = None,
+        include_api_key_identity: bool = True,
     ) -> tuple[list[str], list[tuple[str, str | None]], list[str], list[tuple[str, str | None]]]:
         since = _naive_utc(since) if since is not None else None
         until = _naive_utc(until) if until is not None else None
@@ -1559,7 +1560,9 @@ class RequestLogsRepository:
                     value
                     for value in await self._distinct_skip_scan(RequestLog.api_key_id, api_key_facet_filters.conditions)
                     if value
-                ],
+                ]
+                if include_api_key_identity
+                else [],
                 await self._pair_facet_skip_scan(RequestLog.status, RequestLog.error_code, filters.conditions),
             )
 
@@ -1585,12 +1588,12 @@ class RequestLogsRepository:
 
         account_rows = await self._session.execute(account_stmt)
         model_rows = await self._session.execute(model_stmt)
-        api_key_rows = await self._session.execute(api_key_stmt)
+        api_key_rows = await self._session.scalars(api_key_stmt) if include_api_key_identity else []
         status_rows = await self._session.execute(status_stmt)
 
         account_ids = [row[0] for row in account_rows.all() if row[0]]
         model_options = [(row[0], row[1]) for row in model_rows.all() if row[0]]
-        api_key_ids = [row[0] for row in api_key_rows.all() if row[0]]
+        api_key_ids = [value for value in api_key_rows if value]
         status_values = [(row[0], row[1]) for row in status_rows.all() if row[0]]
         return account_ids, model_options, api_key_ids, status_values
 
@@ -1739,34 +1742,33 @@ class RequestLogsRepository:
         if status_conditions:
             conditions.append(or_(*status_conditions))
         if search:
-            search_pattern = f"%{search}%"
             search_conditions = [
-                RequestLog.account_id.ilike(search_pattern),
-                RequestLog.request_id.ilike(search_pattern),
-                RequestLog.model.ilike(search_pattern),
-                RequestLog.reasoning_effort.ilike(search_pattern),
-                RequestLog.source.ilike(search_pattern),
-                RequestLog.status.ilike(search_pattern),
-                RequestLog.error_code.ilike(search_pattern),
-                RequestLog.error_message.ilike(search_pattern),
-                cast(RequestLog.requested_at, String).ilike(search_pattern),
-                cast(RequestLog.input_tokens, String).ilike(search_pattern),
-                cast(RequestLog.output_tokens, String).ilike(search_pattern),
-                cast(RequestLog.cached_input_tokens, String).ilike(search_pattern),
-                cast(RequestLog.reasoning_tokens, String).ilike(search_pattern),
-                cast(RequestLog.latency_ms, String).ilike(search_pattern),
+                RequestLog.account_id.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.request_id.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.model.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.reasoning_effort.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.source.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.status.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.error_code.icontains(search, autoescape=True, escape="\\"),
+                RequestLog.error_message.icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.requested_at, String).icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.input_tokens, String).icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.output_tokens, String).icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.cached_input_tokens, String).icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.reasoning_tokens, String).icontains(search, autoescape=True, escape="\\"),
+                cast(RequestLog.latency_ms, String).icontains(search, autoescape=True, escape="\\"),
             ]
             if include_api_key_identity:
                 # API-key ids and names are an api_keys:read surface; matching on
                 # them would let a guest enumerate the key inventory.
-                search_conditions.append(RequestLog.api_key_id.ilike(search_pattern))
-                search_conditions.append(ApiKey.name.ilike(search_pattern))
+                search_conditions.append(RequestLog.api_key_id.icontains(search, autoescape=True, escape="\\"))
+                search_conditions.append(ApiKey.name.icontains(search, autoescape=True, escape="\\"))
             if include_sensitive_metadata:
-                search_conditions.append(RequestLog.client_ip.ilike(search_pattern))
+                search_conditions.append(RequestLog.client_ip.icontains(search, autoescape=True, escape="\\"))
             if include_account_identity:
                 # Account emails are redacted for principals without account
                 # write access; matching on them would be a membership oracle.
-                search_conditions.append(Account.email.ilike(search_pattern))
+                search_conditions.append(Account.email.icontains(search, autoescape=True, escape="\\"))
             conditions.append(or_(*search_conditions))
             return _RequestLogFilters(conditions=conditions, needs_related_search_joins=True)
         return _RequestLogFilters(conditions=conditions, needs_related_search_joins=False)

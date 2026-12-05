@@ -2308,15 +2308,13 @@ async def test_forward_chat_completion_cleanup_finishes_after_cancellation(monke
     allow_cleanup_finish = asyncio.Event()
     cleanup_finished = asyncio.Event()
 
+    class _Content:
+        async def iter_chunked(self, _size: int) -> AsyncIterator[bytes]:
+            yield b'{"id":"chatcmpl_forward_cancelled_cleanup","usage":{"prompt_tokens":3,"completion_tokens":5}}'
+
     class _Response:
         status = 200
-
-        async def json(self, content_type=None):
-            del content_type
-            return {
-                "id": "chatcmpl_forward_cancelled_cleanup",
-                "usage": {"prompt_tokens": 3, "completion_tokens": 5},
-            }
+        content = _Content()
 
     class _PostContext:
         async def __aenter__(self) -> _Response:

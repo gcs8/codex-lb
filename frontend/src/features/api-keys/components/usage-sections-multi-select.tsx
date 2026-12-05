@@ -9,34 +9,13 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { USAGE_SECTION_LABELS, USAGE_SECTIONS, type UsageSection } from "@/features/api-keys/schemas";
+import { parseUsageSections, USAGE_SECTION_LABELS, USAGE_SECTIONS, type UsageSection } from "@/features/api-keys/schemas";
 
 export type UsageSectionsMultiSelectProps = {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
 };
-
-function parseSections(raw: string): Set<UsageSection> {
-  const trimmed = raw.trim();
-  if (trimmed === "") return new Set();
-
-  const sections = trimmed
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s): s is UsageSection => USAGE_SECTIONS.includes(s as UsageSection));
-  if (sections.length === 0) return new Set(USAGE_SECTIONS);
-  return new Set(sections);
-}
-
-function formatSections(raw: string, allSectionsLabel: string, t: ReturnType<typeof useTranslation>["t"]): string {
-  const sections = parseSections(raw);
-  if (sections.size === USAGE_SECTIONS.length) return allSectionsLabel;
-  if (sections.size === 0) return t("common.options.none");
-  return USAGE_SECTIONS.filter((s) => sections.has(s))
-    .map((s) => t(`apiKeys.usageSections.${s}`, { defaultValue: USAGE_SECTION_LABELS[s] }))
-    .join(", ");
-}
 
 export function UsageSectionsMultiSelect({
   value,
@@ -45,7 +24,7 @@ export function UsageSectionsMultiSelect({
 }: UsageSectionsMultiSelectProps) {
   const { t } = useTranslation();
   const placeholderLabel = placeholder ?? t("apiKeys.usageSections.allSections");
-  const selected = useMemo(() => parseSections(value), [value]);
+  const selected = useMemo(() => new Set(parseUsageSections(value)), [value]);
 
   const toggle = useCallback(
     (section: UsageSection) => {
@@ -60,7 +39,12 @@ export function UsageSectionsMultiSelect({
     [onChange, selected],
   );
 
-  const label = value.trim() === "" ? t("common.options.none") : formatSections(value, placeholderLabel, t);
+  const labels = Array.from(selected, (section) => {
+    const known = USAGE_SECTIONS.find((option) => option === section);
+    return known ? t(`apiKeys.usageSections.${known}`, { defaultValue: USAGE_SECTION_LABELS[known] }) : section;
+  });
+  const allSelected = selected.size === USAGE_SECTIONS.length && USAGE_SECTIONS.every((section) => selected.has(section));
+  const label = allSelected ? placeholderLabel : labels.join(", ") || t("common.options.none");
 
   return (
     <DropdownMenu>

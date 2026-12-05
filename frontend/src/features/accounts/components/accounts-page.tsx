@@ -119,7 +119,7 @@ export function AccountsPage() {
         : null,
     [accounts, resolvedSelectedAccountId],
   );
-  const resetCreditsQuery = useAccountUsageResetCredits(selectedAccount?.accountId ?? null);
+  const resetCreditsQuery = useAccountUsageResetCredits(canWrite && selectedAccount ? selectedAccount.accountId : null);
 
   const mutationBusy =
     importMutation.isPending ||

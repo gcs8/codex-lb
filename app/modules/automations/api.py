@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Literal, cast
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 
+from app.core.audit.service import AuditActor, AuditService, AuditTarget
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
-    require_dashboard_write_access,
+    require_dashboard_permission,
     set_dashboard_error_format,
-    validate_dashboard_session,
 )
 from app.core.exceptions import DashboardBadRequestError, DashboardConflictError, DashboardNotFoundError
 from app.dependencies import AutomationsContext, get_automations_context
@@ -40,15 +41,18 @@ from app.modules.automations.service import (
 router = APIRouter(
     prefix="/api/automations",
     tags=["dashboard"],
-    dependencies=[Depends(validate_dashboard_session), Depends(set_dashboard_error_format)],
+    dependencies=[Depends(require_dashboard_permission(Permission.OPS_WRITE)), Depends(set_dashboard_error_format)],
 )
 
 
-@router.get("", response_model=AutomationJobsListResponse)
+@router.get(
+    "",
+    response_model=AutomationJobsListResponse,
+)
 async def list_automations(
     limit: int = Query(default=25, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     account_id: list[str] | None = Query(default=None, alias="accountId"),
     model: list[str] | None = Query(default=None),
     status: list[str] | None = Query(default=None),
@@ -71,9 +75,12 @@ async def list_automations(
     )
 
 
-@router.get("/options", response_model=AutomationJobFilterOptionsResponse)
+@router.get(
+    "/options",
+    response_model=AutomationJobFilterOptionsResponse,
+)
 async def list_automation_filter_options(
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     account_id: list[str] | None = Query(default=None, alias="accountId"),
     model: list[str] | None = Query(default=None),
     schedule_type: list[str] | None = Query(default=None, alias="scheduleType"),
@@ -95,11 +102,14 @@ async def list_automation_filter_options(
     )
 
 
-@router.get("/runs", response_model=AutomationRunsListResponse)
+@router.get(
+    "/runs",
+    response_model=AutomationRunsListResponse,
+)
 async def list_automations_runs(
     limit: int = Query(default=25, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     account_id: list[str] | None = Query(default=None, alias="accountId"),
     model: list[str] | None = Query(default=None),
     status: list[str] | None = Query(default=None),
@@ -124,9 +134,12 @@ async def list_automations_runs(
     )
 
 
-@router.get("/runs/options", response_model=AutomationRunFilterOptionsResponse)
+@router.get(
+    "/runs/options",
+    response_model=AutomationRunFilterOptionsResponse,
+)
 async def list_automation_run_filter_options(
-    search: str | None = Query(default=None),
+    search: str | None = Query(default=None, max_length=200),
     account_id: list[str] | None = Query(default=None, alias="accountId"),
     model: list[str] | None = Query(default=None),
     status: list[str] | None = Query(default=None),
@@ -150,7 +163,10 @@ async def list_automation_run_filter_options(
     )
 
 
-@router.get("/runs/{run_id}/details", response_model=AutomationRunDetailsResponse)
+@router.get(
+    "/runs/{run_id}/details",
+    response_model=AutomationRunDetailsResponse,
+)
 async def get_automation_run_details(
     run_id: str,
     context: AutomationsContext = Depends(get_automations_context),
@@ -164,8 +180,9 @@ async def get_automation_run_details(
 
 @router.post("", response_model=AutomationJobResponse)
 async def create_automation(
+    request: Request,
     payload: AutomationJobCreateRequest = Body(...),
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: AutomationsContext = Depends(get_automations_context),
 ) -> AutomationJobResponse:
     try:
@@ -187,14 +204,21 @@ async def create_automation(
         )
     except AutomationValidationError as exc:
         raise DashboardBadRequestError(str(exc), code=exc.code) from exc
+    AuditService.log_async(
+        "automation_created",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("automation", job.id),
+    )
     return _to_job_response(job)
 
 
 @router.patch("/{automation_id}", response_model=AutomationJobResponse)
 async def update_automation(
+    request: Request,
     automation_id: str,
     payload: AutomationJobUpdateRequest,
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: AutomationsContext = Depends(get_automations_context),
 ) -> AutomationJobResponse:
     try:
@@ -220,25 +244,39 @@ async def update_automation(
         raise DashboardNotFoundError("Automation not found", code="automation_not_found") from exc
     except AutomationValidationError as exc:
         raise DashboardBadRequestError(str(exc), code=exc.code) from exc
+    AuditService.log_async(
+        "automation_updated",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("automation", automation_id),
+    )
     return _to_job_response(updated)
 
 
 @router.delete("/{automation_id}", response_model=AutomationDeleteResponse)
 async def delete_automation(
+    request: Request,
     automation_id: str,
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: AutomationsContext = Depends(get_automations_context),
 ) -> AutomationDeleteResponse:
     deleted = await context.service.delete_job(automation_id)
     if not deleted:
         raise DashboardNotFoundError("Automation not found", code="automation_not_found")
+    AuditService.log_async(
+        "automation_deleted",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("automation", automation_id),
+    )
     return AutomationDeleteResponse(status="deleted")
 
 
 @router.post("/{automation_id}/run-now", response_model=AutomationRunResponse, status_code=202)
 async def run_automation_now(
+    request: Request,
     automation_id: str,
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: AutomationsContext = Depends(get_automations_context),
 ) -> AutomationRunResponse:
     try:
@@ -248,10 +286,19 @@ async def run_automation_now(
     except AutomationsPausedError as exc:
         # M2 background jobs: the dashboard pause covers manual runs too.
         raise DashboardConflictError(str(exc), code="automations_paused") from exc
+    AuditService.log_async(
+        "automation_run_requested",
+        actor_ip=request.client.host if request.client else None,
+        actor=AuditActor.from_principal(principal),
+        target=AuditTarget("automation", automation_id),
+    )
     return _to_run_response(run)
 
 
-@router.get("/{automation_id}/runs", response_model=AutomationRunsListResponse)
+@router.get(
+    "/{automation_id}/runs",
+    response_model=AutomationRunsListResponse,
+)
 async def list_automation_runs(
     automation_id: str,
     limit: int = Query(default=20, ge=1, le=200),

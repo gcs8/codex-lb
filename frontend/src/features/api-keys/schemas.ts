@@ -78,6 +78,10 @@ export const ApiKeySchema = z.object({
 export const USAGE_SECTIONS = ["upstream_limits", "account_pool_usage"] as const;
 export type UsageSection = (typeof USAGE_SECTIONS)[number];
 
+export function parseUsageSections(raw: string): string[] {
+  return raw.split(",").map((section) => section.trim()).filter(Boolean);
+}
+
 export const USAGE_SECTION_LABELS: Record<UsageSection, string> = {
   upstream_limits: "Upstream limits",
   account_pool_usage: "Account pool usage",

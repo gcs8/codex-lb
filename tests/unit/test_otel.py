@@ -640,7 +640,7 @@ async def test_lifespan_drains_actual_audit_and_cancelled_fleet_tasks_before_res
         audit_write_started.set()
         await allow_audit_write.wait()
 
-    async def _blocked_fleet_refresh(_: list[str] | None) -> FleetRefreshResponse:
+    async def _blocked_fleet_refresh(_: ApiKeyData) -> FleetRefreshResponse:
         fleet_refresh_started.set()
         await allow_fleet_refresh.wait()
         fleet_refresh_finished.set()
@@ -681,6 +681,7 @@ async def test_lifespan_drains_actual_audit_and_cancelled_fleet_tasks_before_res
     fleet_api_key = ApiKeyData(
         id="lifespan-fleet-key",
         name="lifespan fleet key",
+        usage_sections="fleet",
         key_prefix="lifespan-fleet",
         allowed_models=None,
         enforced_model=None,

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { TelemetryConsentDialog } from "@/features/settings/components/telemetry-consent-dialog";
 import i18n from "@/i18n";
-import { createTelemetryConsent, createTelemetrySnapshotEnvelope } from "@/test/mocks/factories";
+import { OPERATOR_PERMISSIONS, VIEWER_PERMISSIONS, createTelemetryConsent, createTelemetrySnapshotEnvelope } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -16,7 +16,7 @@ function undecidedConsent() {
 
 describe("TelemetryConsentDialog", () => {
   beforeEach(() => {
-    useAuthStore.setState({ canWrite: true });
+    useAuthStore.setState({ permissions: OPERATOR_PERMISSIONS });
   });
 
   it("shows the exact transmitted envelope with both decision actions while undecided", async () => {
@@ -171,8 +171,8 @@ describe("TelemetryConsentDialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("stays hidden for read-only sessions and never requests the preview aggregation", async () => {
-    useAuthStore.setState({ canWrite: false });
+  it("stays hidden for sessions without ops:write and never requests the preview aggregation", async () => {
+    useAuthStore.setState({ permissions: VIEWER_PERMISSIONS });
     let requested = false;
     server.use(
       http.get("/api/settings/telemetry", () => {
@@ -183,8 +183,6 @@ describe("TelemetryConsentDialog", () => {
 
     const { queryClient } = renderWithProviders(<TelemetryConsentDialog />);
 
-    // Read-only guests can never act on the dialog, so the consent query is
-    // disabled entirely: no fetch fires and the query stays pending.
     await waitFor(() =>
       expect(queryClient.getQueryState(["settings", "telemetry"])?.fetchStatus).toBe("idle"),
     );

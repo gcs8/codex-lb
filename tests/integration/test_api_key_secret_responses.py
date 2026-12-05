@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 import logging
 from typing import Final
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import Response
 from sqlalchemy import select
 
 from app.core.audit.service import drain_audit_log_tasks
-from app.core.auth.dependencies import require_dashboard_write_access
-from app.core.exceptions import DashboardPermissionError
+from app.core.auth import dependencies as auth_dependencies
+from app.core.auth.dashboard_access import DashboardPrincipal, DashboardRole, Permission, Scope, legacy_permissions
+from app.core.auth.dashboard_mode import DashboardAuthMode
 from app.db.models import AuditLog
 from app.db.session import SessionLocal
 
@@ -75,29 +77,39 @@ async def test_api_key_secret_no_store_when_regenerated(
 
 @pytest.mark.asyncio
 async def test_api_key_secret_no_store_preserves_write_authorization(
-    app_instance,
     async_client,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def reject_write_access() -> None:
-        raise DashboardPermissionError(
-            "Read-only dashboard access cannot modify dashboard state",
-            code="read_only_access",
-        )
+    monitor = await async_client.post("/api/api-keys", json={"name": "monitor", "usageSections": "fleet"})
+    assert monitor.status_code == 200
 
-    app_instance.dependency_overrides[require_dashboard_write_access] = reject_write_access
-    try:
-        denied = (
-            await async_client.post("/api/api-keys", json={"name": "blocked"}),
-            await async_client.post("/api/api-keys/", json={"name": "blocked-slash"}),
-            await async_client.post("/api/api-keys/missing/regenerate"),
+    def use_key_grants(*permissions: Permission) -> None:
+        grants = {permission: Scope.ALL for permission in permissions}
+        principal = DashboardPrincipal(
+            role=DashboardRole.ADMIN,
+            permissions=legacy_permissions(grants),
+            auth_mode=DashboardAuthMode.STANDARD,
+            grants=grants,
         )
-    finally:
-        app_instance.dependency_overrides.pop(require_dashboard_write_access, None)
+        monkeypatch.setattr(auth_dependencies, "validate_dashboard_session", AsyncMock(return_value=principal))
+
+    use_key_grants(Permission.API_KEYS_READ)
+    create = await async_client.post("/api/api-keys", json={"name": "blocked"})
+    create_slash = await async_client.post("/api/api-keys/", json={"name": "blocked-slash"})
+
+    use_key_grants(Permission.API_KEYS_READ, Permission.API_KEYS_WRITE)
+    regenerate = await async_client.post(f"/api/api-keys/{monitor.json()['id']}/regenerate")
+    denied = (create, create_slash, regenerate)
 
     assert [(response.status_code, response.json()["error"]["code"]) for response in denied] == [
-        (403, "read_only_access"),
-        (403, "read_only_access"),
-        (403, "read_only_access"),
+        (403, "permission_required"),
+        (403, "permission_required"),
+        (403, "permission_required"),
+    ]
+    assert [response.json()["error"]["param"] for response in denied] == [
+        Permission.API_KEYS_WRITE.value,
+        Permission.API_KEYS_WRITE.value,
+        Permission.API_KEYS_ASSIGN.value,
     ]
     assert all(
         _headers(response) == (("cache-control", None), ("pragma", None), ("expires", None)) for response in denied

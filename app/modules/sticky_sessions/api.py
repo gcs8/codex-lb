@@ -5,7 +5,6 @@ from fastapi import APIRouter, Body, Depends, Query
 from app.core.auth.dashboard_access import Permission
 from app.core.auth.dependencies import (
     require_dashboard_permission,
-    require_dashboard_write_access,
     set_dashboard_error_format,
     validate_dashboard_session,
 )
@@ -81,7 +80,7 @@ async def list_sticky_sessions(
 @router.post("/purge", response_model=StickySessionsPurgeResponse)
 async def purge_sticky_sessions(
     payload: StickySessionsPurgeRequest = Body(default=StickySessionsPurgeRequest()),
-    _write_access=Depends(require_dashboard_write_access),
+    _write_access=Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: StickySessionsContext = Depends(get_sticky_sessions_context),
 ) -> StickySessionsPurgeResponse:
     deleted_count = await context.service.purge_entries()
@@ -91,7 +90,7 @@ async def purge_sticky_sessions(
 @router.post("/delete", response_model=StickySessionsDeleteResponse)
 async def delete_sticky_sessions(
     payload: StickySessionsDeleteRequest,
-    _write_access=Depends(require_dashboard_write_access),
+    _write_access=Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: StickySessionsContext = Depends(get_sticky_sessions_context),
 ) -> StickySessionsDeleteResponse:
     result = await context.service.delete_entries([(entry.key, entry.kind) for entry in payload.sessions])
@@ -107,7 +106,7 @@ async def delete_sticky_sessions(
 @router.post("/delete-filtered", response_model=StickySessionsDeleteFilteredResponse)
 async def delete_filtered_sticky_sessions(
     payload: StickySessionsDeleteFilteredRequest,
-    _write_access=Depends(require_dashboard_write_access),
+    _write_access=Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     context: StickySessionsContext = Depends(get_sticky_sessions_context),
 ) -> StickySessionsDeleteFilteredResponse:
     deleted_count = await context.service.delete_filtered_entries(

@@ -8,8 +8,9 @@ from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
+from app.core.auth.dashboard_access import Permission
 from app.core.auth.dependencies import (
-    require_dashboard_write_access,
+    require_dashboard_permission,
     set_dashboard_error_format,
     validate_dashboard_session,
 )
@@ -35,7 +36,11 @@ router = APIRouter(
 )
 
 
-@router.get("/telemetry", response_model=TelemetryConsentResponse)
+@router.get(
+    "/telemetry",
+    response_model=TelemetryConsentResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.OPS_WRITE))],
+)
 async def get_telemetry_consent(
     include_preview: bool = Query(default=False),
     session: AsyncSession = Depends(get_session),
@@ -53,7 +58,7 @@ async def get_telemetry_consent(
 @router.put("/telemetry", response_model=TelemetryConsentResponse)
 async def update_telemetry_consent(
     payload: TelemetryConsentUpdate = Body(...),
-    _write_access=Depends(require_dashboard_write_access),
+    _write_access=Depends(require_dashboard_permission(Permission.OPS_WRITE)),
     session: AsyncSession = Depends(get_session),
 ) -> TelemetryConsentResponse:
     store = TelemetryConsentStore(session)

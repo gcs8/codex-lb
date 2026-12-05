@@ -130,7 +130,11 @@ async def _populate_automation_reasoning_models() -> None:
 
 
 @pytest.mark.asyncio
-async def test_automations_api_crud(async_client):
+async def test_automations_api_crud(async_client, monkeypatch):
+    from unittest.mock import Mock
+
+    audit = Mock()
+    monkeypatch.setattr("app.modules.automations.api.AuditService.log_async", audit)
     accounts = await _create_accounts("auto-a", "auto-b")
 
     create_response = await async_client.post(
@@ -176,6 +180,11 @@ async def test_automations_api_crud(async_client):
     filtered_payload = list_filtered.json()
     assert filtered_payload["total"] == 0
     assert filtered_payload["items"] == []
+
+    for literal in ("Daily%", "Daily_", "Daily\\"):
+        matches = await async_client.get("/api/automations", params={"search": literal})
+        assert matches.status_code == 200
+        assert matches.json()["total"] == 0
 
     options_response = await async_client.get("/api/automations/options")
     assert options_response.status_code == 200
@@ -223,6 +232,12 @@ async def test_automations_api_crud(async_client):
     list_after_delete = await async_client.get("/api/automations")
     assert list_after_delete.status_code == 200
     assert list_after_delete.json()["items"] == []
+    assert [call.args[0] for call in audit.call_args_list] == [
+        "automation_created",
+        "automation_updated",
+        "automation_deleted",
+    ]
+    assert all(call.kwargs["actor"] and call.kwargs["target"].id == automation_id for call in audit.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -270,10 +285,10 @@ async def test_automations_write_endpoints_require_dashboard_write_access(app_in
             assert session_payload["permissions"] == ["read", "accounts:read:all", "dashboard:read:all"]
 
             list_response = await remote_client.get("/api/automations")
-            assert list_response.status_code == 200
+            assert list_response.status_code == 403
 
             runs_response = await remote_client.get(f"/api/automations/{automation_id}/runs")
-            assert runs_response.status_code == 200
+            assert runs_response.status_code == 403
 
             blocked_create = await remote_client.post(
                 "/api/automations",
@@ -292,22 +307,22 @@ async def test_automations_write_endpoints_require_dashboard_write_access(app_in
                 },
             )
             assert blocked_create.status_code == 403
-            assert blocked_create.json()["error"]["code"] == "read_only_access"
+            assert blocked_create.json()["error"]["code"] == "permission_required"
 
             blocked_update = await remote_client.patch(
                 f"/api/automations/{automation_id}",
                 json={"prompt": "blocked"},
             )
             assert blocked_update.status_code == 403
-            assert blocked_update.json()["error"]["code"] == "read_only_access"
+            assert blocked_update.json()["error"]["code"] == "permission_required"
 
             blocked_delete = await remote_client.delete(f"/api/automations/{automation_id}")
             assert blocked_delete.status_code == 403
-            assert blocked_delete.json()["error"]["code"] == "read_only_access"
+            assert blocked_delete.json()["error"]["code"] == "permission_required"
 
             blocked_run = await remote_client.post(f"/api/automations/{automation_id}/run-now")
             assert blocked_run.status_code == 403
-            assert blocked_run.json()["error"]["code"] == "read_only_access"
+            assert blocked_run.json()["error"]["code"] == "permission_required"
 
 
 @pytest.mark.asyncio
@@ -389,6 +404,10 @@ async def test_automations_api_accepts_extended_reasoning_efforts(async_client):
 
 @pytest.mark.asyncio
 async def test_automations_run_history_keeps_claimed_model_snapshot(async_client, monkeypatch):
+    from unittest.mock import Mock
+
+    audit = Mock()
+    monkeypatch.setattr("app.modules.automations.api.AuditService.log_async", audit)
     await _populate_automation_reasoning_models()
     started_at = utcnow()
     accounts = await _create_accounts("auto-run-model-snapshot")
@@ -422,6 +441,9 @@ async def test_automations_run_history_keeps_claimed_model_snapshot(async_client
 
     run_response = await async_client.post(f"/api/automations/{automation_id}/run-now")
     assert run_response.status_code == 202
+    assert audit.call_args.args == ("automation_run_requested",)
+    assert audit.call_args.kwargs["target"].id == automation_id
+    assert audit.call_args.kwargs["actor"] is not None
     run_id = run_response.json()["id"]
 
     update_response = await async_client.patch(

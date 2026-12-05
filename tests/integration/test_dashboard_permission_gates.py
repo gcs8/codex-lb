@@ -482,3 +482,72 @@ async def test_archive_and_proxy_settings_require_security_write_and_step_up(
         current = (await async_client.get(path)).json()
         assert bool(current["conversationArchiveDir"]) == principal.has(Permission.SECURITY_WRITE)
         assert current["upstreamProxyDefaultPoolId"] == pool_id and current["conversationArchiveEnabled"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "permission"),
+    [
+        ("get", "/api/accounts", Permission.ACCOUNTS_READ),
+        ("get", "/api/accounts/example/trends", Permission.ACCOUNTS_READ),
+        ("get", "/api/accounts/example/usage-reset-credits", Permission.ACCOUNTS_WRITE),
+        ("get", "/api/reports", Permission.ACCOUNTS_READ),
+        ("get", "/api/request-logs/options", Permission.ACCOUNTS_READ),
+        ("get", "/api/reports?api_key_id=example", Permission.API_KEYS_READ),
+        ("get", "/api/reports/options?apiKeyId=example", Permission.API_KEYS_READ),
+        ("get", "/api/request-logs?apiKeyId=example", Permission.API_KEYS_READ),
+        ("get", "/api/request-logs/options?apiKeyId=example", Permission.API_KEYS_READ),
+        ("get", "/api/firewall/ips", Permission.SECURITY_WRITE),
+        ("get", "/api/model-sources/", Permission.OPS_WRITE),
+        ("get", "/api/automations", Permission.OPS_WRITE),
+        ("get", "/api/quota-planner/forecast", Permission.ACCOUNTS_READ),
+        ("post", "/api/quota-planner/decisions/example/cancel", Permission.OPS_WRITE),
+        ("post", "/api/sticky-sessions/purge", Permission.OPS_WRITE),
+        ("get", "/api/settings/telemetry", Permission.OPS_WRITE),
+    ],
+)
+async def test_dashboard_resource_permission(app_instance, async_client, monkeypatch, method, path, permission):
+    principal = _principal_with_only() if permission is Permission.ACCOUNTS_READ else guest_principal()
+    _use_principal(app_instance, monkeypatch, principal)
+    response = await async_client.request(method, path)
+    _assert_permission_required(response, permission)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["assignedAccountIds", "assignedSourceIds"])
+async def test_explicit_key_assignments_require_assignment_grant(app_instance, async_client, monkeypatch, field):
+    _use_principal(app_instance, monkeypatch, _principal_without(Permission.API_KEYS_ASSIGN))
+    for method, path in [("POST", "/api/api-keys/"), ("PATCH", "/api/api-keys/example")]:
+        response = await async_client.request(method, path, json={"name": "assignment", field: []})
+        _assert_permission_required(response, Permission.API_KEYS_ASSIGN)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["/api/request-logs", "/api/conversations", "/api/automations", "/api/automations/runs/options"]
+)
+async def test_dashboard_search_length_limit(async_client, path):
+    response = await async_client.get(path, params={"search": "a" * 201})
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_key_writer_can_manage_ordinary_keys_and_respects_fleet_grants(app_instance, async_client, monkeypatch):
+    created = await async_client.post("/api/api-keys/", json={"name": "monitor", "usageSections": "fleet"})
+    assert created.status_code == 200
+    monitor_id = created.json()["id"]
+
+    principal = _principal_with_only(api_keys__read=Scope.ALL, api_keys__write=Scope.ALL)
+    _use_principal(app_instance, monkeypatch, principal)
+    for method, path, body in [
+        ("POST", "/api/api-keys", {"name": "monitor", "usageSections": "fleet"}),
+        ("PATCH", f"/api/api-keys/{monitor_id}", {"usageSections": "fleet"}),
+        ("POST", f"/api/api-keys/{monitor_id}/regenerate", None),
+    ]:
+        _assert_permission_required(await async_client.request(method, path, json=body), Permission.API_KEYS_ASSIGN)
+    ordinary = await async_client.post("/api/api-keys/", json={"name": "ordinary"})
+    assert ordinary.status_code == 200
+    path = "/api/api-keys/" + ordinary.json()["id"]
+    assert (await async_client.patch(path, json={"name": "renamed"})).status_code == 200
+    assert (await async_client.post(path + "/regenerate")).status_code == 200
+    assert (await async_client.delete(path)).is_success

@@ -5,7 +5,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
+    ensure_dashboard_permission,
+    require_dashboard_permission,
     set_dashboard_error_format,
     validate_dashboard_session,
 )
@@ -19,8 +22,19 @@ from app.modules.reports.service import InvalidReportDateRangeError, resolve_rep
 router = APIRouter(
     prefix="/api/reports",
     tags=["dashboard"],
-    dependencies=[Depends(validate_dashboard_session), Depends(set_dashboard_error_format)],
+    dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ)), Depends(set_dashboard_error_format)],
 )
+
+
+def _authorized_key_filter(
+    principal: DashboardPrincipal = Depends(validate_dashboard_session),
+    api_key_id: Annotated[list[str] | None, Query()] = None,
+    camel_key_id: Annotated[list[str] | None, Query(alias="apiKeyId")] = None,
+) -> list[str] | None:
+    if api_key_id is None and camel_key_id is None:
+        return None
+    ensure_dashboard_permission(principal, Permission.API_KEYS_READ)
+    return (api_key_id or []) + (camel_key_id or [])
 
 
 @router.get("", response_model=ReportsResponse)
@@ -31,7 +45,7 @@ async def get_reports(
     end_date: Annotated[date | None, Query()] = None,
     report_timezone: Annotated[str | None, Query(alias="timezone")] = None,
     account_id: Annotated[list[str] | None, Query()] = None,
-    api_key_id: Annotated[list[str] | None, Query()] = None,
+    api_key_id: Annotated[list[str] | None, Depends(_authorized_key_filter)] = None,
     model: Annotated[str | None, Query()] = None,
     useragent_group: Annotated[str | None, Query()] = None,
 ) -> ReportsResponse:
@@ -93,7 +107,7 @@ async def get_report_options(
     end_date: Annotated[date | None, Query()] = None,
     report_timezone: Annotated[str | None, Query(alias="timezone")] = None,
     account_id: Annotated[list[str] | None, Query()] = None,
-    api_key_id: Annotated[list[str] | None, Query()] = None,
+    api_key_id: Annotated[list[str] | None, Depends(_authorized_key_filter)] = None,
 ) -> ReportsOptionsResponse:
     try:
         key = _cache_key(start_date, end_date, report_timezone, account_id, api_key_id)

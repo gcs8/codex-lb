@@ -242,18 +242,18 @@ async def _assert_guest_write_denied(client: AsyncClient) -> None:
 
     blocked_quota_planner_settings = await client.put("/api/quota-planner/settings", json={"mode": "shadow"})
     assert blocked_quota_planner_settings.status_code == 403
-    assert blocked_quota_planner_settings.json()["error"]["code"] == "read_only_access"
+    assert blocked_quota_planner_settings.json()["error"]["code"] == "permission_required"
 
     blocked_quota_planner_warm_now = await client.post(
         "/api/quota-planner/warm-now",
         json={"accountId": "missing", "forceProbe": False},
     )
     assert blocked_quota_planner_warm_now.status_code == 403
-    assert blocked_quota_planner_warm_now.json()["error"]["code"] == "read_only_access"
+    assert blocked_quota_planner_warm_now.json()["error"]["code"] == "permission_required"
 
     blocked_quota_planner_cancel = await client.post("/api/quota-planner/decisions/missing/cancel")
     assert blocked_quota_planner_cancel.status_code == 403
-    assert blocked_quota_planner_cancel.json()["error"]["code"] == "read_only_access"
+    assert blocked_quota_planner_cancel.json()["error"]["code"] == "permission_required"
 
     blocked_firewall_add = await client.post("/api/firewall/ips", json={"ipAddress": "203.0.113.9"})
     assert blocked_firewall_add.status_code == 403

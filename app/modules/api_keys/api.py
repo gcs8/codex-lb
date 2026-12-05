@@ -5,8 +5,8 @@ from fastapi import APIRouter, Body, Depends, Request, Response
 from app.core.audit.service import AuditActor, AuditService, AuditTarget
 from app.core.auth.dashboard_access import DashboardPrincipal, Permission
 from app.core.auth.dependencies import (
+    ensure_dashboard_permission,
     require_dashboard_permission,
-    require_dashboard_write_access,
     set_dashboard_error_format,
     validate_dashboard_session,
 )
@@ -100,6 +100,15 @@ def _to_response(row: ApiKeyData) -> ApiKeyResponse:
     )
 
 
+def _authorize_key_assignments(
+    principal: DashboardPrincipal, payload: ApiKeyCreateRequest | ApiKeyUpdateRequest
+) -> None:
+    if {"assigned_account_ids", "assigned_source_ids"} & payload.model_fields_set or "fleet" in {
+        section.strip() for section in (payload.usage_sections or "").split(",")
+    }:
+        ensure_dashboard_permission(principal, Permission.API_KEYS_ASSIGN)
+
+
 def _build_limit_inputs(payload: ApiKeyCreateRequest | ApiKeyUpdateRequest) -> list[LimitRuleInput]:
     limit_inputs: list[LimitRuleInput] = []
 
@@ -136,9 +145,10 @@ async def create_api_key(
     request: Request,
     response: Response,
     payload: ApiKeyCreateRequest = Body(...),
-    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.API_KEYS_WRITE)),
     context: ApiKeysContext = Depends(get_api_keys_context),
 ) -> ApiKeyCreateResponse:
+    _authorize_key_assignments(principal, payload)
     limit_inputs = _build_limit_inputs(payload)
 
     try:
@@ -199,9 +209,10 @@ async def update_api_key(
     request: Request,
     key_id: str,
     payload: ApiKeyUpdateRequest = Body(...),
-    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.API_KEYS_WRITE)),
     context: ApiKeysContext = Depends(get_api_keys_context),
 ) -> ApiKeyResponse:
+    _authorize_key_assignments(principal, payload)
     fields = payload.model_fields_set
 
     limits_set = "limits" in fields or "weekly_token_limit" in fields
@@ -267,7 +278,7 @@ async def update_api_key(
 async def delete_api_key(
     request: Request,
     key_id: str,
-    principal: DashboardPrincipal = Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.API_KEYS_WRITE)),
     context: ApiKeysContext = Depends(get_api_keys_context),
 ) -> Response:
     try:
@@ -288,9 +299,19 @@ async def delete_api_key(
 async def regenerate_api_key(
     key_id: str,
     response: Response,
-    _write_access=Depends(require_dashboard_write_access),
+    principal: DashboardPrincipal = Depends(require_dashboard_permission(Permission.API_KEYS_WRITE)),
     context: ApiKeysContext = Depends(get_api_keys_context),
 ) -> ApiKeyCreateResponse:
+    if not principal.has(Permission.API_KEYS_ASSIGN):
+        key = await context.repository.lock_for_regeneration(key_id)
+        if key is None:
+            raise DashboardNotFoundError(f"API key not found: {key_id}")
+        if (
+            "fleet" in (key.usage_sections or "").split(",")
+            or key.account_assignment_scope_enabled
+            or key.source_assignment_scope_enabled
+        ):
+            ensure_dashboard_permission(principal, Permission.API_KEYS_ASSIGN)
     try:
         row = await context.service.regenerate_key(key_id)
     except ApiKeyNotFoundError as exc:

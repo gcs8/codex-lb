@@ -38,6 +38,7 @@ async def get_overview(
 ) -> DashboardOverviewResponse:
     return await context.service.get_overview(
         timeframe,
+        include_api_key_identity=principal.has(Permission.API_KEYS_READ),
         redact_identity=not principal.has(Permission.ACCOUNTS_WRITE),
     )
 
@@ -48,9 +49,10 @@ async def get_overview(
     dependencies=[Depends(require_dashboard_permission(Permission.ACCOUNTS_READ))],
 )
 async def get_projections(
+    principal: DashboardPrincipal = Depends(validate_dashboard_session),
     context: DashboardContext = Depends(get_dashboard_context),
 ) -> DashboardProjectionsResponse:
-    return await context.service.get_projections()
+    return await context.service.get_projections(include_api_key_identity=principal.has(Permission.API_KEYS_READ))
 
 
 @router.get("/models", dependencies=[Depends(require_dashboard_permission(Permission.DASHBOARD_READ))])

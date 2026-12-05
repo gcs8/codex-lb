@@ -408,7 +408,9 @@ async def test_conversation_list_unmatched_search_returns_exact_empty_envelope(a
 
 
 @pytest.mark.asyncio
-async def test_conversation_list_api_key_representative_is_safe_and_deterministic(async_client, db_setup):
+async def test_conversation_list_api_key_representative_is_safe_and_deterministic(
+    async_client, db_setup, app_instance, monkeypatch
+):
     base = utcnow().replace(microsecond=0)
     sensitive_values = (
         "hash-tie-key-a",
@@ -470,6 +472,23 @@ async def test_conversation_list_api_key_representative_is_safe_and_deterministi
     assert entry["apiKeyId"] == "key-tie-a"
     assert entry["apiKeyName"] == "Alpha dashboard key"
     _assert_no_seeded_sensitive_values(response, sensitive_values)
+
+    from app.core.auth.dashboard_access import DashboardPrincipal, DashboardRole, Permission, Scope, legacy_permissions
+    from app.core.auth.dashboard_mode import DashboardAuthMode
+    from app.core.auth.dependencies import validate_dashboard_session
+
+    grants = {Permission.CONVERSATIONS_READ: Scope.ALL, Permission.ACCOUNTS_READ: Scope.ALL}
+    principal = DashboardPrincipal(
+        role=DashboardRole.ADMIN,
+        permissions=legacy_permissions(grants),
+        auth_mode=DashboardAuthMode.STANDARD,
+        grants=grants,
+    )
+    monkeypatch.setitem(app_instance.dependency_overrides, validate_dashboard_session, lambda: principal)
+    restricted = await async_client.get("/api/conversations")
+    assert restricted.status_code == 200
+    [item] = restricted.json()["conversations"]
+    assert item["apiKeyId"] is None and item["apiKeyName"] is None
 
 
 @pytest.mark.asyncio

@@ -1006,7 +1006,11 @@ async def collect_responses_stream_for_images(
 # ---------------------------------------------------------------------------
 
 
-def decode_data_url(data_url: str) -> tuple[bytes, str | None]:
+class ImageBytesExceeded(ValueError):
+    """The image data exceeds the remaining edit budget."""
+
+
+def decode_data_url(data_url: str, *, max_bytes: int | None = None) -> tuple[bytes, str | None]:
     """Decode a ``data:<mime>;base64,<...>`` URL into raw bytes plus mime.
 
     Raises ``ValueError`` if the URL does not match the expected shape or
@@ -1015,11 +1019,19 @@ def decode_data_url(data_url: str) -> tuple[bytes, str | None]:
     match = _DATA_URL_PATTERN.match(data_url.strip())
     if match is None:
         raise ValueError("Expected a data:<mime>;base64,<payload> URL")
+    if max_bytes is not None:
+        start, end = match.span("b64")
+        padding = 2 if match.string.endswith("==") else int(match.string.endswith("="))
+        if (end - start + 3) // 4 * 3 - padding > max_bytes:
+            raise ImageBytesExceeded("Image data exceeds the allowed size")
     mime_type = match.group("mime") or None
     try:
-        return base64.b64decode(match.group("b64"), validate=True), mime_type
+        decoded = base64.b64decode(match.group("b64"), validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("Invalid base64 image payload") from exc
+    if max_bytes is not None and len(decoded) > max_bytes:
+        raise ImageBytesExceeded("Image data exceeds the allowed size")
+    return decoded, mime_type
 
 
 def make_invalid_request_error(

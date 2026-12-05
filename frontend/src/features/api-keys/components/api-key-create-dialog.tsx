@@ -30,6 +30,7 @@ import { ModelMultiSelect } from "@/features/api-keys/components/model-multi-sel
 import { ReasoningEffortsMultiSelect } from "@/features/api-keys/components/reasoning-efforts-multi-select";
 import { ResetCreditPermissionToggle } from "./reset-credit-permission-toggle";
 import { UsageSectionsMultiSelect } from "@/features/api-keys/components/usage-sections-multi-select";
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { ModelSourceMultiSelect } from "@/features/model-sources/components/model-source-multi-select";
 import type {
   ApiKeyCreateRequest,
@@ -107,6 +108,7 @@ function apiKeyCreateDraftReducer(
 
 function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
   const { t } = useTranslation();
+  const canReadModelSources = usePermission("ops:write");
   const formSchema = z.object({
     name: z.string().min(1, t("apiKeys.validation.nameRequired")),
   });
@@ -197,13 +199,15 @@ function ApiKeyCreateForm({ busy, onClose, onSubmit }: ApiKeyCreateFormProps) {
               <AccountMultiSelect value={draft.selectedAccountIds} onChange={(selectedAccountIds) => updateDraft({ selectedAccountIds })} />
             </div>
 
-            <div className="space-y-1">
-              <p className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</p>
-              <ModelSourceMultiSelect
-                value={draft.selectedSourceIds}
-                onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
-              />
-            </div>
+            {canReadModelSources ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</p>
+                <ModelSourceMultiSelect
+                  value={draft.selectedSourceIds}
+                  onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
+                />
+              </div>
+            ) : null}
 
             <div className="space-y-1">
               <label className="text-sm font-medium">{t("apiKeys.form.usageSections")}</label>

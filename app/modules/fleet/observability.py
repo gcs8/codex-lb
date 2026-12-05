@@ -47,6 +47,7 @@ async def build_fleet_observability(
     session: AsyncSession,
     *,
     visible_account_ids: list[str] | None,
+    scoped_key_id: str | None,
     include_usage: bool,
 ) -> FleetObservabilityResponse:
     generated_at = utcnow()
@@ -69,13 +70,16 @@ async def build_fleet_observability(
                     key=key,
                     label=label,
                     seconds=seconds,
+                    scoped_key_id=scoped_key_id,
                     generated_at=generated_at,
                     visible_account_ids=visible_account_ids,
                 )
                 for key, label, seconds in _PRESSURE_WINDOWS
             ]
         ),
-        sticky=await _build_sticky_observability(
+        sticky=FleetStickyObservability(available=False)
+        if scoped_key_id is not None
+        else await _build_sticky_observability(
             session,
             generated_at=generated_at,
             stale_threshold_seconds=stale_threshold_seconds,
@@ -92,9 +96,12 @@ async def _build_pressure_window(
     seconds: int,
     generated_at: datetime,
     visible_account_ids: list[str] | None,
+    scoped_key_id: str | None,
 ) -> FleetPressureWindow:
     since = generated_at - timedelta(seconds=seconds)
     conditions = _request_log_conditions(since, visible_account_ids)
+    if scoped_key_id is not None:
+        conditions.append(RequestLog.api_key_id == scoped_key_id)
     totals = await _pressure_metrics(session, conditions)
     by_account, accounts_truncated = await _pressure_by_account(session, conditions)
     by_kind, kinds_truncated = await _pressure_by_kind(session, conditions)

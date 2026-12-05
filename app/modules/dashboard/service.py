@@ -91,6 +91,7 @@ class DashboardService:
         timeframe_key: DashboardOverviewTimeframeKey = "7d",
         *,
         redact_identity: bool = False,
+        include_api_key_identity: bool = True,
     ) -> DashboardOverviewResponse:
         now = utcnow()
         overview_timeframe = resolve_overview_timeframe(timeframe_key)
@@ -213,7 +214,8 @@ class DashboardService:
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
         )
-        await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
+        if include_api_key_identity:
+            await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
 
         additional_ts = await self._repo.latest_additional_recorded_at()
         return DashboardOverviewResponse(
@@ -226,7 +228,7 @@ class DashboardService:
             weekly_credit_pace=weekly_credit_pace,
         )
 
-    async def get_projections(self) -> DashboardProjectionsResponse:
+    async def get_projections(self, *, include_api_key_identity: bool = True) -> DashboardProjectionsResponse:
         now = utcnow()
         accounts = await self._repo.list_accounts()
         primary_usage = await self._repo.latest_usage_by_account("primary")
@@ -264,7 +266,8 @@ class DashboardService:
             working_days=_parse_weekly_pace_working_days(dashboard_settings.weekly_pace_working_days),
             smoothing_window_minutes=dashboard_settings.weekly_pace_smoothing_minutes,
         )
-        await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
+        if include_api_key_identity:
+            await _attach_top_api_keys(self._repo, weekly_credit_pace, now)
         return DashboardProjectionsResponse(
             depletion_primary=pri_depletion,
             depletion_secondary=sec_depletion,

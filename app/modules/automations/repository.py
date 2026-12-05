@@ -1768,14 +1768,13 @@ class AutomationsRepository:
         conditions = []
         normalized_search = (search or "").strip()
         if normalized_search:
-            like = f"%{normalized_search}%"
             conditions.append(
                 or_(
-                    AutomationJob.id.ilike(like),
-                    AutomationJob.name.ilike(like),
-                    AutomationJob.prompt.ilike(like),
-                    AutomationJob.model.ilike(like),
-                    AutomationJob.reasoning_effort.ilike(like),
+                    AutomationJob.id.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationJob.name.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationJob.prompt.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationJob.model.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationJob.reasoning_effort.icontains(normalized_search, autoescape=True, escape="\\"),
                 )
             )
         normalized_accounts = [value.strip() for value in (account_ids or []) if value and value.strip()]
@@ -1824,17 +1823,16 @@ class AutomationsRepository:
         run_model = func.coalesce(AutomationRun.model, AutomationJob.model)
         run_reasoning_effort = func.coalesce(AutomationRun.reasoning_effort, AutomationJob.reasoning_effort)
         if normalized_search:
-            like = f"%{normalized_search}%"
             conditions.append(
                 or_(
-                    AutomationRun.id.ilike(like),
-                    AutomationRun.job_id.ilike(like),
-                    AutomationRun.account_id.ilike(like),
-                    AutomationRun.error_code.ilike(like),
-                    AutomationRun.error_message.ilike(like),
-                    AutomationJob.name.ilike(like),
-                    run_model.ilike(like),
-                    run_reasoning_effort.ilike(like),
+                    AutomationRun.id.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationRun.job_id.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationRun.account_id.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationRun.error_code.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationRun.error_message.icontains(normalized_search, autoescape=True, escape="\\"),
+                    AutomationJob.name.icontains(normalized_search, autoescape=True, escape="\\"),
+                    run_model.icontains(normalized_search, autoescape=True, escape="\\"),
+                    run_reasoning_effort.icontains(normalized_search, autoescape=True, escape="\\"),
                 )
             )
         normalized_accounts = [value.strip() for value in (account_ids or []) if value and value.strip()]

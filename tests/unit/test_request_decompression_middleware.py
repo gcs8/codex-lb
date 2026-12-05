@@ -159,10 +159,8 @@ async def test_request_decompression_supports_multiple_encodings():
             headers={"Content-Encoding": "gzip, zstd", "Content-Type": "application/json"},
         )
 
-    assert resp.status_code == 200
-    response_data = resp.json()
-    assert response_data["content_encoding"] is None
-    assert response_data["data"] == payload
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "invalid_request"
 
 
 @pytest.mark.asyncio
@@ -248,6 +246,10 @@ async def test_request_decompression_allows_exact_decoded_boundary(
             headers={"Content-Encoding": encoding, "Content-Type": "application/json"},
         )
 
+    if "," in encoding:
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_request"
+        return
     assert response.status_code == 200
     assert response.json()["data"] == payload
 
@@ -280,6 +282,10 @@ async def test_request_decompression_rejects_one_byte_over_decoded_boundary(
             headers={"Content-Encoding": encoding, "Content-Type": "application/json"},
         )
 
+    if "," in encoding:
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "invalid_request"
+        return
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "payload_too_large"
 
@@ -611,3 +617,40 @@ async def test_client_disconnect_mid_sse_stops_stream_after_replayed_body():
 
     await asyncio.wait_for(app(scope, receive, send), timeout=5)
     assert chunk_count >= 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("values", [[b"gzip", b"deflate"], [b"gzip, deflate"], [b"unknown"], [b""]])
+async def test_encoding_validation_precedes_body_read(values):
+    app = _build_echo_app()
+    scope = _encoded_post_scope()
+    scope["headers"] = [(b"content-encoding", v) for v in values]
+    responses = []
+
+    async def unused_receive() -> Message:
+        pytest.fail("encoding validation must precede receive")
+
+    async def send(message: Message) -> None:
+        responses.append(message)
+
+    await app(scope, unused_receive, send)
+    assert responses[0]["status"] == 400
+
+
+@pytest.mark.asyncio
+async def test_compressed_body_decoding_runs_on_worker(monkeypatch):
+    import threading
+
+    request_thread = threading.get_ident()
+    decoder = request_decompression_module._DECODERS["gzip"]
+    threads = []
+
+    def decode(data, limit):
+        threads.append(threading.get_ident())
+        return decoder(data, limit)
+
+    monkeypatch.setitem(request_decompression_module._DECODERS, "gzip", decode)
+    async with AsyncClient(transport=ASGITransport(app=_build_echo_app()), base_url="http://testserver") as client:
+        response = await client.post("/echo", content=gzip.compress(b"{}"), headers={"Content-Encoding": "gzip"})
+    assert response.status_code == 200
+    assert len(threads) == 1 and threads[0] != request_thread

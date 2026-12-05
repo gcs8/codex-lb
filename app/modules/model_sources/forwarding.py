@@ -33,6 +33,8 @@ from app.modules.model_sources.service import ModelSourceValidationError, normal
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SOURCE_TIMEOUT_SECONDS = 600
+SOURCE_RESPONSE_MAX_BYTES = 32 * 1024 * 1024
+SOURCE_ERROR_MAX_BYTES = 256 * 1024
 # Request-log timings and token counts use SQL Integer (PostgreSQL int32).
 _MAX_REQUEST_LOG_INTEGER = 2_147_483_647
 
@@ -458,7 +460,7 @@ async def forward_audio_transcription(
                 timeout=_source_client_timeout(source),
             ) as response:
                 _reject_redirect(response)
-                body = await response.read()
+                body = await _read_response_body(response)
                 response_content_type = response.headers.get("Content-Type")
                 if response.status >= 400:
                     raise _upstream_status_error(
@@ -1086,21 +1088,34 @@ def _source_timeout_seconds(source: ModelSource) -> float:
     return float(source.timeout_seconds or _DEFAULT_SOURCE_TIMEOUT_SECONDS)
 
 
+async def _read_response_body(response: aiohttp.ClientResponse) -> bytes:
+    limit = SOURCE_ERROR_MAX_BYTES if response.status >= 400 else SOURCE_RESPONSE_MAX_BYTES
+    body = bytearray()
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        if len(chunk) > limit - len(body):
+            raise _invalid_upstream_response_error(response.status, "Model source response exceeds the byte limit")
+        body.extend(chunk)
+    return bytes(body)
+
+
 async def _response_json(response: aiohttp.ClientResponse) -> dict[str, JsonValue] | None:
     """Parsed JSON object body, or ``None`` when the body is not valid JSON."""
+    body = await _read_response_body(response)
     try:
-        data = await response.json(content_type=None)
-    except Exception:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else {"data": data}
 
 
-def _invalid_upstream_response_error(response_status: int) -> ModelSourceForwardingError:
+def _invalid_upstream_response_error(
+    response_status: int, message: str = "OpenAI-compatible model source returned a non-JSON response"
+) -> ModelSourceForwardingError:
     return ModelSourceForwardingError(
         status_code=502,
         payload={
             "error": {
-                "message": "OpenAI-compatible model source returned a non-JSON response",
+                "message": message,
                 "type": "upstream_error",
                 "code": "invalid_upstream_response",
             }

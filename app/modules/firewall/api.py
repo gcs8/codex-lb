@@ -27,7 +27,11 @@ router = APIRouter(
 )
 
 
-@router.get("/ips", response_model=FirewallIpsResponse)
+@router.get(
+    "/ips",
+    response_model=FirewallIpsResponse,
+    dependencies=[Depends(require_dashboard_permission(Permission.SECURITY_WRITE))],
+)
 async def list_firewall_ips(
     context: FirewallContext = Depends(get_firewall_context),
 ) -> FirewallIpsResponse:
