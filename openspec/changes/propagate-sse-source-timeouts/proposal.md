@@ -9,4 +9,3 @@ Distinguish expiry of the injector's own timer from an exception raised by the s
 ## Impact
 - Affected specs: responses-api-compat
 - Affected code: app/core/utils/sse.py
-

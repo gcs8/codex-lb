@@ -347,6 +347,31 @@ async def test_close_http_client_within_returns_when_close_wedged(
 
 
 @pytest.mark.asyncio
+async def test_close_http_client_within_preserves_caller_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate, started = asyncio.Event(), asyncio.Event()
+
+    async def waiting_close() -> None:
+        started.set()
+        await gate.wait()
+
+    monkeypatch.setattr(app_main, "close_http_client", waiting_close)
+    waiter = asyncio.create_task(_close_http_client_within(30))
+    try:
+        await started.wait()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        retained = shutdown_state.pending_http_client_closes()
+        assert len(retained) == 1
+        assert all(not task.done() for task in retained)
+    finally:
+        gate.set()
+        await asyncio.gather(waiter, *shutdown_state.pending_http_client_closes(), return_exceptions=True)
+        await asyncio.sleep(0)
+    assert not shutdown_state.pending_http_client_closes()
+
+
+@pytest.mark.asyncio
 async def test_close_http_client_within_awaits_quick_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
