@@ -420,7 +420,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _pop_terminal_websocket_request_state,
     _prepare_websocket_request_state_for_account_switch,
     _prepare_websocket_request_state_for_auth_replay,
-    _record_or_defer_websocket_accepted_replay_health,
+    _record_or_defer_websocket_replay_health,
     _record_websocket_continuity_completion,
     _record_websocket_empty_prewarm_completion,
     _record_websocket_responses_lite_acceptance,
@@ -454,6 +454,7 @@ from app.modules.proxy._service.websocket.helpers import (
     _websocket_event_error_param,
     _websocket_event_error_type,
     _websocket_event_incomplete_reason,
+    _websocket_event_upstream_error,
     _websocket_full_resend_conflicts_with_visible_pending,
     _websocket_input_items_are_self_contained_fresh_replay,
     _websocket_owner_switch_has_other_pending_requests,
@@ -1080,6 +1081,9 @@ async def _process_and_forward_upstream_websocket_text(
     clock: Clock | None = None,
 ) -> bool:
     parsed_frame = _parse_upstream_websocket_text_frame(text, message=message)
+    observed_at = (
+        (clock or clock_for(proxy)).time() if parsed_frame.event_type in {"error", "response.failed"} else None
+    )
     archive_request_id = await _websocket_archive_request_id_for_message(
         message,
         pending_requests=pending_requests,
@@ -1094,6 +1098,7 @@ async def _process_and_forward_upstream_websocket_text(
     downstream_text = await proxy._process_upstream_websocket_text(
         text,
         parsed_frame=parsed_frame,
+        observed_at=observed_at,
         account=account,
         account_id_value=account_id_value,
         pending_requests=pending_requests,
@@ -5556,7 +5561,14 @@ class _WebSocketMixin:
         codex_session_affinity: bool = False,
         parsed_frame: _ParsedUpstreamWebSocketFrame | None = None,
         clock: Clock | None = None,
+        observed_at: float | None = None,
     ) -> str:
+        """Apply one upstream frame and return the text to forward downstream.
+
+        Pending-request matching and replay guards retain account ownership.
+        Eligible retries carry the original health evidence and signal frame
+        suppression through upstream_control while a replay is staged.
+        """
         proxy = cast(_WebSocketServiceProtocol, self)
         # The reader loop resolves the owner clock once per connection and
         # passes it per frame; the fallback only serves direct callers (tests).
@@ -5566,6 +5578,8 @@ class _WebSocketMixin:
             parsed_frame = _parse_upstream_websocket_text_frame(text)
         payload = parsed_frame.payload
         event_type = parsed_frame.event_type
+        if observed_at is None and event_type in {"error", "response.failed"}:
+            observed_at = clock.time()
         event = parsed_frame.event
         response_id = parsed_frame.response_id
         error_message = _websocket_event_error_message(event_type, payload)
@@ -6048,8 +6062,9 @@ class _WebSocketMixin:
             await proxy._handle_or_defer_precreated_stream_health(
                 request_state,
                 account,
-                {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                _websocket_event_upstream_error(event_type, payload),
                 retry_error_code,
+                observed_at=observed_at,
             )
             event, payload, event_type, downstream_text = _rewrite_websocket_previous_response_owner_unavailable_event(
                 request_state=request_state,
@@ -6061,8 +6076,9 @@ class _WebSocketMixin:
                 await proxy._handle_or_defer_precreated_stream_health(
                     request_state,
                     account,
-                    {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
+                    _websocket_event_upstream_error(event_type, payload),
                     retry_error_code,
+                    observed_at=observed_at,
                 )
                 event, payload, event_type, downstream_text = (
                     _rewrite_websocket_previous_response_owner_unavailable_event(
@@ -6193,34 +6209,24 @@ class _WebSocketMixin:
                     # the bridge's owner-bound anchored retry). The dispatch
                     # binding already requires that owner on the reconnect.
                     _prepare_websocket_request_state_for_account_switch(request_state)
-                if accepted_lifecycle_replay and _websocket_accepted_replay_may_exclude_account(request_state):
-                    # The accepted turn failed on this account; move the
-                    # account-neutral replay to another one like the bridge does.
-                    # A replay still pinned to its owner, or whose Codex session
-                    # may resolve to a hard sticky owner, reconnects there instead.
+                # A keyed replay cannot use a health write to steer its reconnect
+                # until settlement. Exclude the failed account only if the body,
+                # file ownership and session affinity all permit the move.
+                if (
+                    accepted_lifecycle_replay or request_state.api_key_reservation is not None
+                ) and _websocket_accepted_replay_may_exclude_account(request_state):
                     request_state.excluded_account_ids.add(account.id)
                     request_state.affinity_policy = replace(request_state.affinity_policy, reallocate_sticky=True)
                 upstream_control.suppress_downstream_event = True
                 upstream_control.replay_request_state = request_state
-                if accepted_lifecycle_replay:
-                    # The accepted request still holds its API-key reservation:
-                    # the health write waits for its settlement (bridge parity).
-                    # Pre-created replays keep the immediate write; they are not
-                    # excluded from the reconnect and rely on the penalty to
-                    # steer selection away from this account.
-                    await _record_or_defer_websocket_accepted_replay_health(
-                        proxy,
-                        request_state,
-                        account=account,
-                        error_message=_websocket_event_error_message(event_type, payload),
-                        error_code=retry_error_code,
-                    )
-                else:
-                    await proxy._handle_stream_error(
-                        account,
-                        {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
-                        retry_error_code,
-                    )
+                await _record_or_defer_websocket_replay_health(
+                    proxy,
+                    request_state,
+                    account=account,
+                    error=_websocket_event_upstream_error(event_type, payload),
+                    observed_at=observed_at,
+                    error_code=retry_error_code,
+                )
             if retry_error_code is not None:
                 return downstream_text
 
