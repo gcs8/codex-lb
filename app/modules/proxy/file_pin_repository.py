@@ -25,12 +25,13 @@ _SQLITE_NOW_PLUS_TTL = "(strftime('%Y-%m-%d %H:%M:%f', 'now', '+' || :ttl || ' s
 
 _POSTGRES_CLAIM = text(
     f"""
-    INSERT INTO {_TABLE} (file_id, account_id, expires_at)
-    VALUES (:file_id, :account_id, {_POSTGRES_NOW_PLUS_TTL})
+    INSERT INTO {_TABLE} (file_id, account_id, api_key_id, expires_at)
+    VALUES (:file_id, :account_id, :api_key_id, {_POSTGRES_NOW_PLUS_TTL})
     ON CONFLICT (file_id) DO UPDATE SET
         account_id = excluded.account_id,
+        api_key_id = excluded.api_key_id,
         expires_at = {_POSTGRES_NOW_PLUS_TTL}
-    WHERE {_TABLE}.account_id = :account_id
+    WHERE ({_TABLE}.account_id = :account_id AND {_TABLE}.api_key_id IS NOT DISTINCT FROM excluded.api_key_id)
        OR {_TABLE}.expires_at <= {_POSTGRES_NOW}
     RETURNING account_id
     """
@@ -38,12 +39,13 @@ _POSTGRES_CLAIM = text(
 
 _SQLITE_CLAIM = text(
     f"""
-    INSERT INTO {_TABLE} (file_id, account_id, expires_at)
-    VALUES (:file_id, :account_id, {_SQLITE_NOW_PLUS_TTL})
+    INSERT INTO {_TABLE} (file_id, account_id, api_key_id, expires_at)
+    VALUES (:file_id, :account_id, :api_key_id, {_SQLITE_NOW_PLUS_TTL})
     ON CONFLICT (file_id) DO UPDATE SET
         account_id = excluded.account_id,
+        api_key_id = excluded.api_key_id,
         expires_at = {_SQLITE_NOW_PLUS_TTL}
-    WHERE {_TABLE}.account_id = :account_id
+    WHERE ({_TABLE}.account_id = :account_id AND {_TABLE}.api_key_id IS excluded.api_key_id)
        OR {_TABLE}.expires_at <= {_SQLITE_NOW}
     RETURNING account_id
     """
@@ -58,6 +60,7 @@ _POSTGRES_REFRESH = text(
     SET expires_at = {_POSTGRES_NOW_PLUS_TTL}
     WHERE file_id = :file_id
       AND account_id = :account_id
+      AND api_key_id IS NOT DISTINCT FROM :api_key_id
     RETURNING account_id
     """
 ).bindparams(bindparam("ttl", type_=Integer))
@@ -67,16 +70,21 @@ _SQLITE_REFRESH = text(
     SET expires_at = {_SQLITE_NOW_PLUS_TTL}
     WHERE file_id = :file_id
       AND account_id = :account_id
+      AND api_key_id IS :api_key_id
     RETURNING account_id
     """
 ).bindparams(bindparam("ttl", type_=Integer))
 
-_POSTGRES_GET_LIVE = text(f"SELECT account_id FROM {_TABLE} WHERE file_id = :file_id AND expires_at > {_POSTGRES_NOW}")
-_SQLITE_GET_LIVE = text(f"SELECT account_id FROM {_TABLE} WHERE file_id = :file_id AND expires_at > {_SQLITE_NOW}")
+_POSTGRES_GET_LIVE = text(
+    f"SELECT account_id, api_key_id FROM {_TABLE} WHERE file_id = :file_id AND expires_at > {_POSTGRES_NOW}"
+)
+_SQLITE_GET_LIVE = text(
+    f"SELECT account_id, api_key_id FROM {_TABLE} WHERE file_id = :file_id AND expires_at > {_SQLITE_NOW}"
+)
 
 _POSTGRES_GET_LIVE_MANY = text(
     f"""
-    SELECT file_id, account_id
+    SELECT file_id, account_id, api_key_id
     FROM {_TABLE}
     WHERE file_id IN :file_ids
       AND expires_at > {_POSTGRES_NOW}
@@ -84,7 +92,7 @@ _POSTGRES_GET_LIVE_MANY = text(
 ).bindparams(bindparam("file_ids", expanding=True))
 _SQLITE_GET_LIVE_MANY = text(
     f"""
-    SELECT file_id, account_id
+    SELECT file_id, account_id, api_key_id
     FROM {_TABLE}
     WHERE file_id IN :file_ids
       AND expires_at > {_SQLITE_NOW}
@@ -92,6 +100,10 @@ _SQLITE_GET_LIVE_MANY = text(
 ).bindparams(bindparam("file_ids", expanding=True))
 
 _GET_ACCOUNT = text(f"SELECT account_id FROM {_TABLE} WHERE file_id = :file_id")
+
+
+class FileAccountPinScopeMismatch(RuntimeError):
+    pass
 
 
 class FileAccountPinOwnershipConflict(RuntimeError):
@@ -141,7 +153,7 @@ class FileAccountPinRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def claim(self, file_id: str, account_id: str, *, ttl_seconds: int) -> None:
+    async def claim(self, file_id: str, account_id: str, *, ttl_seconds: int, api_key_id: str | None = None) -> None:
         if ttl_seconds <= 0:
             raise ValueError("File account pin TTL must be positive")
         dialect_name = self._dialect_name()
@@ -149,6 +161,7 @@ class FileAccountPinRepository:
             "file_id": file_id,
             "account_id": account_id,
             "ttl": ttl_seconds,
+            "api_key_id": api_key_id,
         }
         async with sqlite_writer_section():
             await self._session.execute(build_file_account_pin_cleanup(dialect_name=dialect_name))
@@ -158,12 +171,8 @@ class FileAccountPinRepository:
                     params,
                 )
             ).scalar_one_or_none()
-            if persisted_account_id is None:
-                persisted_account_id = await self._session.scalar(
-                    _GET_ACCOUNT,
-                    {"file_id": file_id},
-                )
             if persisted_account_id != account_id:
+                persisted_account_id = await self._session.scalar(_GET_ACCOUNT, {"file_id": file_id})
                 await self._session.rollback()
                 raise FileAccountPinOwnershipConflict(
                     file_id,
@@ -181,13 +190,10 @@ class FileAccountPinRepository:
                 raise RuntimeError(f"Failed to refresh file account pin after claim: {file_id!r}")
             await self._session.commit()
 
-    async def get_live_account_id(self, file_id: str) -> str | None:
-        return await self._session.scalar(
-            build_file_account_pin_live_lookup(dialect_name=self._dialect_name()),
-            {"file_id": file_id},
-        )
+    async def get_live_account_id(self, file_id: str, *, api_key_id: str | None = None) -> str | None:
+        return (await self.get_live_account_ids((file_id,), api_key_id=api_key_id)).get(file_id)
 
-    async def get_live_account_ids(self, file_ids: Collection[str]) -> dict[str, str]:
+    async def get_live_account_ids(self, file_ids: Collection[str], *, api_key_id: str | None = None) -> dict[str, str]:
         unique_file_ids = tuple(dict.fromkeys(file_ids))
         if not unique_file_ids:
             return {}
@@ -204,7 +210,9 @@ class FileAccountPinRepository:
             .tuples()
             .all()
         )
-        return dict(rows)
+        if any(owner_key_id != api_key_id for _, _, owner_key_id in rows):
+            raise FileAccountPinScopeMismatch()
+        return {file_id: account_id for file_id, account_id, _ in rows}
 
     def _dialect_name(self) -> str:
         return self._session.get_bind().dialect.name

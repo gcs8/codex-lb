@@ -105,6 +105,7 @@ async def _arrange_operation(
     operation = await coordinator.record_operation(
         operation_id=operation_id,
         session_id=lookup.session_id,
+        api_key_scope=lookup.api_key_scope,
         instance_id=instance_id,
         owner_epoch=lookup.owner_epoch,
         request_fingerprint=fingerprint,
@@ -310,6 +311,7 @@ async def test_late_clear_does_not_strand_a_newer_terminal_attempt(
     assert await coordinator.record_operation(
         operation_id=operation_id,
         session_id=lookup.session_id,
+        api_key_scope=lookup.api_key_scope,
         instance_id=instance_id,
         owner_epoch=lookup.owner_epoch,
         request_fingerprint=fingerprint,

@@ -3047,12 +3047,14 @@ async def test_source_chat_payload_overrides_enforced_reasoning_object(async_cli
             "messages": [{"role": "user", "content": "hi"}],
             "reasoning": {"effort": "low", "summary": "auto"},
             "reasoning_effort": "low",
+            "thinking": {"effort": "low"},
         },
     )
 
     assert response.status_code == 200
     assert captured["reasoning"] == {"effort": "high", "summary": "auto"}
     assert captured["reasoning_effort"] == "high"
+    assert captured["thinking"] == {"effort": "high"}
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from dataclasses import replace
 
@@ -23,9 +24,16 @@ from app.core.openai.models import OpenAIResponsePayload
 from app.core.types import JsonValue
 from app.db.models import DashboardUser
 from app.db.session import SessionLocal
+from app.modules.proxy.affinity import _AffinityPolicy
 from app.modules.request_logs.repository import RequestLogsRepository
 
 pytestmark = pytest.mark.integration
+
+
+def expected_scoped_key_hash(api_key_id: str, sticky_key: str) -> str:
+    key = _AffinityPolicy(key=sticky_key).for_api_key(api_key_id).selection_key
+    assert key is not None
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 @pytest.mark.asyncio
@@ -202,7 +210,7 @@ async def test_keyed_upstream_failure_keeps_affinity_on_settled_row(async_client
     assert row["errorCode"] == "invalid_prompt"
     assert row["stickyKeySource"] == "payload"
     assert row["stickyKind"] == "prompt_cache"
-    assert row["stickyKeyHash"] == "ba7816bf8f01cfea"
+    assert row["stickyKeyHash"] == expected_scoped_key_hash(key["id"], "abc")
     assert key["key"] not in logs.text
 
 

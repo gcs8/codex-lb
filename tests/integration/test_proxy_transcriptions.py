@@ -979,3 +979,20 @@ async def test_transcription_routing_ignores_model_registry_filter(async_client,
     )
     assert response.status_code == 200
     assert response.json()["text"] == "registry bypass works"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "expected"), [("/backend-api/transcribe", 403), ("/v1/audio/transcriptions", 400)])
+async def test_transcription_requires_compatible_enforced_model(async_client, path, expected):
+    await _enable_api_key_auth(async_client)
+    created = await async_client.post(
+        "/api/api-keys/", json={"name": "transcription-policy", "enforcedModel": "text-only"}
+    )
+    assert created.status_code == 200
+    result = await async_client.post(
+        path,
+        headers={"Authorization": f"Bearer {created.json()['key']}"},
+        files={"file": ("sample.wav", b"sample", "audio/wav")},
+        data={"model": "gpt-4o-transcribe"} if path.startswith("/v1/") else {},
+    )
+    assert result.status_code == expected

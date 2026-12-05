@@ -379,7 +379,8 @@ async def test_backend_files_routes_require_api_key_when_enabled(async_client, e
 
 
 @pytest.mark.asyncio
-async def test_backend_files_finalize_pins_to_create_account(async_client, monkeypatch):
+@pytest.mark.parametrize("keyed", [False, True])
+async def test_backend_files_finalize_pins_to_create_account(async_client, monkeypatch, keyed):
     """Regression for cross-account finalize routing.
 
     Two accounts are imported and the upstream contract is
@@ -406,15 +407,39 @@ async def test_backend_files_finalize_pins_to_create_account(async_client, monke
     monkeypatch.setattr(proxy_module, "core_create_file", fake_create_file)
     monkeypatch.setattr(proxy_module, "core_finalize_file", fake_finalize_file)
 
+    headers = {}
+    if keyed:
+        assert (await async_client.put("/api/settings", json={"apiKeyAuthEnabled": True})).status_code == 200
+        key = await async_client.post("/api/api-keys/", json={"name": "registration"})
+        headers = {"Authorization": f"Bearer {key.json()['key']}"}
     create_resp = await async_client.post(
         "/backend-api/files",
+        headers=headers,
         json={"file_name": "a.png", "file_size": 100, "use_case": "codex"},
     )
     assert create_resp.status_code == 200
     creating_account = create_seen["account_id"]
     assert creating_account in {"acc_pin_a", "acc_pin_b"}
 
-    finalize_resp = await async_client.post("/backend-api/files/file_pinned/uploaded")
+    if keyed:
+        other = await async_client.post("/api/api-keys/", json={"name": "separate-registration"})
+        other_headers = {"Authorization": f"Bearer {other.json()['key']}"}
+        unavailable = await async_client.post("/backend-api/files/file_pinned/uploaded", headers=other_headers)
+        assert unavailable.json()["error"]["code"] == "file_owner_unavailable"
+        assert finalize_seen == {}
+        for path in ("/v1/responses", "/v1/responses/compact"):
+            file_response = await async_client.post(
+                path,
+                headers=other_headers,
+                json={
+                    "model": "gpt-5.2",
+                    "instructions": "Read the file.",
+                    "input": [{"type": "input_file", "file_id": "file_pinned"}],
+                },
+            )
+            assert file_response.status_code == 502
+            assert file_response.json()["error"]["code"] == "file_owner_unavailable"
+    finalize_resp = await async_client.post("/backend-api/files/file_pinned/uploaded", headers=headers)
     assert finalize_resp.status_code == 200
     assert finalize_seen["file_id"] == "file_pinned"
     # The pin from create_file must drive finalize routing to the same

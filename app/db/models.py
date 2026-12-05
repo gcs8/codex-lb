@@ -71,6 +71,7 @@ class FileAccountPin(Base):
     __tablename__ = "file_account_pins"
 
     file_id: Mapped[str] = mapped_column(String, primary_key=True)
+    api_key_id: Mapped[str | None] = mapped_column(String, nullable=True)
     account_id: Mapped[str] = mapped_column(String, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

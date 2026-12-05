@@ -11,7 +11,7 @@ from app.db.migration_url import to_sync_database_url
 
 pytestmark = pytest.mark.integration
 PARENT = "20261015_000000_add_account_quota_tier_override"
-HEAD = "20261015_010000_add_reset_credit_key_permission"
+HEAD = "20261015_020000_scope_file_account_pins"
 
 
 def _insert(engine, key_id):
@@ -67,5 +67,59 @@ def test_reset_credit_permission_migration_roundtrip(tmp_path, populated):
         _insert(engine, "after-roundtrip")
         assert _permission(engine, "after-roundtrip") is False
         assert check_schema_drift(url) == ()
+    finally:
+        engine.dispose()
+
+
+def test_file_pin_scope_migration_preserves_registered_files(tmp_path):
+    parent = "20261015_010000_add_reset_credit_key_permission"
+    url = f"sqlite+aiosqlite:///{tmp_path / 'file-pins.db'}"
+    engine = create_engine(to_sync_database_url(url))
+    try:
+        run_upgrade(url, parent, bootstrap_legacy=False)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO file_account_pins (file_id, account_id, expires_at) "
+                    "VALUES ('file-a', 'account-a', CURRENT_TIMESTAMP)"
+                )
+            )
+        for _ in range(2):
+            run_upgrade(url, HEAD, bootstrap_legacy=False)
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT file_id, account_id, api_key_id FROM file_account_pins")).one() == (
+                    "file-a",
+                    "account-a",
+                    None,
+                )
+            command.downgrade(_build_alembic_config(url), parent)
+            assert "api_key_id" not in {column["name"] for column in inspect(engine).get_columns("file_account_pins")}
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("has_table", [False, True])
+def test_file_pin_scope_migration_tolerates_existing_schema(tmp_path, has_table):
+    parent = "20261015_010000_add_reset_credit_key_permission"
+    url = f"sqlite+aiosqlite:///{tmp_path / 'file-pins.db'}"
+    config = _build_alembic_config(url)
+    engine = create_engine(to_sync_database_url(url))
+    try:
+        if has_table:
+            with engine.begin() as conn:
+                conn.execute(text("CREATE TABLE file_account_pins (file_id TEXT PRIMARY KEY, api_key_id TEXT)"))
+                conn.execute(text("INSERT INTO file_account_pins VALUES ('file-a', 'key-a')"))
+        command.stamp(config, parent)
+        command.upgrade(config, HEAD)
+        assert inspect(engine).has_table("file_account_pins") == has_table
+        if has_table:
+            with engine.begin() as conn:
+                assert conn.execute(text("SELECT api_key_id FROM file_account_pins")).scalar_one() == "key-a"
+                conn.execute(text("ALTER TABLE file_account_pins DROP COLUMN api_key_id"))
+        command.downgrade(config, parent)
+        assert inspect(engine).has_table("file_account_pins") == has_table
+        if has_table:
+            with engine.connect() as conn:
+                assert conn.execute(text("SELECT file_id FROM file_account_pins")).scalar_one() == "file-a"
     finally:
         engine.dispose()

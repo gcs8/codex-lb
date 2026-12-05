@@ -5,7 +5,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import uuid4
@@ -19,6 +19,7 @@ from app.core.auth.refresh import (
 )
 from app.core.clients.proxy import ProxyResponseError, UpstreamProxyRouteTrace, filter_inbound_headers
 from app.core.clients.proxy import compact_responses as core_compact_responses
+from app.core.clock import scheduler_for
 from app.core.config.dashboard_overrides import dashboard_overrides_bound, with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.config.settings_cache import get_settings_cache
@@ -27,10 +28,12 @@ from app.core.openai.models import CompactResponsePayload
 from app.core.openai.requests import ResponsesCompactRequest
 from app.core.resilience.toggles import bind_resilience_toggles
 from app.core.upstream_proxy import UpstreamProxyRouteError
+from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.db.models import Account, AccountStatus
-from app.modules.api_keys.service import ApiKeyData, ApiKeyUsageReservationData
+from app.modules.api_keys.service import TRAFFIC_CLASS_OPPORTUNISTIC, ApiKeyData, ApiKeyUsageReservationData
 from app.modules.proxy._service.support import _call_with_supported_optional_kwargs, _request_log_client_fields
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
+from app.modules.proxy.load_balancer import AccountSelection
 from app.modules.proxy.request_policy import (
     apply_prohibit_fast_mode,
     normalize_upstream_model_alias,
@@ -62,7 +65,22 @@ class _WarmupServiceProtocol(Protocol):
 
     async def _write_request_log(self, **kwargs: Any) -> None: ...
 
-    async def _release_websocket_reservation(self, reservation: ApiKeyUsageReservationData | None) -> None: ...
+    async def check_opportunistic_admission(
+        self, *, api_key: ApiKeyData, model: str, lease_kind: str
+    ) -> AccountSelection: ...
+
+    async def _reserve_websocket_api_key_usage(
+        self, api_key: ApiKeyData | None, *, request_model: str, request_service_tier: str | None
+    ) -> ApiKeyUsageReservationData | None: ...
+
+    async def _settle_compact_api_key_usage(
+        self,
+        *,
+        api_key: ApiKeyData | None,
+        api_key_reservation: ApiKeyUsageReservationData | None,
+        response: CompactResponsePayload | None,
+        request_service_tier: str | None,
+    ) -> None: ...
 
 
 def _service_core_compact_responses() -> _CompactResponses:
@@ -248,19 +266,40 @@ class _WarmupMixin:
         filtered_headers = filter_inbound_headers(headers)
 
         submission_semaphore = asyncio.Semaphore(_WARMUP_MAX_CONCURRENT_SUBMISSIONS)
+        aborted = False
 
         async def _submit_account_warmup(account: _WarmupAccountSnapshot) -> _WarmupSubmitResult:
+            nonlocal aborted
             async with submission_semaphore:
-                with dashboard_overrides_bound(dashboard_settings):
-                    return await self._submit_warmup_request(
-                        account=account,
-                        api_key=api_key,
-                        headers=filtered_headers,
-                        warmup_model=effective_model,
-                        prohibit_fast_mode=prohibit_fast_mode,
-                    )
+                if aborted:
+                    raise asyncio.CancelledError
+                try:
+                    with dashboard_overrides_bound(dashboard_settings):
+                        return await self._submit_warmup_request(
+                            account=account,
+                            api_key=api_key,
+                            headers=filtered_headers,
+                            warmup_model=effective_model,
+                            prohibit_fast_mode=prohibit_fast_mode,
+                        )
+                except BaseException:
+                    aborted = True
+                    raise
 
-        submission_results = await asyncio.gather(*(_submit_account_warmup(account) for account in accounts_to_submit))
+        scheduler = scheduler_for(self)
+        tasks = [
+            scheduler.create_task(_submit_account_warmup(account), name=f"warmup-submit-{account.id}")
+            for account in accounts_to_submit
+        ]
+        try:
+            submission_results = await asyncio.gather(*tasks)
+        except BaseException:
+            aborted = True
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         for index, result in enumerate(submission_results):
             account = accounts_to_submit[index]
@@ -334,8 +373,22 @@ class _WarmupMixin:
         upstream_proxy_fallback_used: bool | None = None
         upstream_proxy_fail_closed_reason: str | None = None
         proxy = cast(_WarmupServiceProtocol, self)
+        scheduler = scheduler_for(self)
+        pending_permanent_failure_code: str | None = None
+        pending_proxy_error: ProxyResponseError | None = None
 
+        response = None
         try:
+            if api_key is not None and api_key.traffic_class == TRAFFIC_CLASS_OPPORTUNISTIC:
+                target_key = replace(api_key, account_assignment_scope_enabled=True, assigned_account_ids=[account.id])
+                admission = await proxy.check_opportunistic_admission(
+                    api_key=target_key, model=warmup_model, lease_kind="response_create"
+                )
+                if admission.account is None:
+                    raise ProxyRateLimitError("Warmup capacity is unavailable")
+            reservation = await proxy._reserve_websocket_api_key_usage(
+                api_key, request_model=warmup_model, request_service_tier=None
+            )
             refresh_timeout = max(1.0, float(with_dashboard_overrides(get_settings()).upstream_connect_timeout_seconds))
             live_account = await proxy._ensure_fresh_with_budget(live_account, timeout_seconds=refresh_timeout)
             access_token = proxy._encryptor.decrypt(live_account.access_token_encrypted)
@@ -378,7 +431,6 @@ class _WarmupMixin:
                 upstream_proxy_fallback_used = route_trace.fallback_used
             await proxy._load_balancer.record_success(live_account)
             status = "success"
-            request_id = response.id or request_id
             usage = response.usage
             input_tokens = usage.input_tokens if usage else None
             output_tokens = usage.output_tokens if usage else None
@@ -390,7 +442,7 @@ class _WarmupMixin:
             )
         except RefreshError as exc:
             if exc.is_permanent:
-                await proxy._load_balancer.mark_permanent_failure(live_account, exc.code)
+                pending_permanent_failure_code = exc.code
                 error_code = "invalid_api_key"
             elif is_transient_refresh_contention(exc):
                 # Transient CROSS-REPLICA refresh contention. This covers BOTH
@@ -425,7 +477,7 @@ class _WarmupMixin:
             error_code = "upstream_proxy_unavailable"
             error_message = str(exc) or "Warmup upstream proxy route is unavailable"
         except ProxyResponseError as exc:
-            await proxy._handle_proxy_error(live_account, exc)
+            pending_proxy_error = exc
             error = _parse_openai_error(exc.payload)
             error_code = _normalize_error_code(
                 error.code if error else None,
@@ -471,7 +523,23 @@ class _WarmupMixin:
                     conversation_id=conversation_id,
                 )
             finally:
-                await proxy._release_websocket_reservation(reservation)
+                settlement_task = scheduler.create_task(
+                    proxy._settle_compact_api_key_usage(
+                        api_key=api_key,
+                        api_key_reservation=reservation,
+                        response=response,
+                        request_service_tier=None,
+                    ),
+                    name=f"warmup-settle-{account.id}",
+                )
+                _, settlement_cancellation = await _await_task_deferring_cancellation(settlement_task)
+                if settlement_cancellation is not None:
+                    raise settlement_cancellation
+
+        if pending_permanent_failure_code is not None:
+            await proxy._load_balancer.mark_permanent_failure(live_account, pending_permanent_failure_code)
+        elif pending_proxy_error is not None:
+            await proxy._handle_proxy_error(live_account, pending_proxy_error)
 
         if status == "success":
             return _WarmupSubmitResult(success=True, request_id=request_id)

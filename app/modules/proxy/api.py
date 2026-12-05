@@ -5,7 +5,17 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -257,6 +267,7 @@ from app.modules.proxy import affinity as proxy_affinity_module
 from app.modules.proxy import images_service as images_service_module
 from app.modules.proxy import service as proxy_service_module
 from app.modules.proxy._service.observability import record_http_bridge_routing
+from app.modules.proxy._service.realtime_live import validate_realtime_key_policy
 from app.modules.proxy._service.support import (
     _bind_propagated_capacity_startup_ready,
     _bind_propagated_capacity_startup_wait,
@@ -1159,12 +1170,20 @@ async def codex_realtime_calls(
     context: ProxyContext = Depends(get_proxy_context),
     api_key: ApiKeyData = Security(validate_required_proxy_api_key),
 ) -> Response:
+    capability_denial = await _required_capability_http_transport_denial(request, api_key)
+    if capability_denial is not None:
+        return capability_denial
+    try:
+        validate_realtime_key_policy(api_key)
+    except ProxyResponseError as exc:
+        return _logged_error_json_response(request, exc.status_code, exc.payload)
     return await _codex_control_proxy(
         request,
         "realtime/calls",
         context,
         api_key,
         adapter=_RealtimeCallCodexControlAdapter(context, api_key),
+        enforce_required_capability_transport=False,
     )
 
 
@@ -1633,7 +1652,14 @@ async def internal_bridge_responses(
             )
         except ProxyResponseError as exc:
             return _logged_error_json_response(request, exc.status_code, exc.payload)
-    skip_limit_enforcement = api_key is None or forwarded_request_context.context.reservation is not None
+    reservation = forwarded_request_context.context.reservation
+    if reservation is not None and (api_key is None or reservation.key_id != api_key.id):
+        return _logged_error_json_response(
+            request,
+            403,
+            openai_error("bridge_forward_invalid", "Forwarded reservation owner does not match the authenticated key"),
+        )
+    skip_limit_enforcement = api_key is None or reservation is not None
     forwarded_headers = _strip_internal_bridge_headers(request.headers)
     if forwarded_request_context.context.original_request_unanchored:
         forwarded_headers = {
@@ -1870,8 +1896,15 @@ async def v1_usage(
     async with get_background_session() as session:
         service = ApiKeysService(ApiKeysRepository(session), usage_repository=UsageRepository(session))
         usage = await service.get_key_usage_summary_for_self(api_key.id)
-        aggregate_limits = await _build_aggregate_credit_limits(session) if "upstream_limits" in usage_sections else {}
         hide_upstream_limits = await _hide_upstream_quota_for_api_key_clients(api_key)
+        aggregate_limits = (
+            await _build_aggregate_credit_limits(
+                session,
+                assigned_account_ids=api_key.assigned_account_ids if api_key.account_assignment_scope_enabled else None,
+            )
+            if "upstream_limits" in usage_sections and not hide_upstream_limits
+            else {}
+        )
         account_pool_usage = (
             await _build_account_pool_usage(
                 session,
@@ -2227,13 +2260,19 @@ async def _run_v1_warmup(
                 error_type="invalid_request_error",
             ),
         )
+    except ProxyResponseError as exc:
+        error = _parse_error_envelope(exc.payload)
+        return _logged_error_json_response(
+            request,
+            exc.status_code,
+            error.model_dump(mode="json", exclude_none=True),
+        )
 
     response = WarmupResponse(
         mode=result.mode,
         total_accounts=result.total_accounts,
         submitted=[
             WarmupSubmittedAccount(
-                account_id=entry.account_id,
                 request_id=entry.request_id,
                 model=entry.model,
             )
@@ -2241,14 +2280,12 @@ async def _run_v1_warmup(
         ],
         skipped=[
             WarmupSkippedAccount(
-                account_id=entry.account_id,
                 reason=entry.reason,
             )
             for entry in result.skipped
         ],
         failed=[
             WarmupFailedAccount(
-                account_id=entry.account_id,
                 error_code=entry.error_code,
                 error_message=entry.error_message,
             )
@@ -2263,7 +2300,7 @@ async def v1_warmup(
     request: Request,
     payload: WarmupRequest = Body(...),
     context: ProxyContext = Depends(get_proxy_context),
-    api_key: ApiKeyData | None = Security(validate_proxy_api_key),
+    api_key: ApiKeyData = Security(validate_required_proxy_api_key),
 ) -> Response:
     return await _run_v1_warmup(
         request,
@@ -2278,7 +2315,7 @@ async def v1_warmup_by_mode(
     request: Request,
     mode: str,
     context: ProxyContext = Depends(get_proxy_context),
-    api_key: ApiKeyData | None = Security(validate_proxy_api_key),
+    api_key: ApiKeyData = Security(validate_required_proxy_api_key),
 ) -> Response:
     return await _run_v1_warmup(
         request,
@@ -2616,11 +2653,13 @@ def _attach_codex_usage_reset_credits(
     return replace(payload, rate_limit_reset_credits=reset_credits)
 
 
-async def _build_aggregate_credit_limits(session: AsyncSession) -> dict[str, V1UsageLimitResponse]:
+async def _build_aggregate_credit_limits(
+    session: AsyncSession, *, assigned_account_ids: Sequence[str] | None = None
+) -> dict[str, V1UsageLimitResponse]:
     usage_repository = UsageRepository(session)
-    primary_latest = await usage_repository.latest_by_account(window="primary")
-    secondary_latest = await usage_repository.latest_by_account(window="secondary")
-    monthly_latest = await usage_repository.latest_by_account(window="monthly")
+    primary_latest = await usage_repository.latest_by_account(window="primary", account_ids=assigned_account_ids)
+    secondary_latest = await usage_repository.latest_by_account(window="secondary", account_ids=assigned_account_ids)
+    monthly_latest = await usage_repository.latest_by_account(window="monthly", account_ids=assigned_account_ids)
 
     primary_rows = [usage_history_to_window_row(entry) for entry in primary_latest.values()]
     secondary_rows = [usage_history_to_window_row(entry) for entry in secondary_latest.values()]
@@ -2829,7 +2868,7 @@ async def v1_audio_transcriptions(
         return capability_transport_denial
     multipart = await _parse_transcription_multipart(request, require_model=True)
     assert multipart.model is not None
-    model = multipart.model
+    model = _effective_model_for_api_key(api_key, multipart.model)
     source = await _select_audio_transcriptions_model_source(model, api_key)
     if source is not None:
         validate_model_access(api_key, model)
@@ -5219,7 +5258,7 @@ async def _source_audio_transcription_response(
             audio_bytes=multipart.audio_bytes,
             filename=multipart.filename,
             content_type=multipart.content_type,
-            fields=list(multipart.ordered_text_fields),
+            fields=[(name, model if name == "model" else value) for name, value in multipart.ordered_text_fields],
         )
     except asyncio.CancelledError:
         release_exc: BaseException | None = None
@@ -7484,6 +7523,8 @@ async def _transcribe_request(
     context: ProxyContext,
     api_key: ApiKeyData | None,
 ) -> JSONResponse:
+    if effective_model_for_api_key(api_key, _TRANSCRIPTION_MODEL) != _TRANSCRIPTION_MODEL:
+        raise ProxyModelNotAllowed("This API key requires a different transcription model")
     validate_model_access(api_key, _TRANSCRIPTION_MODEL)
     reservation = await _enforce_request_limits(
         api_key,

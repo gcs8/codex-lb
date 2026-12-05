@@ -330,7 +330,7 @@ async def test_receive_handoff_keeps_real_dispatch_and_reservation_owner(
         monkeypatch.setattr(service, "_ensure_fresh_with_budget", fresh)
         if mode == "file":
 
-            async def file_owner(payload, headers):
+            async def file_owner(payload, headers, *, api_key=None):
                 return accounts[0].id if "fixture:file" in json.dumps(payload.to_payload()) else None
 
             monkeypatch.setattr(service, "_resolve_file_account_for_responses", file_owner)

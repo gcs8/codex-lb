@@ -8,6 +8,7 @@ from app.core.clients.proxy import ProxyResponseError
 from app.core.clock import Clock, Scheduler
 from app.core.openai.requests import ResponsesRequest
 from app.db.models import Account
+from app.modules.api_keys.service import ApiKeyData
 from app.modules.proxy._service.support import _HTTPBridgeSession, _HTTPBridgeSessionKey, _WebSocketRequestState
 from app.modules.proxy.durable_bridge_repository import DurableBridgeAliasRegistrationReceipt
 from app.modules.proxy.load_balancer import AccountSelection
@@ -57,6 +58,7 @@ class _HTTPBridgeServiceProtocol(Protocol):
         payload: ResponsesRequest,
         headers: Mapping[str, str],
         *,
+        api_key: ApiKeyData | None = None,
         forwarded_file_owner_account_id: str | None,
         require_forwarded_file_owner: bool = False,
     ) -> str | None: ...

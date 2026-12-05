@@ -19,6 +19,7 @@ async def _create_api_key(
     name: str,
     limits: list[LimitRuleInput] | None = None,
     usage_sections: str = "upstream_limits,account_pool_usage",
+    assigned_account_ids: list[str] | None = None,
 ) -> tuple[str, str]:
     async with SessionLocal() as session:
         service = ApiKeysService(ApiKeysRepository(session))
@@ -27,6 +28,7 @@ async def _create_api_key(
                 name=name,
                 allowed_models=None,
                 usage_sections=usage_sections,
+                assigned_account_ids=assigned_account_ids,
                 limits=limits or [],
             )
         )
@@ -758,3 +760,17 @@ async def test_v1_usage_ignores_paused_and_deactivated_accounts_in_aggregate_cre
         },
     ]
     assert payload["limits"] == payload["upstream_limits"]
+
+
+@pytest.mark.asyncio
+async def test_v1_usage_aggregates_only_assigned_accounts(async_client):
+    now = utcnow()
+    await _seed_upstream_usage(now=now)
+    account_id = f"acc-plus-a-{int(now.timestamp() * 1_000_000)}"
+    _, key = await _create_api_key(name="assigned-capacity", assigned_account_ids=[account_id])
+    result = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {key}"})
+    assert result.status_code == 200
+    assert [(limit["limit_window"], limit["max_value"]) for limit in result.json()["upstream_limits"]] == [
+        ("5h", 225),
+        ("7d", 1764),
+    ]

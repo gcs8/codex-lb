@@ -9,6 +9,7 @@ import threading
 import time
 import tomllib
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -13784,7 +13785,7 @@ def test_backend_responses_websocket_trusted_capability_inheritance_retires_idle
         assert current_api_key == api_key
         return None
 
-    async def resolve_marker_owner(self, payload, _headers):
+    async def resolve_marker_owner(self, payload, _headers, *, api_key=None):
         del self
         return "acct_ws_capability_cyber_1" if getattr(payload, "input", None) == "establish requirement" else None
 
@@ -15646,3 +15647,34 @@ def test_backend_responses_websocket_re_sends_an_anchored_accepted_failure_in_a_
     assert "previous_response_id" not in replayed_payload
     assert replayed_payload["input"] == [failover.HISTORICAL_INPUT, failover.FOLLOW_UP_INPUT]
     assert other_account_upstream.sent_text == []
+
+
+def test_responses_websocket_turn_refreshes_assigned_accounts(app_instance, monkeypatch):
+    upstream = _SequencedUpstreamWebSocket([], deferred_message_batches=[_websocket_response_batch("resp_assigned")])
+    key = _capability_test_api_key("turn-assignment")
+    current_key = key
+
+    async def authenticate(_authorization, **_kwargs):
+        return key
+
+    async def refresh(_self, _key):
+        return current_key
+
+    async def connect(_self, _headers, **kwargs):
+        assert kwargs["api_key"] == current_key
+        return SimpleNamespace(id="assigned-account"), upstream
+
+    monkeypatch.setattr(proxy_api_module, "_websocket_firewall_denial_response", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_api_module, "validate_proxy_api_key_authorization", authenticate)
+    monkeypatch.setattr(proxy_module.ProxyService, "_refresh_websocket_api_key_policy", refresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_module.ProxyService, "_connect_proxy_websocket", connect)
+    current_key = replace(key, account_assignment_scope_enabled=True, assigned_account_ids=["assigned-account"])
+    with TestClient(app_instance) as client, client.websocket_connect("/backend-api/codex/responses") as websocket:
+        websocket.send_json(_websocket_response_create("first turn"))
+        assert websocket.receive_json()["type"] == "response.created"
+        assert websocket.receive_json()["type"] == "response.completed"
+        current_key = replace(key, account_assignment_scope_enabled=True, assigned_account_ids=[])
+        websocket.send_json(_websocket_response_create("next turn"))
+        assert websocket.receive()["code"] == 1008
+    assert len(upstream.sent_text) == 1

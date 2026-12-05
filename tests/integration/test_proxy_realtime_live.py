@@ -65,7 +65,7 @@ def _allow_proxy_websocket_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     async def require_proxy_api_key(authorization):
         if authorization != "Bearer live-key":
             raise ProxyAuthError("Missing API key in Authorization header")
-        return SimpleNamespace(id="live-api-key")
+        return SimpleNamespace(id="live-api-key", allowed_models=None, enforced_model=None, limits=[])
 
     monkeypatch.setattr(proxy_api_module, "_websocket_firewall_denial_response", allow_firewall)
     monkeypatch.setattr(proxy_api_module, "validate_proxy_api_key_authorization", allow_proxy_api_key)
@@ -708,21 +708,21 @@ async def test_realtime_call_location_drives_supported_account_bound_sideband_ro
             assert close_message["type"] == "websocket.close"
             assert close_message["code"] == 1000
 
-        assert client.portal is not None
-        deadline = asyncio.get_running_loop().time() + 1
-        while True:
-            client.portal.call(lambda: app_instance.state.proxy_service.drain_persistence_tasks(timeout_seconds=1))
-            request_logs = await async_client.get("/api/request-logs?limit=100")
-            assert request_logs.status_code == 200, request_logs.text
-            matching_logs = [
-                entry for entry in request_logs.json()["requests"] if entry["requestKind"] == "realtime_live"
-            ]
-            if matching_logs:
-                live_log = matching_logs[0]
-                break
-            if asyncio.get_running_loop().time() >= deadline:
-                raise AssertionError("realtime live request log was not exposed by the request-logs API")
-            await asyncio.sleep(0.01)
+            assert client.portal is not None
+            deadline = asyncio.get_running_loop().time() + 1
+            while True:
+                client.portal.call(lambda: app_instance.state.proxy_service.drain_persistence_tasks(timeout_seconds=1))
+                request_logs = await async_client.get("/api/request-logs?limit=100")
+                assert request_logs.status_code == 200, request_logs.text
+                matching_logs = [
+                    entry for entry in request_logs.json()["requests"] if entry["requestKind"] == "realtime_live"
+                ]
+                if matching_logs:
+                    live_log = matching_logs[0]
+                    break
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise AssertionError("realtime live request log was not exposed by the request-logs API")
+                await asyncio.sleep(0.01)
 
         assert live_log["status"] == "ok"
         assert live_log["transport"] == "websocket"
@@ -1210,3 +1210,31 @@ def test_v1_live_unconstrained_path_does_not_enter_live_service(
                 pass
 
     assert service_called is False
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        {"enforcedModel": "policy-model"},
+        {"limits": [{"limitType": "total_tokens", "limitWindow": "daily", "maxValue": 10}]},
+    ],
+)
+@pytest.mark.asyncio
+async def test_realtime_requires_key_policy_supported_by_both_transports(
+    app_instance, async_client, monkeypatch, restriction
+):
+    monkeypatch.setattr(
+        proxy_api_module, "validate_required_proxy_api_key_authorization", validate_required_proxy_api_key_authorization
+    )
+    created = await async_client.post("/api/api-keys/", json={"name": "live-policy", **restriction})
+    assert created.status_code == 200
+    headers = {"Authorization": f"Bearer {created.json()['key']}"}
+    call = await async_client.post("/backend-api/codex/realtime/calls", headers=headers, content=b"v=offer")
+    assert call.status_code == 403
+    async with off_loop_test_client(app_instance) as client:
+        with (
+            pytest.raises(WebSocketDenialResponse) as denied,
+            client.websocket_connect("/v1/live/rtc_policy", headers=headers),
+        ):
+            pass
+        assert denied.value.status_code == 403

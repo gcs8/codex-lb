@@ -178,9 +178,12 @@ async def test_projection_preserves_assignment_pool_contract(async_client, fixed
     response = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {key}"})
     assert response.status_code == 200
     payload = response.json()
-    # This existing section is explicitly global; only account_pool_usage is assignment scoped.
-    assert payload["upstream_limits"][0]["reset_at"] == _iso(EPOCH + 3600)
-    assert payload["upstream_limits"][0]["current_value"] == 45
+    if assignment is None or "live" in assignment:
+        (limit,) = payload["upstream_limits"]
+        assert limit["reset_at"] == _iso(EPOCH + 3600)
+        assert limit["current_value"] == 45
+    else:
+        assert payload["upstream_limits"] == []
     assert payload["account_pool_usage"]["primary"] == expected_primary
     if assignment == []:
         assert payload["account_pool_usage"] == {"primary": None, "secondary": None}

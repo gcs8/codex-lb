@@ -52,6 +52,9 @@ _OWNER_FORWARD_SKIP_AUTO_HEADERS = frozenset({aiohttp.hdrs.ACCEPT, aiohttp.hdrs.
 _LEGACY_SIGNATURE_DELIMITER = "|"
 
 HTTP_BRIDGE_INTERNAL_FORWARD_PATH = "/internal/bridge/responses"
+HTTP_BRIDGE_ISSUED_AT_HEADER = "x-codex-bridge-issued-at"
+HTTP_BRIDGE_AUTH_SIGNATURE_HEADER = "x-codex-bridge-auth-signature"
+_FORWARD_MAX_AGE_SECONDS = 60
 HTTP_BRIDGE_FORWARDED_HEADER = "x-codex-bridge-forwarded"
 HTTP_BRIDGE_ORIGIN_INSTANCE_HEADER = "x-codex-bridge-origin-instance"
 HTTP_BRIDGE_TARGET_INSTANCE_HEADER = "x-codex-bridge-target-instance"
@@ -203,7 +206,9 @@ class HTTPBridgeOwnerClient:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
             request_url = f"{owner_endpoint}{HTTP_BRIDGE_INTERNAL_FORWARD_PATH}"
             request_payload = payload.model_dump_for_forwarding()
-            request_headers = build_owner_forward_headers(headers=headers, payload=payload, context=context)
+            request_headers = build_owner_forward_headers(
+                headers=headers, payload=payload, context=context, clock=clock
+            )
             request_context = session.post(
                 request_url,
                 json=request_payload,
@@ -292,6 +297,7 @@ def build_owner_forward_headers(
     headers: Mapping[str, str],
     payload: ResponsesRequest,
     context: HTTPBridgeForwardContext,
+    clock: Clock = REAL_CLOCK,
 ) -> dict[str, str]:
     # WebSocket client metadata is reconstructed as a header mapping without
     # passing through an HTTP parser. Validate it before signing so aiohttp is
@@ -381,6 +387,11 @@ def build_owner_forward_headers(
         context=context,
         signature_version=signature_version,
     )
+    issued_at = str(int(clock.time()))
+    forwarded[HTTP_BRIDGE_ISSUED_AT_HEADER] = issued_at
+    forwarded[HTTP_BRIDGE_AUTH_SIGNATURE_HEADER] = _forward_auth_signature(
+        forwarded.get("authorization", ""), issued_at, forwarded[HTTP_BRIDGE_SIGNATURE_V2_HEADER]
+    )
     return forwarded
 
 
@@ -389,6 +400,7 @@ def parse_forwarded_request(
     *,
     payload: ResponsesRequest,
     current_instance: str,
+    clock: Clock = REAL_CLOCK,
 ) -> tuple[HTTPBridgeForwardedRequest | None, ProxyResponseError | None]:
     if headers.get(HTTP_BRIDGE_FORWARDED_HEADER) != "1":
         return None, ProxyResponseError(
@@ -433,24 +445,24 @@ def parse_forwarded_request(
         reservation=_reservation_from_headers(headers),
         signature_version=signature_version,
     )
-    # Tamper-proofing fast path (#1203): a VALIDATING tamper-proofing
-    # signature proves the received body was not rewritten in transit —
-    # including an injected ``"tools": []`` that the primary plain-dump
-    # signature cannot distinguish from an omitted field — and it also
-    # authenticates the full forward context (structured, delimiter-safe), so
-    # it accepts even when the legacy delimiter check below would bail. It is
-    # authoritative only when it validates: mere header presence is not a
-    # trustworthy signal, because an external client could plant a garbage
-    # value on an honestly primary-signed forward, so a present-but-invalid
-    # header simply falls through to the primary verification.
+    # Authenticate the exact forwarding body, routing context, caller and issue time
+    # before considering either representation of the routing signature.
     tools_bound_signature = _optional_header(headers.get(HTTP_BRIDGE_SIGNATURE_V2_HEADER))
+    expected_context_signature = _bridge_forward_tools_bound_signature(
+        payload=payload, context=context, signature_version=signature_version
+    )
+    issued_at = headers.get(HTTP_BRIDGE_ISSUED_AT_HEADER, "")
+    if not (issued_at.isascii() and issued_at.isdecimal() and len(issued_at) <= 12):
+        return None, _invalid_bridge_forward_signature_error()
+    age = int(clock.time()) - int(issued_at)
+    if not -5 <= age <= _FORWARD_MAX_AGE_SECONDS:
+        return None, _invalid_bridge_forward_signature_error()
+    expected_auth = _forward_auth_signature(headers.get("authorization", ""), issued_at, expected_context_signature)
+    auth_signature = headers.get(HTTP_BRIDGE_AUTH_SIGNATURE_HEADER, "")
+    if not auth_signature.isascii() or not hmac.compare_digest(auth_signature, expected_auth):
+        return None, _invalid_bridge_forward_signature_error()
     tools_bound_valid = tools_bound_signature is not None and hmac.compare_digest(
-        tools_bound_signature,
-        _bridge_forward_tools_bound_signature(
-            payload=payload,
-            context=context,
-            signature_version=signature_version,
-        ),
+        tools_bound_signature, expected_context_signature
     )
     if tools_bound_valid:
         return HTTPBridgeForwardedRequest(context=context), None
@@ -460,16 +472,7 @@ def parse_forwarded_request(
         # it, and never allow payloads with file references to fall back after a
         # stripped proof made the owner value look absent.
         return None, _invalid_bridge_forward_signature_error()
-    # ROLLOUT SHIM (#1203, remove with HTTP_BRIDGE_SIGNATURE_V2_HEADER
-    # follow-up): fall back to the primary signature (#1169's versioned /
-    # legacy scheme) so owners predating the tamper-proofing header — and
-    # genuinely old origins that only send the primary signature — keep
-    # verifying during a rolling upgrade. Known residual until the shim is
-    # removed: this fallback is exactly as strong as the pre-#1203 scheme, so
-    # a body-only rewrite that injects ``"tools": []`` downgrades to the
-    # plain-dump digest (which is insensitive to synthesized-vs-injected empty
-    # tools) and verifies. Dropping the shim restores strict tamper-proof
-    # rejection.
+    # The legacy routing signature is valid only within the authenticated envelope.
     if signature_version is None and _legacy_signature_context_has_ambiguous_delimiter(context):
         return None, _invalid_bridge_forward_signature_error()
     signature = _optional_header(headers.get(HTTP_BRIDGE_SIGNATURE_HEADER))
@@ -701,6 +704,10 @@ def _structured_bridge_signing_payload(
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def _forward_auth_signature(authorization: str, issued_at: str, context_signature: str) -> str:
+    return _sign_bridge_payload(json.dumps(["bridge-forward-auth-v1", issued_at, authorization, context_signature]))
 
 
 def _sign_bridge_payload(signing_payload: str) -> str:

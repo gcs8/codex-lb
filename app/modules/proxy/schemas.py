@@ -315,7 +315,6 @@ class WarmupRequest(BaseModel):
 class WarmupSubmittedAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str
     request_id: str
     model: str
 
@@ -323,14 +322,12 @@ class WarmupSubmittedAccount(BaseModel):
 class WarmupSkippedAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str
     reason: str
 
 
 class WarmupFailedAccount(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    account_id: str
     error_code: str
     error_message: str
 

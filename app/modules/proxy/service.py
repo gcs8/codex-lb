@@ -993,7 +993,7 @@ class ProxyService(
         bind_resilience_toggles(settings, startup_settings=base_settings)  # C2-3 resilience toggles
         affinity = _sticky_key_for_thread_goal_request(
             payload, headers, codex_session_affinity, settings.openai_cache_affinity_max_age_seconds
-        )
+        ).for_api_key(api_key.id if api_key else None)
         selection_model = api_key.enforced_model if api_key is not None else None
         routing_strategy = _routing_strategy(settings)
         account_id_value: str | None = None

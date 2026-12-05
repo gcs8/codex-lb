@@ -109,7 +109,6 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_session_matches_preferred_account,
     _http_bridge_session_retiring_with_visible_requests,
     _http_bridge_session_reusable_for_lookup,
-    _http_bridge_session_reusable_for_request,
     _http_bridge_should_wait_for_registration,
     _http_bridge_startup_wait_timeout_error,
     _http_bridge_turn_state_alias_key,
@@ -496,6 +495,17 @@ class _HTTPBridgeMixin(
         locally_owned_fork_key: _HTTPBridgeSessionKey | None = None
         model_transition_parent_key: _HTTPBridgeSessionKey | None = None
 
+        def previous_response_session(previous_key: _HTTPBridgeSessionKey | None) -> _HTTPBridgeSession | None:
+            session = self._http_bridge_sessions.get(previous_key) if previous_key is not None else None
+            if session is not None and (
+                session.key.api_key_id != api_key_id
+                or not _http_bridge_session_allows_api_key(session, api_key)
+                or _http_bridge_session_key_quarantined(self, session.key)
+                or (preferred_account_id is not None and session.account.id != preferred_account_id)
+            ):
+                raise ProxyResponseError(502, _http_bridge_continuity_lost_error_envelope())
+            return session
+
         def bind_account_neutral_recovery_owner(session: _HTTPBridgeSession) -> None:
             nonlocal preferred_account_id
             if not is_http_bridge_account_neutral_replay(
@@ -616,34 +626,19 @@ class _HTTPBridgeMixin(
                                 api_key_id,
                             )
                             previous_key = self._http_bridge_previous_response_index.get(previous_alias_key)
-                            previous_session = None
-                            if previous_key is not None:
-                                previous_session = self._http_bridge_sessions.get(previous_key)
+                            previous_session = previous_response_session(previous_key)
                             if (
                                 previous_session is not None
                                 and (not previous_session.closed or previous_session.handoff_in_progress)
                                 and _http_bridge_session_account_active(previous_session)
                                 and _http_bridge_compatible(previous_session, request_model, request_service_tier, True)
-                                and _http_bridge_session_matches_preferred_account(
-                                    session=previous_session,
-                                    previous_response_id=previous_response_id,
-                                    preferred_account_id=preferred_account_id,
-                                    require_preferred_account=require_preferred_account,
-                                )
                             ):
                                 key = previous_session.key
                                 self._promote_http_bridge_session_to_codex_affinity(
                                     previous_session,
                                     turn_state=incoming_turn_state,
                                 )
-                                previous_session.downstream_turn_state_aliases.add(incoming_turn_state)
-                                for alias in previous_session.downstream_turn_state_aliases:
-                                    self._http_bridge_turn_state_index[
-                                        _http_bridge_turn_state_alias_key(
-                                            alias,
-                                            previous_session.key.api_key_id,
-                                        )
-                                    ] = previous_session.key
+                                _register_http_bridge_turn_state_aliases_locked(self, previous_session)
                                 continue
                             if previous_session is not None and not _http_bridge_models_compatible(
                                 previous_session.request_model, request_model
@@ -1157,18 +1152,28 @@ class _HTTPBridgeMixin(
                     inflight_future = self._http_bridge_inflight_sessions.get(key)
                     if (
                         previous_response_id is not None
+                        and owner_forward is None
+                        and not force_goal_restart_account_reselection
                         and inflight_future is None
                         and (existing is None or existing.closed or not _http_bridge_session_account_active(existing))
                     ):
                         previous_alias_key = _http_bridge_previous_response_alias_key(previous_response_id, api_key_id)
                         previous_key = self._http_bridge_previous_response_index.get(previous_alias_key)
                         if previous_key is not None:
-                            previous_session = self._http_bridge_sessions.get(previous_key)
-                            if (
-                                previous_session is not None
-                                and not previous_session.closed
-                                and _http_bridge_session_account_active(previous_session)
-                                and _http_bridge_compatible(previous_session, request_model, request_service_tier, True)
+                            previous_session = previous_response_session(previous_key)
+                            if previous_session is not None and _http_bridge_session_reusable_for_lookup(
+                                session=previous_session,
+                                key=previous_key,
+                                api_key=api_key,
+                                incoming_turn_state=incoming_turn_state,
+                                previous_response_id=previous_response_id,
+                                preferred_account_id=preferred_account_id,
+                                require_preferred_account=require_preferred_account,
+                                service_tier_supported=_http_bridge_compatible(
+                                    previous_session, request_model, request_service_tier, True
+                                ),
+                                allow_closed_admission_handoff=False,
+                                session_key_quarantined=_http_bridge_session_key_quarantined(self, previous_key),
                             ):
                                 key = previous_session.key
                                 existing = previous_session
@@ -1178,15 +1183,9 @@ class _HTTPBridgeMixin(
                                         previous_session,
                                         turn_state=incoming_turn_state,
                                     )
-                                    previous_session.downstream_turn_state_aliases.add(incoming_turn_state)
-                                    for alias in previous_session.downstream_turn_state_aliases:
-                                        self._http_bridge_turn_state_index[
-                                            _http_bridge_turn_state_alias_key(
-                                                alias,
-                                                previous_session.key.api_key_id,
-                                            )
-                                        ] = previous_session.key
+                                    _register_http_bridge_turn_state_aliases_locked(self, previous_session)
                                 if inflight_future is None:
+                                    previous_session.api_key = api_key
                                     previous_session.request_model = request_model
                                     previous_session.request_service_tier = request_service_tier
                                     previous_session.last_used_at = clock_for(self).monotonic()
@@ -1441,21 +1440,20 @@ class _HTTPBridgeMixin(
                     continue
                 if (
                     not force_goal_restart_account_reselection
-                    and not session.closed
-                    and _http_bridge_session_account_active(session)
-                    and _http_bridge_session_allows_api_key(session, api_key)
-                    and _http_bridge_compatible(session, request_model, request_service_tier, True)
-                    and _http_bridge_session_reusable_for_request(
+                    and session.key.api_key_id == api_key_id
+                    and _http_bridge_session_reusable_for_lookup(
                         session=session,
                         key=key,
+                        api_key=api_key,
                         incoming_turn_state=incoming_turn_state,
-                        previous_response_id=previous_response_id,
-                    )
-                    and _http_bridge_session_matches_preferred_account(
-                        session=session,
                         previous_response_id=previous_response_id,
                         preferred_account_id=preferred_account_id,
                         require_preferred_account=require_preferred_account,
+                        service_tier_supported=_http_bridge_compatible(
+                            session, request_model, request_service_tier, True
+                        ),
+                        allow_closed_admission_handoff=False,
+                        session_key_quarantined=_http_bridge_session_key_quarantined(self, session.key),
                     )
                 ):
                     current_instance = settings.http_responses_session_bridge_instance_id

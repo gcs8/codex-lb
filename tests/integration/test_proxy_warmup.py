@@ -166,9 +166,10 @@ async def test_warmup_normal_mode_uses_configured_model_and_logs_warmup_kind(asy
     assert payload["mode"] == "normal"
     assert payload["total_accounts"] == 2
     assert len(payload["submitted"]) == 1
-    assert payload["submitted"][0]["account_id"] == eligible_id
+    assert "account_id" not in payload["submitted"][0]
+    assert eligible_id not in response.text
     assert payload["submitted"][0]["model"] == "gpt-5.4-nano"
-    assert payload["skipped"] == [{"account_id": ineligible_id, "reason": "ineligible_primary_usage"}]
+    assert payload["skipped"] == [{"reason": "ineligible_primary_usage"}]
     assert payload["failed"] == []
     assert captured_models == ["gpt-5.4-nano"]
 
@@ -182,7 +183,7 @@ async def test_warmup_normal_mode_uses_configured_model_and_logs_warmup_kind(asy
     assert len(rows) == 1
     assert rows[0].request_kind == "warmup"
     assert rows[0].model == "gpt-5.4-nano"
-    assert limit.current_value == 0
+    assert limit.current_value == 2
 
 
 @pytest.mark.asyncio
@@ -401,7 +402,8 @@ async def test_warmup_route_failure_records_fail_closed_reason(async_client, mon
     assert response.status_code == 200
     payload = response.json()
     assert payload["submitted"] == []
-    assert payload["failed"][0]["account_id"] == eligible_id
+    assert "account_id" not in payload["failed"][0]
+    assert eligible_id not in response.text
     assert payload["failed"][0]["error_code"] == "upstream_proxy_unavailable"
     compact.assert_not_awaited()
 
@@ -460,7 +462,8 @@ async def test_warmup_refresh_claim_contention_surfaces_upstream_unavailable(asy
     assert response.status_code == 200
     payload = response.json()
     assert payload["submitted"] == []
-    assert payload["failed"][0]["account_id"] == eligible_id
+    assert "account_id" not in payload["failed"][0]
+    assert eligible_id not in response.text
     # Retryable upstream-unavailable, NOT a bogus invalid_api_key auth failure.
     assert payload["failed"][0]["error_code"] == "upstream_unavailable"
     compact.assert_not_awaited()
@@ -518,7 +521,8 @@ async def test_warmup_post_exchange_persist_conflict_surfaces_upstream_unavailab
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["failed"][0]["account_id"] == eligible_id
+    assert "account_id" not in payload["failed"][0]
+    assert eligible_id not in response.text
     # Same external outcome as benign claim contention: retryable, unpenalized.
     assert payload["failed"][0]["error_code"] == "upstream_unavailable"
     compact.assert_not_awaited()
@@ -669,7 +673,12 @@ async def test_warmup_mode_path_route_runs_without_request_body(async_client, mo
     payload = response.json()
     assert payload["mode"] == "normal"
     assert payload["total_accounts"] == 1
-    assert [entry["account_id"] for entry in payload["submitted"]] == [eligible_id]
+    assert len(payload["submitted"]) == 1
+    assert all("account_id" not in entry for entry in payload["submitted"])
+    async with SessionLocal() as session:
+        assert set(await session.scalars(select(RequestLog.account_id).where(RequestLog.request_kind == "warmup"))) == {
+            eligible_id
+        }
     assert payload["skipped"] == []
     assert payload["failed"] == []
     assert captured_models == ["gpt-5.4-nano"]
@@ -787,7 +796,12 @@ async def test_warmup_respects_api_key_account_scope(async_client, monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_accounts"] == 1
-    assert [entry["account_id"] for entry in payload["submitted"]] == [scoped_id]
+    assert len(payload["submitted"]) == 1
+    assert all("account_id" not in entry for entry in payload["submitted"])
+    async with SessionLocal() as session:
+        assert set(await session.scalars(select(RequestLog.account_id).where(RequestLog.request_kind == "warmup"))) == {
+            scoped_id
+        }
     assert payload["skipped"] == []
     assert payload["failed"] == []
 
@@ -879,7 +893,8 @@ async def test_warmup_ignores_api_key_limits_for_accounting(async_client, monkey
     )
 
     assert response.status_code == 200
-    assert called is True
+    assert called is False
+    assert response.json()["failed"][0]["error_code"] == "rate_limit_exceeded"
     async with SessionLocal() as session:
         log_row = (
             await session.execute(
@@ -891,7 +906,7 @@ async def test_warmup_ignores_api_key_limits_for_accounting(async_client, monkey
                 select(ApiKeyLimit).where(ApiKeyLimit.api_key_id == key_id, ApiKeyLimit.limit_type == "total_tokens")
             )
         ).scalar_one()
-    assert log_row.status == "success"
+    assert log_row.status == "error"
     assert limit.current_value == 1
 
 
@@ -912,6 +927,7 @@ async def test_warmup_runs_parallel_with_max_five_accounts(async_client, monkeyp
 
     in_flight_compact_calls = 0
     peak_compact_calls = 0
+    first_batch_ready = asyncio.Event()
 
     async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
         del self, force, timeout_seconds
@@ -924,7 +940,9 @@ async def test_warmup_runs_parallel_with_max_five_accounts(async_client, monkeyp
         in_flight_compact_calls += 1
         peak_compact_calls = max(peak_compact_calls, in_flight_compact_calls)
         try:
-            await asyncio.sleep(0.05)
+            if in_flight_compact_calls == 5:
+                first_batch_ready.set()
+            await asyncio.wait_for(first_batch_ready.wait(), timeout=5)
             return CompactResponsePayload.model_validate(
                 {
                     "object": "response.compact",
@@ -1001,7 +1019,6 @@ async def test_single_account_pre_submit_failure_returns_summary(
         "skipped": [],
         "failed": [
             {
-                "account_id": account_id,
                 "error_code": error_code,
                 "error_message": error_message,
             }
@@ -1050,10 +1067,10 @@ async def test_warmup_account_rate_limit_failure_does_not_abort_summary(async_cl
     payload = response.json()
     assert payload["total_accounts"] == 2
     assert len(payload["submitted"]) == 1
-    assert payload["submitted"][0]["account_id"] == second_id
+    assert "account_id" not in payload["submitted"][0]
+    assert second_id not in response.text
     assert payload["failed"] == [
         {
-            "account_id": first_id,
             "error_code": "rate_limit_exceeded",
             "error_message": "account limited",
         }
@@ -1074,7 +1091,7 @@ async def test_warmup_does_not_reserve_api_key_usage(async_client, monkeypatch):
         del self, force, timeout_seconds
         return account
 
-    reserve_usage = AsyncMock()
+    reserve_usage = AsyncMock(return_value=None)
 
     async def _fake_compact(payload, headers, access_token, account_id, session=None):
         del payload, headers, access_token, session
@@ -1100,9 +1117,15 @@ async def test_warmup_does_not_reserve_api_key_usage(async_client, monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_accounts"] == 2
-    assert [entry["account_id"] for entry in payload["submitted"]] == [first_id, second_id]
+    assert len(payload["submitted"]) == 2
+    assert all("account_id" not in entry for entry in payload["submitted"])
+    async with SessionLocal() as session:
+        assert set(await session.scalars(select(RequestLog.account_id).where(RequestLog.request_kind == "warmup"))) == {
+            first_id,
+            second_id,
+        }
     assert payload["failed"] == []
-    reserve_usage.assert_not_awaited()
+    assert reserve_usage.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -1164,3 +1187,177 @@ async def test_warmup_uses_unique_request_ids_per_account(async_client, monkeypa
     logged_request_ids = [row.request_id for row in rows]
     assert len(set(logged_request_ids)) == 2
     assert set(logged_request_ids) == set(captured_request_ids)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,body", [("/v1/warmup", {"mode": "force"}), ("/v1/warmup/force", None)])
+async def test_warmup_requires_key_and_admits_each_opportunistic_target(async_client, monkeypatch, path, body):
+    denied = await async_client.post(path, json=body)
+    assert denied.status_code == 401
+    owner = await _import_account(async_client, "warmup-owner", "owner@example.test")
+    created = await async_client.post("/api/api-keys/", json={"name": "warmup-key", "trafficClass": "opportunistic"})
+    assert created.status_code == 200
+    admission = AsyncMock(return_value=proxy_module.AccountSelection(None, "capacity unavailable"))
+    compact = AsyncMock()
+    monkeypatch.setattr(proxy_module.ProxyService, "check_opportunistic_admission", admission)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", compact)
+    result = await async_client.post(path, json=body, headers={"Authorization": f"Bearer {created.json()['key']}"})
+    assert result.status_code == 200
+    assert result.json()["failed"][0]["error_code"] == "rate_limit_exceeded"
+    assert owner not in result.text
+    admission.assert_awaited_once()
+    assert admission.await_args is not None
+    assert admission.await_args.kwargs["api_key"].assigned_account_ids == [owner]
+    compact.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_warmup_settlement_failure_cancels_queued_submissions(async_client, monkeypatch):
+    from app.modules.proxy._service import warmup as warmup_module
+
+    await _enable_api_key_auth(async_client)
+    first_id = await _import_account(async_client, "acc-warmup-settle-a", "warmup-settle-a@example.com")
+    second_id = await _import_account(async_client, "acc-warmup-settle-b", "warmup-settle-b@example.com")
+    await _add_primary_usage(first_id, used_percent=0.0, window_minutes=300)
+    await _add_primary_usage(second_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-settlement-partial-failure")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    dispatched: list[str] = []
+
+    async def _fake_compact(payload, headers, access_token, account_id, session=None):
+        del payload, headers, access_token, session
+        dispatched.append(str(account_id))
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compact",
+                "id": f"resp-{account_id}",
+                "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        )
+
+    reserve_usage = AsyncMock(return_value=None)
+    settle_usage = AsyncMock(
+        side_effect=ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+    )
+
+    monkeypatch.setattr(warmup_module, "_WARMUP_MAX_CONCURRENT_SUBMISSIONS", 1)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", reserve_usage)
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", settle_usage)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", _fake_compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+    await asyncio.sleep(0)
+
+    assert response.status_code == 500
+    assert len(dispatched) == 1
+    assert reserve_usage.await_count == 1
+    assert settle_usage.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_warmup_sibling_cancellation_preserves_in_progress_settlement(async_client, monkeypatch):
+    from app.modules.proxy._service import warmup as warmup_module
+
+    await _enable_api_key_auth(async_client)
+    first_id = await _import_account(async_client, "acc-warmup-sibling-a", "warmup-sibling-a@example.com")
+    second_id = await _import_account(async_client, "acc-warmup-sibling-b", "warmup-sibling-b@example.com")
+    await _add_primary_usage(first_id, used_percent=0.0, window_minutes=300)
+    await _add_primary_usage(second_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-sibling-settlement")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    async def _fake_compact(payload, headers, access_token, account_id, session=None):
+        del payload, headers, access_token, session
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compact",
+                "id": f"resp-{account_id}",
+                "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        )
+
+    sibling_entered_settlement = asyncio.Event()
+    sibling_settlement_completed = False
+    sibling_settlement_cancelled = False
+    settle_calls = 0
+
+    async def _fake_settle(self, *, api_key, api_key_reservation, response, request_service_tier):
+        nonlocal settle_calls, sibling_settlement_completed, sibling_settlement_cancelled
+        del self, api_key, api_key_reservation, response, request_service_tier
+        settle_calls += 1
+        call_number = settle_calls
+        if call_number == 1:
+            sibling_entered_settlement.set()
+            try:
+                await asyncio.sleep(0.05)
+                sibling_settlement_completed = True
+            except asyncio.CancelledError:
+                sibling_settlement_cancelled = True
+                raise
+            return
+        await sibling_entered_settlement.wait()
+        raise ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+
+    monkeypatch.setattr(warmup_module, "_WARMUP_MAX_CONCURRENT_SUBMISSIONS", 2)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", _fake_settle)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", _fake_compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+
+    assert response.status_code == 500
+    assert sibling_settlement_cancelled is False
+    assert sibling_settlement_completed is True
+
+
+@pytest.mark.asyncio
+async def test_warmup_settlement_failure_does_not_persist_account_health_penalty(async_client, monkeypatch):
+    await _enable_api_key_auth(async_client)
+    account_id = await _import_account(async_client, "acc-warmup-health-order", "warmup-health-order@example.com")
+    await _add_primary_usage(account_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-health-order")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    handle_proxy_error = AsyncMock()
+    compact = AsyncMock(side_effect=ProxyResponseError(429, openai_error("rate_limit_exceeded", "limited")))
+    settle = AsyncMock(
+        side_effect=ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+    )
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", settle)
+    monkeypatch.setattr(proxy_module.ProxyService, "_handle_proxy_error", handle_proxy_error)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+
+    assert response.status_code == 500
+    settle.assert_awaited_once()
+    handle_proxy_error.assert_not_awaited()

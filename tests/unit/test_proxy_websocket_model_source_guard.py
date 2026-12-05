@@ -25,6 +25,7 @@ from fastapi import WebSocket
 
 import app.modules.model_sources.selection as source_selection
 import app.modules.proxy._service.websocket.mixin as ws_mixin
+from app.core.clients.proxy import ProxyResponseError
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.model_sources.selection import (
     effective_model_for_api_key,
@@ -876,16 +877,18 @@ async def _drive_prepared_request_into_connect_guard(
 
 @pytest.mark.asyncio
 async def test_connect_guard_skips_input_file_requests(db_setup, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The connect guard must not bounce a file-referencing request to HTTP.
+    """Authenticated file references require a live pin before account selection."""
+    file_id = "file_ws_connect"
+    frame = _input_file_frame("gpt-5-high", file_id)
+    with pytest.raises(ProxyResponseError) as exc_info:
+        await _drive_prepared_request_into_connect_guard(monkeypatch, frame)
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.payload["error"]["code"] == "file_owner_unavailable"
 
-    An ``input_file`` reference excludes the request from source routing on
-    the HTTP path — pinned or not, the upload lives on a subscription
-    account — so the connect path must proceed to (owner-required) account
-    selection instead of emitting the 503 fallback.
-    """
+    service = proxy_service.ProxyService(_repo_factory(_RequestLogsRecorder()))
+    await service._pin_file_account(file_id, "acc_ws_connect", api_key=_alias_allowlist_api_key())
     prepared, account, upstream, emitted, selection_calls = await _drive_prepared_request_into_connect_guard(
-        monkeypatch,
-        _input_file_frame("gpt-5-high", "file_ws_connect_unpinned"),
+        monkeypatch, frame
     )
 
     assert emitted == {}, "the connect guard must not emit the 503 HTTP-fallback failure"
