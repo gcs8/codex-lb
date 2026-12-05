@@ -1,3 +1,4 @@
+import { queryClient } from "@/lib/query-client";
 import { ApiError, setUnauthorizedHandler } from "@/lib/api-client";
 import { create } from "zustand";
 
@@ -279,6 +280,7 @@ async function signOut(set: (next: Partial<AuthState>) => void, request: () => P
   set({ loading: true, error: null });
   try {
     await request();
+    queryClient.clear();
     set({
       authenticated: false,
       totpRequiredOnLogin: false,
@@ -296,6 +298,7 @@ async function signOut(set: (next: Partial<AuthState>) => void, request: () => P
 }
 
 setUnauthorizedHandler(() => {
+  queryClient.clear();
   if (isAdminLoginInProgress || useAuthStore.getState().adminLoginRequested) {
     useAuthStore.setState({ initialized: true });
     return;

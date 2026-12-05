@@ -1638,4 +1638,12 @@ describe("RecentRequestsTable account cell", () => {
 
     expect(screen.getByText("Unassigned")).toBeInTheDocument();
   });
+  it.each([["auto", "default"], ["default", "auto"]])("matches equivalent tiers %s and %s", (requested, actual) => {
+    render(<RecentRequestsTable {...PAGINATION_PROPS} accounts={[]} requests={[
+      { ...LAYOUT_REQUEST, requestedServiceTier: requested, actualServiceTier: actual },
+    ]} />);
+    expect(screen.getByText("Layout Key")).toBeInTheDocument();
+    expect(screen.queryByText(/Upstream reported/)).not.toBeInTheDocument();
+  });
+
 });

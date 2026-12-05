@@ -79,18 +79,13 @@ export function SettingsPage() {
   const personalSignIn = useAuthStore(
     (state) => state.passwordManagementEnabled && (state.passwordSessionActive || state.user !== null),
   );
-  // API keys, upstream-proxy administration, and sticky sessions are write-only
-  // reads on the backend (403 for guests), so they are not mounted or fetched
-  // without write access. `enabled: false` only stops fetching; cached data from
-  // an earlier admin session is still returned, so rendering is gated on
-  // `canWrite` as well.
   const {
     upstreamProxyQuery,
     createEndpointMutation,
     createPoolMutation,
     addPoolMemberMutation,
     testEndpointMutation,
-  } = useUpstreamProxyAdmin({ enabled: canWrite });
+  } = useUpstreamProxyAdmin({ enabled: canWriteOps });
 
   const settings = settingsQuery.data;
   const busy =
@@ -117,7 +112,7 @@ export function SettingsPage() {
     getErrorMessageOrNull(testEndpointMutation.error);
 
   const handleSave = async (payload: SettingsUpdateRequest) => {
-    await updateSettingsMutation.mutateAsync(payload);
+    await updateSettingsMutation.mutateAsync(payload).catch(() => undefined);
   };
 
   return (
@@ -249,7 +244,7 @@ export function SettingsPage() {
               <ResilienceSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
               <SessionBridgeSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
               <BackgroundJobsSettings settings={settings} busy={controlsDisabled} onSave={handleSave} />
-              {canWrite && upstreamProxyQuery.data ? (
+              {canWriteOps && upstreamProxyQuery.data ? (
                 <UpstreamProxySettings
                   admin={upstreamProxyQuery.data}
                   busy={controlsDisabled}

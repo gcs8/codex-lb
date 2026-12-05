@@ -219,7 +219,7 @@ export function AccountActions({
             variant="outline"
             className="h-8 gap-1.5 text-xs"
             onClick={() => onExportAuth(account.accountId)}
-            disabled={busy || readOnly}
+            disabled={busy}
           >
             <Download className="h-3.5 w-3.5" />
             {t("common.actions.export")}

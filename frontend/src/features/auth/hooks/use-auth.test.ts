@@ -1,3 +1,4 @@
+import { queryClient } from "@/lib/query-client";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
@@ -114,7 +115,9 @@ describe("useAuthStore actions", () => {
       return { ...sessionBase, authenticated: false };
     });
 
+    queryClient.setQueryData(["accounts", "list"], ["previous"]);
     await useAuthStore.getState().logout();
+    expect(queryClient.getQueryData(["accounts", "list"])).toBeUndefined();
 
     expect(stateDuringRefresh).not.toBeNull();
     expect(stateDuringRefresh!.role).toBe("guest");
@@ -180,7 +183,9 @@ describe("useAuthStore actions", () => {
       totpRequiredOnLogin: false,
     });
 
+    queryClient.setQueryData(["accounts", "list"], ["previous"]);
     await useAuthStore.getState().logout();
+    expect(queryClient.getQueryData(["accounts", "list"])).toBeUndefined();
 
     const next = useAuthStore.getState();
     expect(logoutRequest).toHaveBeenCalledTimes(1);

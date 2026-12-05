@@ -11,6 +11,13 @@ function getParentRow(cell: HTMLElement): HTMLElement {
   return row;
 }
 
+async function openCreateDialog(user: ReturnType<typeof userEvent.setup>) {
+  const createButton = await screen.findByRole("button", { name: "Create key" });
+  await waitFor(() => expect(createButton).toBeEnabled());
+  await user.click(createButton);
+  return screen.findByLabelText("Name");
+}
+
 async function openRowActions(user: ReturnType<typeof userEvent.setup>, row: HTMLElement) {
   const actionsButton = within(row).getByRole("button", { name: "Actions" });
   await user.click(actionsButton);
@@ -25,10 +32,7 @@ describe("api keys flow integration", () => {
     window.history.pushState({}, "", "/settings");
     renderWithProviders(<App />);
 
-    const createButton = await screen.findByRole("button", { name: "Create key" });
-    expect(createButton).toBeInTheDocument();
-    await user.click(createButton);
-    await user.type(screen.getByLabelText("Name"), createdName);
+    await user.type(await openCreateDialog(user), createdName);
     await user.click(screen.getByRole("button", { name: "Create" }));
 
     const createdDialog = await screen.findByRole("dialog", { name: "API key created" });
@@ -73,8 +77,7 @@ describe("api keys flow integration", () => {
     window.history.pushState({}, "", "/settings");
     renderWithProviders(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Create key" }));
-    await user.type(screen.getByLabelText("Name"), "Scoped Integration Key");
+    await user.type(await openCreateDialog(user), "Scoped Integration Key");
     await user.click(await screen.findByRole("button", { name: "All accounts" }));
     await user.click(screen.getByRole("menuitemcheckbox", { name: /primary@example\.com/i }));
     await user.keyboard("{Escape}");

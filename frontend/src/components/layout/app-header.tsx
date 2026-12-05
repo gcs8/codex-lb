@@ -62,6 +62,7 @@ export function AppHeader({
   const { data: accounts = [] } = useQuery({
     queryKey: ["accounts", "list"],
     queryFn: listAccounts,
+    enabled: hasPermission(permissions, "accounts:read"),
     select: (data) => data.accounts,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
@@ -131,29 +132,31 @@ export function AppHeader({
               </span>
             </NavLink>
           ))}
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              data-active={advancedActive}
-              className={cn(
-                "relative inline-flex h-7 items-center gap-1 rounded-md px-3.5 text-xs leading-none font-medium transition-colors duration-200",
-                advancedActive
-                  ? "bg-background text-foreground shadow-[var(--shadow-xs)]"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t("nav.advanced")}
-              <ChevronDown className="h-3 w-3" aria-hidden="true" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {advancedNavItems.map((item) => (
-                <DropdownMenuItem key={item.to} asChild>
-                  <NavLink to={item.to} className="cursor-pointer">
-                    {t(item.labelKey)}
-                  </NavLink>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {advancedNavItems.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                data-active={advancedActive}
+                className={cn(
+                  "relative inline-flex h-7 items-center gap-1 rounded-md px-3.5 text-xs leading-none font-medium transition-colors duration-200",
+                  advancedActive
+                    ? "bg-background text-foreground shadow-[var(--shadow-xs)]"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t("nav.advanced")}
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {advancedNavItems.map((item) => (
+                  <DropdownMenuItem key={item.to} asChild>
+                    <NavLink to={item.to} className="cursor-pointer">
+                      {t(item.labelKey)}
+                    </NavLink>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
         </nav>
 
         {/* Actions */}

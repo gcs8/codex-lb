@@ -1,3 +1,4 @@
+import { QueryLoadError } from "@/components/query-load-error";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 
@@ -150,6 +151,11 @@ function OrganisationGroupBody({ refusedOpen, disabled }: { refusedOpen: boolean
   const settingsQuery = useOrganisationSettings();
   const tokensQuery = useScimTokens();
   const mutations = useOrganisationMutations();
+
+  const failed = [providersQuery, mappingsQuery, rolesQuery].find((query) => query.error && !query.data);
+  if (failed) {
+    return <QueryLoadError error={failed.error} retry={() => void failed.refetch()} />;
+  }
 
   if (providersQuery.isLoading || mappingsQuery.isLoading || rolesQuery.isLoading) {
     return <SpinnerBlock />;

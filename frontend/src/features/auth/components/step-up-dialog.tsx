@@ -53,7 +53,11 @@ export function StepUpDialog() {
   // they all wait on the same dialog and share its answer.
   const waiters = useRef<Array<(verified: boolean) => void>>([]);
 
+  const generation = useRef(0);
+
   const settle = useCallback((verified: boolean) => {
+    generation.current += 1;
+    setBusy(false);
     const resolvers = waiters.current;
     waiters.current = [];
     for (const resolve of resolvers) resolve(verified);
@@ -83,6 +87,8 @@ export function StepUpDialog() {
     return () => setStepUpHandlers(null);
   }, [navigate, t]);
 
+  useEffect(() => () => settle(false), [settle]);
+
   const needsPassword = pending?.methods.includes("password") ?? false;
   const needsCode = pending?.methods.includes("totp") ?? false;
   // The identity provider is never asked for alongside a factor the account
@@ -95,13 +101,16 @@ export function StepUpDialog() {
 
   const continueAtProvider = async () => {
     if (!pending) return;
+    const attempt = generation.current;
     setBusy(true);
     setError(null);
     try {
       const { authorizationUrl } = await startOidcStepUp();
+      if (attempt !== generation.current) return;
       settle(false);
       window.location.assign(authorizationUrl);
     } catch (caught) {
+      if (attempt !== generation.current) return;
       setError(getErrorMessage(caught));
       setBusy(false);
     }
@@ -112,6 +121,7 @@ export function StepUpDialog() {
     // vacuously true, so Enter inside the form would post the empty `/step-up`
     // body the server refuses — the dead end this branch exists to remove.
     if (!pending || needsProvider || !complete) return;
+    const attempt = generation.current;
     setBusy(true);
     setError(null);
     try {
@@ -120,12 +130,13 @@ export function StepUpDialog() {
         ...(needsCode ? { code } : {}),
       });
       await refreshSession().catch(() => undefined);
-      settle(true);
+      if (attempt === generation.current) settle(true);
     } catch (caught) {
+      if (attempt !== generation.current) return;
       setError(getErrorMessage(caught));
       setCode("");
     } finally {
-      setBusy(false);
+      if (attempt === generation.current) setBusy(false);
     }
   };
 

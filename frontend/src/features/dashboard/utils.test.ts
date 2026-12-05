@@ -1183,6 +1183,9 @@ describe("buildDashboardView", () => {
       // Account-count version showed min(0.60 + 2.14 + 2.24, 3) = "3.0".
       // Credits: (0.07x35,280 + 0.25x8,820 + 0.26x8,820) x 168/19.6 = 59.7K of 52.9K.
       expect(burn.label).toBe("Pool burn projection (7d)");
+      const privateBurn = buildDashboardView(overview, [], { blurred: true }).stats[3];
+      expect(privateBurn.meta).toContain("••• runs out");
+      expect(privateBurn.meta).not.toContain("lite-b");
       expect(burn.value).toBe("1.13×");
       expect(burn.meta).toBe("59.72K of 52.92K credits by reset · lite-b@example.com runs out in ~2d 8h · low confidence (<24h of data)");
     } finally {

@@ -246,7 +246,7 @@ export function ModelCatalogueSettings({ disabled = false }: ModelCatalogueSetti
           }
           void deleteMutation.mutateAsync(removeDialog.data.slug).finally(() => {
             removeDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
     </section>

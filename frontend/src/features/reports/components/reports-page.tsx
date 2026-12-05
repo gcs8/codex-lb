@@ -1,3 +1,4 @@
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -86,6 +87,7 @@ export type ReportsPageProps = {
 };
 
 export function ReportsPage({ initialFilters }: ReportsPageProps = {}) {
+  const canReadAccounts = usePermission("accounts:read");
   const { t } = useTranslation();
   const [filters, setFilters] = useState<ReportsFiltersState>(() => ({
     ...createDefaultFilters(),
@@ -137,6 +139,7 @@ export function ReportsPage({ initialFilters }: ReportsPageProps = {}) {
   } = useQuery({
     queryKey: ["accounts", "reports-filter"],
     queryFn: listAccounts,
+    enabled: canReadAccounts,
   });
   const {
     data: apiKeysOptionsData,
@@ -200,14 +203,14 @@ export function ReportsPage({ initialFilters }: ReportsPageProps = {}) {
 
   const handleRetry = async () => {
     if (!isReportDateRangeValid(filters.startDate, filters.endDate)) {
-      await Promise.allSettled([refetchAccounts(), refetchApiKeys()]);
+      await Promise.allSettled([...(canReadAccounts ? [refetchAccounts()] : []), refetchApiKeys()]);
       return;
     }
 
     await Promise.allSettled([
       reportsQuery.refetch(),
       filterCatalogQuery.refetch(),
-      refetchAccounts(),
+      ...(canReadAccounts ? [refetchAccounts()] : []),
       refetchApiKeys(),
       ...(visibleChartIds.includes("threadIdentity") ? [threadIdentityQuery.refetch()] : []),
     ]);

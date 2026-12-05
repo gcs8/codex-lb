@@ -1,5 +1,5 @@
 import { KeySquare } from "lucide-react";
-import { lazy, useMemo } from "react";
+import { Suspense, lazy, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -122,24 +122,30 @@ export function ApiKeysSection({
         onRegenerate={(apiKey) => {
           void regenerateMutation.mutateAsync(apiKey.id).then((result) => {
             createdDialog.show(result.key);
-          });
+          }).catch(() => undefined);
         }}
       />
 
-      <ApiKeyCreateDialog
-        open={createDialog.open}
-        busy={createMutation.isPending}
-        onOpenChange={createDialog.onOpenChange}
-        onSubmit={handleCreate}
-      />
+      <Suspense fallback={null}>
+        {createDialog.open ? (
+          <ApiKeyCreateDialog
+            open={createDialog.open}
+            busy={createMutation.isPending}
+            onOpenChange={createDialog.onOpenChange}
+            onSubmit={handleCreate}
+          />
+        ) : null}
 
-      <ApiKeyEditDialog
-        open={editDialog.open}
-        busy={updateMutation.isPending}
-        apiKey={editDialog.data}
-        onOpenChange={editDialog.onOpenChange}
-        onSubmit={handleUpdate}
-      />
+        {editDialog.open ? (
+          <ApiKeyEditDialog
+            open={editDialog.open}
+            busy={updateMutation.isPending}
+            apiKey={editDialog.data}
+            onOpenChange={editDialog.onOpenChange}
+            onSubmit={handleUpdate}
+          />
+        ) : null}
+      </Suspense>
 
       <ApiKeyCreatedDialog
         open={createdDialog.open}
@@ -159,7 +165,7 @@ export function ApiKeysSection({
           }
           void deleteMutation.mutateAsync(deleteDialog.data.id).finally(() => {
             deleteDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
     </section>

@@ -2177,7 +2177,7 @@ async def test_record_usage_cost_limit_uses_service_tier_pricing() -> None:
 
     limits = await repo.get_limits_by_key(created.id)
     cost_limit = next(lim for lim in limits if lim.limit_type == LimitType.COST_USD)
-    assert cost_limit.current_value == 35_000_000
+    assert cost_limit.current_value == 55_000_000
 
 
 @pytest.mark.asyncio

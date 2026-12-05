@@ -327,7 +327,7 @@ describe("SettingsPage", () => {
   });
 
   it("disables write-capable sections and hides restricted surfaces for read-only guests", async () => {
-    useAuthStore.setState({ canWrite: false });
+    useAuthStore.setState({ canWrite: false, permissions: VIEWER_PERMISSIONS });
     // The guest query is disabled, so it usually has no data; the cached-data
     // case is covered separately below.
     useUpstreamProxyAdminMock.mockReturnValue({
@@ -367,7 +367,7 @@ describe("SettingsPage", () => {
   });
 
   it("does not render cached upstream-proxy data for read-only guests", async () => {
-    useAuthStore.setState({ canWrite: false });
+    useAuthStore.setState({ canWrite: false, permissions: VIEWER_PERMISSIONS });
     // `enabled: false` only stops fetching: data cached by an earlier admin
     // session is still returned by the hook and must not reach the card.
     useUpstreamProxyAdminMock.mockReturnValue({
@@ -648,4 +648,12 @@ describe("SettingsPage", () => {
 
     expect(await screen.findByText("Access")).toBeInTheDocument();
   });
+  it("requests proxy administration only with operations write access", async () => {
+    useAuthStore.setState({ canWrite: true, permissions: ["write", "accounts:read:all"] });
+    renderSettings();
+    await expandAdvancedSettings();
+    expect(useUpstreamProxyAdminMock).toHaveBeenCalledWith({ enabled: false });
+    expect(screen.queryByText("Upstream Proxy Settings")).not.toBeInTheDocument();
+  });
+
 });

@@ -1,7 +1,8 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelItem } from "@/features/api-keys/hooks/use-models";
 import type { AutomationJob } from "@/features/automations/schemas";
@@ -40,6 +41,8 @@ if (!HTMLElement.prototype.scrollIntoView) {
 }
 
 describe("AutomationJobDialog", () => {
+  beforeEach(() => { useAuthStore.setState({ permissions: ["accounts:read:all"] }); });
+
   it("does not show fallback reasoning efforts when the selected model exposes an empty supported list", async () => {
     renderWithProviders(
       <AutomationJobDialog

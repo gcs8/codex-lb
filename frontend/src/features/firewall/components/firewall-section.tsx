@@ -91,7 +91,7 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
           onChange={(event) => setIpAddress(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
-              void handleAdd();
+              void handleAdd().catch(() => undefined);
             }
           }}
           placeholder="127.0.0.1 or 2001:db8::1"
@@ -102,7 +102,7 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
           type="button"
           size="sm"
           className="h-8 text-xs"
-          onClick={() => void handleAdd()}
+          onClick={() => void handleAdd().catch(() => undefined)}
           disabled={busy || !ipAddress.trim()}
         >
 	          {t("firewall.actions.addIp")}
@@ -170,7 +170,7 @@ export function FirewallSection({ disabled = false }: FirewallSectionProps) {
           }
           void deleteMutation.mutateAsync(deleteDialog.data).finally(() => {
             deleteDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
     </section>

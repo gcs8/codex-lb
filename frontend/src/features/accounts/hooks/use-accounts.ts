@@ -1,3 +1,4 @@
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -313,9 +314,11 @@ export function useAccountUsageResetCredits(accountId: string | null) {
 }
 
 export function useAccounts() {
+  const canReadAccounts = usePermission("accounts:read");
   const { data, error, isFetching, isLoading, isPending, isSuccess, refetch } = useQuery({
     queryKey: ["accounts", "list"],
     queryFn: listAccounts,
+    enabled: canReadAccounts,
     select: (data) => data.accounts,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,

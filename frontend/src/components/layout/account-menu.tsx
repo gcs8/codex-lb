@@ -35,14 +35,18 @@ function useAccountMenuItems(onOpenPasswordDialog: () => void): AccountMenuItem[
   const navigate = useNavigate();
   // Same predicate the Access card uses to mount the TOTP card: any fully
   // signed-in account (a Viewer included) manages its own two-factor.
-  const canManageTotp = useAuthStore((state) => state.passwordManagementEnabled && state.passwordSessionActive);
+  const canManageTotp = useAuthStore((state) => state.passwordManagementEnabled && (state.passwordSessionActive || state.user !== null));
   const canManageUsers = usePermission("users:manage");
   const logout = useAuthStore((state) => state.logout);
   const logoutEverywhere = useAuthStore((state) => state.logoutEverywhere);
 
-  const items: AccountMenuItem[] = [
-    { key: "password", label: t("nav.account.myPassword"), icon: KeyRound, onSelect: onOpenPasswordDialog },
-  ];
+  const hasPassword = useAuthStore((state) =>
+    state.passwordManagementEnabled && (state.stepUp?.methods.includes("password") ?? state.passwordSessionActive),
+  );
+  const items: AccountMenuItem[] = [];
+  if (hasPassword) {
+    items.push({ key: "password", label: t("nav.account.myPassword"), icon: KeyRound, onSelect: onOpenPasswordDialog });
+  }
   if (canManageTotp) {
     items.push({
       key: "two-factor",

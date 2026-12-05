@@ -649,4 +649,34 @@ describe("useOauth", () => {
     expect(result.current.state.status).toBe("pending");
     expect(result.current.state.errorMessage).toBeNull();
   });
+  it("shares one pending poll across interval ticks", async () => {
+    const response = createDeferred<{ status: string; errorMessage: null }>();
+    startOauthMock.mockResolvedValue(browserOauthStart("current"));
+    getOauthStatusMock.mockReturnValueOnce(response.promise);
+    const { result } = renderUseOauth();
+    await act(async () => { await result.current.start("browser"); });
+    await act(async () => {
+      const first = result.current.poll();
+      await result.current.poll();
+      expect(getOauthStatusMock).toHaveBeenCalledTimes(1);
+      response.resolve({ status: "pending", errorMessage: null });
+      await first;
+    });
+  });
+
+  it.each(["manual", "complete"])("ignores a superseded %s response", async (operation) => {
+    const response = createDeferred<{ status: string; errorMessage: null }>();
+    startOauthMock.mockResolvedValue(browserOauthStart("original"));
+    (operation === "manual" ? submitManualOauthCallbackMock : completeOauthMock).mockReturnValueOnce(response.promise);
+    const { result } = renderUseOauth();
+    await act(async () => { await result.current.start("browser"); });
+    await act(async () => {
+      const previous = operation === "manual" ? result.current.manualCallback("https://dashboard.example/callback") : result.current.complete();
+      result.current.reset();
+      response.resolve({ status: "success", errorMessage: null });
+      await previous;
+    });
+    expect(result.current.state.status).toBe("idle");
+  });
+
 });

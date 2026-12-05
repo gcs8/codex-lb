@@ -31,15 +31,14 @@ export function useOauth() {
   const [state, setState] = useState<OAuthState>(INITIAL_OAUTH_STATE);
   const stateRef = useRef<OAuthState>(INITIAL_OAUTH_STATE);
   const generationRef = useRef(0);
+  const pollingGeneration = useRef<number | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
 
   const setOauthState = useCallback((updater: OAuthState | ((current: OAuthState) => OAuthState)) => {
-    setState((current) => {
-      const next = typeof updater === "function" ? updater(current) : updater;
-      stateRef.current = next;
-      return next;
-    });
+    const next = typeof updater === "function" ? updater(stateRef.current) : updater;
+    stateRef.current = next;
+    setState(next);
   }, []);
 
   const clearPollTimer = useCallback(() => {
@@ -65,6 +64,8 @@ export function useOauth() {
 
   const poll = useCallback(async () => {
     const generation = generationRef.current;
+    if (pollingGeneration.current === generation || stateRef.current.status !== "pending") return;
+    pollingGeneration.current = generation;
     const flowId = stateRef.current.flowId;
     const deviceAuthId = stateRef.current.deviceAuthId;
     const userCode = stateRef.current.userCode;
@@ -132,6 +133,8 @@ export function useOauth() {
           errorMessage: error instanceof Error ? error.message : "Failed to poll OAuth status",
         }),
       );
+    } finally {
+      if (pollingGeneration.current === generation) pollingGeneration.current = null;
     }
   }, [clearCountdownTimer, clearPollTimer, queryClient, setOauthState]);
 
@@ -228,12 +231,15 @@ export function useOauth() {
   }, [clearCountdownTimer, clearPollTimer, scheduleCountdownTimer, schedulePollTimer, setOauthState]);
 
   const complete = useCallback(async () => {
+    const generation = ++generationRef.current;
+    pollingGeneration.current = generation;
     try {
       const response = await completeOauth({
         ...(stateRef.current.flowId ? { flowId: stateRef.current.flowId } : {}),
         deviceAuthId: stateRef.current.deviceAuthId ?? undefined,
         userCode: stateRef.current.userCode ?? undefined,
       });
+      if (generation !== generationRef.current) return;
       setOauthState((prev) =>
         OAuthStateSchema.parse({
           ...prev,
@@ -250,6 +256,7 @@ export function useOauth() {
         clearCountdownTimer();
       }
     } catch (error) {
+      if (generation !== generationRef.current) return;
       clearPollTimer();
       clearCountdownTimer();
       setOauthState((prev) =>
@@ -260,15 +267,20 @@ export function useOauth() {
         }),
       );
       throw error;
+    } finally {
+      if (pollingGeneration.current === generation) pollingGeneration.current = null;
     }
   }, [clearCountdownTimer, clearPollTimer, queryClient, setOauthState]);
 
   const manualCallback = useCallback(async (callbackUrl: string) => {
+    const generation = ++generationRef.current;
+    pollingGeneration.current = generation;
     try {
       const response = await submitManualOauthCallback({
         callbackUrl,
         ...(stateRef.current.flowId ? { flowId: stateRef.current.flowId } : {}),
       });
+      if (generation !== generationRef.current) return;
       setOauthState((prev) =>
         OAuthStateSchema.parse({
           ...prev,
@@ -286,6 +298,7 @@ export function useOauth() {
       }
       return response;
     } catch (error) {
+      if (generation !== generationRef.current) return;
       clearPollTimer();
       clearCountdownTimer();
       setOauthState((prev) =>
@@ -296,11 +309,14 @@ export function useOauth() {
         }),
       );
       throw error;
+    } finally {
+      if (pollingGeneration.current === generation) pollingGeneration.current = null;
     }
   }, [clearCountdownTimer, clearPollTimer, queryClient, setOauthState]);
 
   useEffect(() => {
     return () => {
+      generationRef.current += 1;
       clearPollTimer();
       clearCountdownTimer();
     };

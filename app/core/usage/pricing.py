@@ -433,6 +433,18 @@ def _normalize_service_tier(service_tier: str | None) -> str | None:
     return stripped or None
 
 
+def _long_context_tier_rate(
+    tier_rate: float, base: float, long_base: float | None, explicit: float | None, multiplier: float | None
+) -> float:
+    if explicit is not None:
+        return explicit
+    if long_base is None:
+        return tier_rate
+    if multiplier is not None:
+        return long_base * multiplier
+    return tier_rate * (long_base / base) if base else tier_rate
+
+
 def _effective_rates(
     usage: UsageTokens,
     price: ModelPrice,
@@ -452,44 +464,63 @@ def _effective_rates(
     cached_rate = price.cached_input_per_1m if price.cached_input_per_1m is not None else input_rate
     output_rate = price.output_per_1m
 
-    if is_long_context:
-        tier = (
-            "ultrafast"
-            if is_ultrafast
-            else "priority"
-            if _uses_priority_tier(service_tier)
-            else "flex"
-            if _uses_flex_tier(service_tier)
-            else None
-        )
-        if tier is not None:
-            long_input = getattr(price, f"{tier}_long_context_input_per_1m")
-            long_output = getattr(price, f"{tier}_long_context_output_per_1m")
-            long_cached = getattr(price, f"{tier}_long_context_cached_input_per_1m")
-            if long_input is not None and long_output is not None:
-                return long_input, long_cached if long_cached is not None else long_input, long_output
-
-    if is_ultrafast and price.ultrafast_input_per_1m is not None and price.ultrafast_output_per_1m is not None:
-        ultrafast_cached = (
-            price.ultrafast_cached_input_per_1m
-            if price.ultrafast_cached_input_per_1m is not None
-            else price.ultrafast_input_per_1m
-        )
-        return price.ultrafast_input_per_1m, ultrafast_cached, price.ultrafast_output_per_1m
-
-    if _uses_priority_tier(service_tier):
-        if price.priority_input_per_1m is not None and price.priority_output_per_1m is not None:
-            priority_cached = (
-                price.priority_cached_input_per_1m
-                if price.priority_cached_input_per_1m is not None
-                else price.priority_input_per_1m
+    if is_ultrafast or _uses_priority_tier(service_tier):
+        if is_ultrafast:
+            tier_input, tier_cached, tier_output = (
+                price.ultrafast_input_per_1m,
+                price.ultrafast_cached_input_per_1m,
+                price.ultrafast_output_per_1m,
             )
-            return price.priority_input_per_1m, priority_cached, price.priority_output_per_1m
-        if price.priority_multiplier is not None:
-            input_rate *= price.priority_multiplier
-            cached_rate *= price.priority_multiplier
-            output_rate *= price.priority_multiplier
-            return input_rate, cached_rate, output_rate
+            long_input, long_cached, long_output = (
+                price.ultrafast_long_context_input_per_1m,
+                price.ultrafast_long_context_cached_input_per_1m,
+                price.ultrafast_long_context_output_per_1m,
+            )
+        else:
+            tier_input, tier_cached, tier_output = (
+                price.priority_input_per_1m,
+                price.priority_cached_input_per_1m,
+                price.priority_output_per_1m,
+            )
+            long_input, long_cached, long_output = (
+                price.priority_long_context_input_per_1m,
+                price.priority_long_context_cached_input_per_1m,
+                price.priority_long_context_output_per_1m,
+            )
+        multiplier = None
+        if tier_input is None or tier_output is None:
+            multiplier = 1.0 if is_ultrafast or price.priority_multiplier is None else price.priority_multiplier
+            tier_input = input_rate * multiplier
+            tier_cached = cached_rate * multiplier
+            tier_output = output_rate * multiplier
+        elif tier_cached is None:
+            tier_cached = tier_input
+
+        if is_long_context:
+            cached_base = price.long_context_cached_input_per_1m
+            return (
+                _long_context_tier_rate(
+                    tier_input, input_rate, price.long_context_input_per_1m, long_input, multiplier
+                ),
+                _long_context_tier_rate(
+                    tier_cached,
+                    cached_rate if cached_base is not None else input_rate,
+                    cached_base if cached_base is not None else price.long_context_input_per_1m,
+                    long_cached,
+                    multiplier,
+                ),
+                _long_context_tier_rate(
+                    tier_output, output_rate, price.long_context_output_per_1m, long_output, multiplier
+                ),
+            )
+        return tier_input, tier_cached, tier_output
+
+    if is_long_context and _uses_flex_tier(service_tier):
+        long_input = price.flex_long_context_input_per_1m
+        long_output = price.flex_long_context_output_per_1m
+        long_cached = price.flex_long_context_cached_input_per_1m
+        if long_input is not None and long_output is not None:
+            return long_input, long_cached if long_cached is not None else long_input, long_output
 
     if _uses_flex_tier(service_tier) and price.flex_input_per_1m is not None and price.flex_output_per_1m is not None:
         input_rate = price.flex_input_per_1m

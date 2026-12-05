@@ -285,7 +285,8 @@ function formatRequestCostSummary(request: RequestLog | null, t: ReturnType<type
 function serviceTierLabel(request: RequestLog): { labelTier: string | null; reportedTier: string | null } {
   const reported = request.actualServiceTier ?? request.serviceTier;
   const requested = request.requestedServiceTier;
-  if (requested && requested !== reported) {
+  const comparable = (tier: string | null | undefined) => tier === "auto" ? "default" : tier;
+  if (requested && comparable(requested) !== comparable(reported)) {
     return { labelTier: requested, reportedTier: reported };
   }
   return { labelTier: reported, reportedTier: null };

@@ -2403,7 +2403,7 @@ async def test_api_key_usage_summary_cost_respects_service_tier(async_client, mo
     usage_key_row = next((row for row in listed_rows if row["id"] == key_id), None)
     assert usage_key_row is not None
     assert usage_key_row["usageSummary"] is not None
-    assert usage_key_row["usageSummary"]["totalCostUsd"] == pytest.approx(35.0, abs=1e-6)
+    assert usage_key_row["usageSummary"]["totalCostUsd"] == pytest.approx(55.0, abs=1e-6)
 
 
 @pytest.mark.asyncio
@@ -3165,7 +3165,8 @@ async def test_compact_cost_limit_uses_canonical_request_service_tier_when_respo
         json={
             "name": "compact-priority-cost-limit",
             "limits": [
-                {"limitType": "cost_usd", "limitWindow": "weekly", "maxValue": 30_000_000},
+                # Only long-context priority pricing ($55) crosses this limit.
+                {"limitType": "cost_usd", "limitWindow": "weekly", "maxValue": 50_000_000},
             ],
         },
     )
@@ -3223,7 +3224,7 @@ async def test_compact_cost_limit_uses_canonical_request_service_tier_when_respo
         repo = ApiKeysRepository(session)
         limits = await repo.get_limits_by_key(key_id)
         assert len(limits) == 1
-        assert limits[0].current_value == 35_000_000
+        assert limits[0].current_value == 55_000_000
 
 
 @pytest.mark.asyncio

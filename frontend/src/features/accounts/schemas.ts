@@ -1,3 +1,4 @@
+import { HttpUrlSchema } from "@/lib/navigation-url";
 import { z } from "zod";
 
 const UsageTrendPointSchema = z.object({
@@ -298,9 +299,9 @@ export const OauthStartRequestSchema = z.object({
 export const OauthStartResponseSchema = z.object({
   flowId: z.string().nullable().optional(),
   method: z.string(),
-  authorizationUrl: z.string().nullable(),
-  callbackUrl: z.string().nullable(),
-  verificationUrl: z.string().nullable(),
+  authorizationUrl: HttpUrlSchema.nullable(),
+  callbackUrl: HttpUrlSchema.nullable(),
+  verificationUrl: HttpUrlSchema.nullable(),
   userCode: z.string().nullable(),
   deviceAuthId: z.string().nullable(),
   intervalSeconds: z.number().nullable(),

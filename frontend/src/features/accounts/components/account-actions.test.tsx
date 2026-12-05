@@ -10,12 +10,14 @@ describe("AccountActions", () => {
   it.each([
     ["shows", ADMIN_PERMISSIONS, true],
     ["hides", OPERATOR_PERMISSIONS, false],
+    ["enables", ["accounts:export:all"], true],
   ])("%s the Export action according to accounts:export", (_label, permissions, visible) => {
     useAuthStore.setState({ permissions });
 
     render(
       <AccountActions
         account={createAccountSummary()}
+        readOnly={!permissions.includes("accounts:write:all")}
         busy={false}
         onPause={vi.fn()}
         onResume={vi.fn()}
@@ -31,6 +33,7 @@ describe("AccountActions", () => {
     );
 
     expect(screen.queryByRole("button", { name: /Export/ }) !== null).toBe(visible);
+    if (visible) expect(screen.getByRole("button", { name: /Export/ })).toBeEnabled();
     useAuthStore.setState({ permissions: [] });
   });
 

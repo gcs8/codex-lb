@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@/lib/preference-storage";
 import { create } from "zustand";
 
 const THEME_STORAGE_KEY = "codex-lb-theme";
@@ -37,7 +38,7 @@ function readStoredPreference(): ThemePreference | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+  const stored = readPreference(THEME_STORAGE_KEY);
   if (stored === "light" || stored === "dark" || stored === "auto") {
     return stored;
   }
@@ -79,7 +80,7 @@ export const useThemeStore = create<ThemeState>((set) => ({
     const resolved = resolveTheme(preference);
     applyThemeToDocument(resolved);
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(THEME_STORAGE_KEY, preference);
+      writePreference(THEME_STORAGE_KEY, preference);
     }
     set({ preference, theme: resolved, initialized: true });
     if (preference === "auto") {
@@ -90,7 +91,7 @@ export const useThemeStore = create<ThemeState>((set) => ({
     const resolved = resolveTheme(pref);
     applyThemeToDocument(resolved);
     if (typeof window !== "undefined") {
-      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+      writePreference(THEME_STORAGE_KEY, pref);
     }
     set({ preference: pref, theme: resolved, initialized: true });
     if (pref === "auto") {

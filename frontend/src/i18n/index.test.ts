@@ -6,6 +6,14 @@ import ko from "@/i18n/locales/ko.json";
 import zhCN from "@/i18n/locales/zh-CN.json";
 
 describe("locale key parity", () => {
+  it.each(["apiKeys.form.allowResetCreditRedeem", "apiKeys.form.resetCreditPermissionHelp"] as const)(
+    "provides localized reset-credit text for %s", (key) => {
+      for (const resource of [ko, zhCN]) {
+        expect(resource[key]).toBeTruthy();
+        expect(resource[key]).not.toBe(en[key]);
+      }
+    },
+  );
   it.each([
     ["ko", ko],
     ["zh-CN", zhCN],

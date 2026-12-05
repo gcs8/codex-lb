@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { usePrivacyStore } from "@/hooks/use-privacy";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -92,6 +93,10 @@ describe("StickySessionsSection", () => {
     expect(screen.getByText("Codex session")).toBeInTheDocument();
     expect(screen.getByText("sticky-a@example.com")).toBeInTheDocument();
     expect(screen.getByText("sticky-b@example.com")).toBeInTheDocument();
+    act(() => usePrivacyStore.setState({ blurred: true }));
+    expect(screen.queryByText("sticky-a@example.com")).not.toBeInTheDocument();
+    expect(screen.getAllByText("•••")).toHaveLength(2);
+    act(() => usePrivacyStore.setState({ blurred: false }));
     expect(screen.getByText("Stale")).toBeInTheDocument();
     expect(screen.getByText("Durable")).toBeInTheDocument();
     expect(screen.getByText("Visible rows")).toBeInTheDocument();

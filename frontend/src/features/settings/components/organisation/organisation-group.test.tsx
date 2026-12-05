@@ -1511,4 +1511,16 @@ describe("OrganisationSettingsGroup", () => {
     });
   });
 
+  it("recovers when the provider list initially fails", async () => {
+    server.use(http.get("/api/auth-providers", () => HttpResponse.json(
+      { error: { message: "Providers unavailable", code: "unavailable" } }, { status: 503 },
+    ), { once: true }));
+    const user = userEvent.setup();
+    renderAt(<OrganisationSettingsGroup />);
+    await expand(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Providers unavailable");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Reverse-proxy sign-in" })).toBeInTheDocument();
+  });
+
 });

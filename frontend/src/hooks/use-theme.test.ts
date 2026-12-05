@@ -125,4 +125,14 @@ describe("useThemeStore", () => {
     useThemeStore.getState().setTheme("light");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
+  it("applies the selected theme with unavailable storage", () => {
+    for (const method of ["getItem", "setItem"] as const) {
+      vi.spyOn(window.localStorage, method).mockImplementation(() => { throw new Error("Storage unavailable"); });
+    }
+    useThemeStore.getState().initializeTheme();
+    expect(useThemeStore.getState().preference).toBe("auto");
+    useThemeStore.getState().setTheme("dark");
+    expect(document.documentElement).toHaveClass("dark");
+  });
+
 });

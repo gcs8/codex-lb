@@ -91,6 +91,7 @@ export type DashboardView = {
 };
 
 type DashboardViewOptions = {
+  blurred?: boolean;
   isDark?: boolean;
   showAccountBurnrate?: boolean;
 };
@@ -98,11 +99,13 @@ type DashboardViewOptions = {
 function resolveDashboardViewOptions(optionsOrIsDark: DashboardViewOptions | boolean): Required<DashboardViewOptions> {
   if (typeof optionsOrIsDark === "boolean") {
     return {
+      blurred: false,
       isDark: optionsOrIsDark,
       showAccountBurnrate: true,
     };
   }
   return {
+    blurred: optionsOrIsDark.blurred ?? false,
     isDark: optionsOrIsDark.isDark ?? false,
     showAccountBurnrate: optionsOrIsDark.showAccountBurnrate ?? true,
   };
@@ -738,7 +741,7 @@ export function buildDashboardView(
   optionsOrIsDark: DashboardViewOptions | boolean = false,
   projections?: DashboardProjections,
 ): DashboardView {
-  const { isDark, showAccountBurnrate } = resolveDashboardViewOptions(optionsOrIsDark);
+  const { isDark, showAccountBurnrate, blurred } = resolveDashboardViewOptions(optionsOrIsDark);
   const primaryWindow = overview.windows.primary;
   const secondaryWindow = overview.windows.secondary;
   const metrics = overview.summary.metrics;
@@ -836,7 +839,7 @@ export function buildDashboardView(
       metaParts.push(
         headline.firstExhaustion
           ? t("dashboard.stats.poolBurnFirstExhaustion", {
-              account: headline.firstExhaustion.label,
+              account: blurred ? "•••" : headline.firstExhaustion.label,
               when: formatBurnHours(headline.firstExhaustion.inHours),
             })
           : t("dashboard.stats.poolBurnNoExhaustion"),

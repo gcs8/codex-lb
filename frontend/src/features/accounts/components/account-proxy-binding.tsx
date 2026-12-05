@@ -100,7 +100,7 @@ export function AccountProxyBinding({
           onCheckedChange={(checked) => {
             const poolId = binding?.poolId ?? currentPoolId;
             if (!poolId) return;
-            void onSave(account.accountId, { poolId, isActive: checked });
+            void onSave(account.accountId, { poolId, isActive: checked }).catch(() => undefined);
           }}
         />
       </div>
@@ -128,7 +128,7 @@ export function AccountProxyBinding({
           variant="outline"
           className="h-8 text-xs sm:w-28"
           disabled={busy || readOnly || !currentPoolId}
-          onClick={() => void onSave(account.accountId, { poolId: currentPoolId, isActive: true })}
+          onClick={() => void onSave(account.accountId, { poolId: currentPoolId, isActive: true }).catch(() => undefined)}
         >
           {t("accounts.proxyBinding.save")}
         </Button>

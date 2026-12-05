@@ -1,3 +1,4 @@
+import { queryClient } from "@/lib/query-client";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { ApiError } from "@/lib/api-client";
@@ -67,7 +68,9 @@ describe("useAuthStore unauthorized handler", () => {
     });
 
     expect(registeredUnauthorizedHandler).not.toBeNull();
+    queryClient.setQueryData(["dashboard", "overview"], { total: 1 });
     registeredUnauthorizedHandler?.();
+    expect(queryClient.getQueryData(["dashboard", "overview"])).toBeUndefined();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getAuthSession).toHaveBeenCalledTimes(1);
 

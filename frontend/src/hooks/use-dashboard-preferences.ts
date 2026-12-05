@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@/lib/preference-storage";
 import { create } from "zustand";
 
 import type { AccountListSort, AccountListSortKey } from "@/features/dashboard/components/account-list";
@@ -42,7 +43,7 @@ function readStoredAccountBurnrateEnabled(): boolean | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const stored = window.localStorage.getItem(ACCOUNT_BURNRATE_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_BURNRATE_STORAGE_KEY);
   if (stored === "true") {
     return true;
   }
@@ -56,7 +57,7 @@ function readStoredAccountViewMode(): DashboardAccountViewMode | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const stored = window.localStorage.getItem(ACCOUNT_VIEW_MODE_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_VIEW_MODE_STORAGE_KEY);
   return stored === "cards" || stored === "list" ? stored : null;
 }
 
@@ -64,7 +65,7 @@ function readStoredAccountListSort(): AccountListSort {
   if (typeof window === "undefined") {
     return null;
   }
-  const stored = window.localStorage.getItem(ACCOUNT_LIST_SORT_STORAGE_KEY);
+  const stored = readPreference(ACCOUNT_LIST_SORT_STORAGE_KEY);
   if (!stored) {
     return null;
   }
@@ -89,7 +90,7 @@ function readStoredRefreshSeconds(): DashboardRefreshSeconds | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const numeric = Number(window.localStorage.getItem(DASHBOARD_REFRESH_STORAGE_KEY));
+  const numeric = Number(readPreference(DASHBOARD_REFRESH_STORAGE_KEY));
   return numeric === 5 || numeric === 15 || numeric === 30 || numeric === 60
     ? numeric
     : null;
@@ -99,14 +100,14 @@ function persistAccountBurnrateEnabled(enabled: boolean): void {
   if (typeof window === "undefined") {
     return;
   }
-  window.localStorage.setItem(ACCOUNT_BURNRATE_STORAGE_KEY, String(enabled));
+  writePreference(ACCOUNT_BURNRATE_STORAGE_KEY, String(enabled));
 }
 
 function persistAccountViewMode(mode: DashboardAccountViewMode): void {
   if (typeof window === "undefined") {
     return;
   }
-  window.localStorage.setItem(ACCOUNT_VIEW_MODE_STORAGE_KEY, mode);
+  writePreference(ACCOUNT_VIEW_MODE_STORAGE_KEY, mode);
 }
 
 function persistAccountListSort(sort: AccountListSort): void {
@@ -114,17 +115,17 @@ function persistAccountListSort(sort: AccountListSort): void {
     return;
   }
   if (sort === null) {
-    window.localStorage.removeItem(ACCOUNT_LIST_SORT_STORAGE_KEY);
+    writePreference(ACCOUNT_LIST_SORT_STORAGE_KEY, null);
     return;
   }
-  window.localStorage.setItem(ACCOUNT_LIST_SORT_STORAGE_KEY, JSON.stringify(sort));
+  writePreference(ACCOUNT_LIST_SORT_STORAGE_KEY, JSON.stringify(sort));
 }
 
 function persistRefreshSeconds(seconds: DashboardRefreshSeconds): void {
   if (typeof window === "undefined") {
     return;
   }
-  window.localStorage.setItem(DASHBOARD_REFRESH_STORAGE_KEY, String(seconds));
+  writePreference(DASHBOARD_REFRESH_STORAGE_KEY, String(seconds));
 }
 
 export const useDashboardPreferencesStore = create<DashboardPreferencesState>((set) => ({

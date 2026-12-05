@@ -1,3 +1,4 @@
+import { QueryLoadError } from "@/components/query-load-error";
 import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
@@ -129,6 +130,7 @@ export function AccountsPage() {
     usageResetMutation.isPending ||
     limitWarmupMutation.isPending ||
     deleteMutation.isPending ||
+    quotaTierMutation.isPending ||
     routingPolicyMutation.isPending ||
     exportAuthMutation.isPending ||
     updateMutation.isPending ||
@@ -144,6 +146,7 @@ export function AccountsPage() {
     getErrorMessageOrNull(usageResetMutation.error) ||
     getErrorMessageOrNull(limitWarmupMutation.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
+    getErrorMessageOrNull(quotaTierMutation.error) ||
     getErrorMessageOrNull(routingPolicyMutation.error) ||
     getErrorMessageOrNull(exportAuthMutation.error) ||
     getErrorMessageOrNull(updateMutation.error) ||
@@ -166,7 +169,9 @@ export function AccountsPage() {
         <AlertMessage variant="error">{mutationError}</AlertMessage>
       ) : null}
 
-      {!accountsQuery.data ? (
+      {accountsQuery.error && !accountsQuery.data ? (
+        <QueryLoadError error={accountsQuery.error} retry={() => void accountsQuery.refetch()} />
+      ) : !accountsQuery.data ? (
         <AccountsSkeleton />
       ) : (
         <div
@@ -203,9 +208,9 @@ export function AccountsPage() {
             showAccountId={selectedAccount?.isEmailDuplicate === true}
             busy={mutationBusy}
             readOnly={!canWrite}
-            onPause={(accountId) => void pauseMutation.mutateAsync(accountId)}
-            onResume={(accountId) => void resumeMutation.mutateAsync(accountId)}
-            onProbe={(accountId) => void probeMutation.mutateAsync({ accountId })}
+            onPause={(accountId) => void pauseMutation.mutateAsync(accountId).catch(() => undefined)}
+            onResume={(accountId) => void resumeMutation.mutateAsync(accountId).catch(() => undefined)}
+            onProbe={(accountId) => void probeMutation.mutateAsync({ accountId }).catch(() => undefined)}
             onResetUsage={(accountId) => usageResetDialog.show(accountId)}
             onSetAlias={(accountId, alias) =>
               setAliasMutation.mutateAsync({ accountId, alias })
@@ -230,13 +235,13 @@ export function AccountsPage() {
             }}
             showResetCreditExpiryBadge={showResetCreditExpiryBadge}
             onLimitWarmupChange={(accountId, enabled) =>
-              void limitWarmupMutation.mutateAsync({ accountId, enabled })
+              void limitWarmupMutation.mutateAsync({ accountId, enabled }).catch(() => undefined)
             }
             onRoutingPolicyChange={(accountId, routingPolicy) =>
               void routingPolicyMutation.mutateAsync({
                 accountId,
                 routingPolicy,
-              })
+              }).catch(() => undefined)
             }
             onQuotaTierSave={(accountId, override, expiresAt) =>
               quotaTierMutation.mutateAsync({ accountId, override, expiresAt })
@@ -245,7 +250,7 @@ export function AccountsPage() {
               void updateMutation.mutateAsync({
                 accountId,
                 securityWorkAuthorized: enabled,
-              })
+              }).catch(() => undefined)
             }
             upstreamProxyAdmin={canReadUpstreamProxy ? (upstreamProxyQuery.data ?? null) : null}
             onProxyBindingSave={(accountId, payload) =>
@@ -326,7 +331,7 @@ export function AccountsPage() {
             .finally(() => {
               deleteDialog.hide();
               setDeleteHistory(false);
-            });
+            }).catch(() => undefined);
         }}
       >
         <div className="flex items-center gap-2">
@@ -359,7 +364,7 @@ export function AccountsPage() {
             .mutateAsync({ accountId: usageResetDialog.data })
             .finally(() => {
               usageResetDialog.hide();
-            });
+            }).catch(() => undefined);
         }}
       />
 

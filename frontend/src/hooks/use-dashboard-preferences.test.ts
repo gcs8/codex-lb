@@ -114,4 +114,16 @@ describe("useDashboardPreferencesStore", () => {
     expect(useDashboardPreferencesStore.getState().accountListSort).toBeNull();
     expect(window.localStorage.getItem("codex-lb-dashboard-account-list-sort")).toBeNull();
   });
+  it("keeps dashboard preferences in memory while storage is unavailable", async () => {
+    const { useDashboardPreferencesStore: store } = await import("@/hooks/use-dashboard-preferences");
+    for (const method of ["getItem", "setItem", "removeItem"] as const) {
+      vi.spyOn(window.localStorage, method).mockImplementation(() => { throw new Error("Storage unavailable"); });
+    }
+    store.getState().initializePreferences();
+    expect(store.getState()).toMatchObject({ initialized: true, accountViewMode: "cards" });
+    store.getState().setAccountViewMode("list");
+    store.getState().setAccountListSort(null);
+    expect(store.getState().accountViewMode).toBe("list");
+  });
+
 });

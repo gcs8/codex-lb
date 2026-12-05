@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bot, Inbox, Info, Pencil, Play, Plus, Trash2 } from "lucide-react";
@@ -153,6 +154,7 @@ function hasRunsFiltersApplied(filters: {
 }
 
 export function AutomationsPage() {
+  const canWrite = useAuthStore((state) => state.canWrite);
   const { t } = useTranslation();
   const [editingJob, setEditingJob] = useState<AutomationJob | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -355,6 +357,7 @@ export function AutomationsPage() {
   const runsFiltersApplied = hasRunsFiltersApplied(runsFilters);
 
   const busy =
+    !canWrite ||
     createMutation.isPending ||
     updateMutation.isPending ||
     deleteMutation.isPending ||
@@ -439,7 +442,7 @@ export function AutomationsPage() {
             <h3 className="text-sm font-semibold">{t("automations.jobs.title")}</h3>
             <p className="text-xs text-muted-foreground">{t("automations.jobs.description")}</p>
           </div>
-          <Button type="button" size="sm" onClick={openCreateDialog}>
+          <Button type="button" size="sm" disabled={busy} onClick={openCreateDialog}>
             <Plus className="mr-1.5 h-4 w-4" />
             {t("automations.jobs.add")}
           </Button>
@@ -598,7 +601,7 @@ export function AutomationsPage() {
                                   void updateMutation.mutateAsync({
                                     automationId: job.id,
                                     payload: { enabled: checked },
-                                  });
+                                  }).catch(() => undefined);
                                 }}
                               />
                               <Button
@@ -855,7 +858,7 @@ export function AutomationsPage() {
       </section>
 
       <AutomationJobDialog
-        open={createDialog.open}
+        open={canWrite && createDialog.open}
         busy={busy}
         editingJob={editingJob}
         models={automationModels}
@@ -871,7 +874,7 @@ export function AutomationsPage() {
       />
 
       <ConfirmDialog
-        open={deleteDialog.open}
+        open={canWrite && deleteDialog.open}
 	        title={t("automations.deleteDialog.title")}
 	        description={t("automations.deleteDialog.description")}
 	        confirmLabel={t("common.actions.delete")}
@@ -882,12 +885,12 @@ export function AutomationsPage() {
           }
           void deleteMutation.mutateAsync(deleteDialog.data.id).finally(() => {
             deleteDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
 
       <ConfirmDialog
-        open={runNowDialog.open}
+        open={canWrite && runNowDialog.open}
 	        title={t("automations.runNowDialog.title")}
 	        description={
 	          runNowDialog.data
@@ -903,7 +906,7 @@ export function AutomationsPage() {
           }
           void runNowMutation.mutateAsync(runNowDialog.data.id).finally(() => {
             runNowDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
 

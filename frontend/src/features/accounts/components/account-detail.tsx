@@ -251,7 +251,7 @@ function AccountNameField({
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
-                void handleSave();
+                void handleSave().catch(() => undefined);
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 handleCancel();
@@ -264,7 +264,7 @@ function AccountNameField({
             size="icon-sm"
             aria-label={t("accounts.detail.saveAlias")}
             disabled={busy || readOnly}
-            onClick={() => void handleSave()}
+            onClick={() => void handleSave().catch(() => undefined)}
           >
             <Check className="size-4" />
           </Button>

@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -29,6 +30,7 @@ function createWrapper(queryClient: QueryClient) {
 
 describe("useAccounts", () => {
   it("loads accounts and invalidates related queries after mutations", async () => {
+    useAuthStore.setState({ permissions: ["accounts:read:all"], canWrite: true });
     const queryClient = createTestQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
     let usageResetBody: unknown;
@@ -225,4 +227,13 @@ describe("useAccounts", () => {
       ?.refetchInterval;
     expect(refetchInterval).toBeUndefined();
   });
+  it("keeps account-list polling idle without the read grant", () => {
+    useAuthStore.setState({ permissions: ["dashboard:read:all"] });
+    const client = createTestQueryClient();
+    renderHook(() => useAccounts(), { wrapper: createWrapper(client) });
+    const query = client.getQueryCache().find({ queryKey: ["accounts", "list"] });
+    expect(query?.isActive()).toBe(false);
+    expect(query?.state.fetchStatus).toBe("idle");
+  });
+
 });

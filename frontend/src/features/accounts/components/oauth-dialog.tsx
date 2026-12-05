@@ -171,11 +171,11 @@ export function OauthDialog({
   };
 
   const handleStart = () => {
-    void onStart(selectedMethod);
+    void onStart(selectedMethod).catch(() => undefined);
   };
 
   const handleRefreshBrowserLink = () => {
-    void onStart("browser");
+    void onStart("browser").catch(() => undefined);
   };
 
   const handleChangeMethod = () => {

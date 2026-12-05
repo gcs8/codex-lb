@@ -58,6 +58,13 @@ function AccountQuotaTierEditor({ account, disabled = false, onSave }: AccountQu
       value,
       value != null && expires ? endOfDayInZoneIso(expires) : null,
     )
+      .then(() => {
+        if (value === null) {
+          setMultiplier("");
+          setCredits("");
+          setExpires("");
+        }
+      })
       .catch(() => undefined)
       .finally(() => setPending(false));
   };
@@ -170,12 +177,7 @@ function AccountQuotaTierEditor({ account, disabled = false, onSave }: AccountQu
               variant="ghost"
               className="h-8 text-xs"
               disabled={busy}
-              onClick={() => {
-                setMultiplier("");
-                setCredits("");
-                setExpires("");
-                save(null);
-              }}
+              onClick={() => save(null)}
             >
               {t("accounts.quotaTier.reset")}
             </Button>

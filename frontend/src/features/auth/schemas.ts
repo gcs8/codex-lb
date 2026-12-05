@@ -1,3 +1,4 @@
+import { HttpUrlSchema, LoginUrlSchema } from "@/lib/navigation-url";
 import { z } from "zod";
 
 // Mirrors backend `_MAX_PASSWORD_BYTES` in `app/modules/dashboard_auth/api.py`.
@@ -61,7 +62,7 @@ export const LoginProviderSchema = z.object({
   kind: z.string(),
   providerKey: z.string().default("default"),
   label: z.string(),
-  loginUrl: z.string().nullable().default(null),
+  loginUrl: LoginUrlSchema.nullable().default(null),
 });
 
 // Who may still sign in with a local password (`dashboard_settings.local_login_policy`).
@@ -127,7 +128,7 @@ export const StepUpStateSchema = z.object({
 // provider. The server builds the URL from the stored configuration; the app
 // only follows it.
 export const OidcStartResponseSchema = z.object({
-  authorizationUrl: z.string(),
+  authorizationUrl: HttpUrlSchema,
 });
 
 export const AuthSessionSchema = z.object({
