@@ -84,6 +84,7 @@ class RoleMappingsService:
         claim_value = normalize_claim_value(claim_name, payload.claim_value)
         if not claim_value:
             raise UnknownClaimError("The rule needs a value to match on")
+        await self._repo.lock_provider_rules(payload.provider, payload.provider_key)
         if not await self._repo.provider_exists(payload.provider, payload.provider_key):
             raise MappingProviderNotFoundError("Provider not found")
         role_slug = await self._delegated_role_slug(principal, payload.role_id)
@@ -125,6 +126,8 @@ class RoleMappingsService:
         actor_ip: str | None,
     ) -> DashboardRoleMapping:
         mapping = await self._require(mapping_id)
+        await self._repo.lock_provider_rules(mapping.provider, mapping.provider_key)
+        mapping = await self._require(mapping_id)
         current = await self._assert_may_hand_out(principal, mapping.role_id)
         fields = payload.model_fields_set
         changed = False
@@ -151,7 +154,10 @@ class RoleMappingsService:
                 changed = True
         if not changed:
             return mapping
-        await self._commit()
+        try:
+            await self._commit()
+        except IntegrityError as exc:
+            raise MappingExistsError("A conflicting rule already exists") from exc
         stored = await self._require(mapping_id)
         self._audit(principal, stored, actor_ip, operation="updated", role_slug=role_slug)
         return stored

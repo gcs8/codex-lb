@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from typing import Literal
 
@@ -33,7 +34,7 @@ def ewma_update(
         )
 
     dt = timestamp - state.last_timestamp
-    if dt == 0:
+    if dt <= 0:
         return state
 
     window_changed = reset_at is not None and state.last_reset_at is not None and reset_at != state.last_reset_at
@@ -64,12 +65,14 @@ def compute_burn_rate(
     remaining_percent: float,
     seconds_until_reset: float,
 ) -> float:
-    if current_rate == 0 or seconds_until_reset == 0:
+    # A long flat EWMA replay can retain a subnormal residue indefinitely.
+    if current_rate < sys.float_info.min or seconds_until_reset <= 0:
         return 0.0
 
+    if remaining_percent <= 0:
+        # No sustainable pace remains. Use the saturation boundary for JSON consumers.
+        return 1.0
     sustainable_rate = remaining_percent / seconds_until_reset
-    if sustainable_rate == 0:
-        return 0.0
     return current_rate / sustainable_rate
 
 
@@ -79,7 +82,7 @@ def compute_depletion_risk(
     seconds_until_reset: float,
 ) -> float:
     effective_rate = max(0.0, rate_per_second)
-    projected = used_percent + (effective_rate * seconds_until_reset)
+    projected = used_percent + (effective_rate * max(0.0, seconds_until_reset))
     return min(projected / 100.0, 1.0)
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection
 from datetime import datetime, timezone
@@ -10,6 +11,7 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 
 from app.core.crypto import TokenEncryptor
 from app.core.usage import refresh_scheduler as refresh_scheduler_module
+from app.core.usage.models import UsagePayload
 from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, UsageHistory
 from app.db.session import SessionLocal
@@ -17,6 +19,7 @@ from app.modules.accounts.repository import AccountsRepository
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.limit_warmup.service import LimitWarmupSendResult
 from app.modules.settings.repository import SettingsRepository
+from app.modules.usage import updater as updater_module
 from app.modules.usage.repository import UsageRepository
 
 pytestmark = pytest.mark.integration
@@ -618,3 +621,47 @@ async def test_scheduler_recovers_rate_limited_pro_after_early_weekly_reset(
         None,
         None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usage_refresh_request_path
+@pytest.mark.parametrize("forced", [False, True])
+async def test_detached_refresh_persists_after_caller_session_closes(db_setup, monkeypatch, forced):
+    account_id = f"detached-refresh-{forced}"
+    started = asyncio.Event()
+    release = asyncio.Event()
+    observed_tokens = []
+
+    async def fetch(**kwargs):
+        observed_tokens.append(kwargs["access_token"])
+        started.set()
+        await release.wait()
+        return UsagePayload.model_validate({"rate_limit": {"primary_window": {"used_percent": 27}}})
+
+    monkeypatch.setattr(updater_module, "fetch_usage", fetch)
+    async with SessionLocal() as session:
+        account = await AccountsRepository(session).upsert(_account(account_id, status=AccountStatus.ACTIVE))
+        repository = UsageRepository(session)
+        updater = updater_module.UsageUpdater(repository, AccountsRepository(session))
+
+        def forbid_caller_write(*args, **kwargs):
+            pytest.fail("detached refresh used its caller's repository")
+
+        monkeypatch.setattr(repository, "add_account_snapshot", forbid_caller_write)
+        call = (
+            updater.force_refresh(account, access_token_override="replacement")
+            if forced
+            else updater.refresh_accounts([account], {})
+        )
+        waiter = asyncio.create_task(call)
+        await asyncio.wait_for(started.wait(), 5)
+        inflight = updater_module._USAGE_REFRESH_SINGLEFLIGHT._inflight[account_id]
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+    release.set()
+    assert (await asyncio.wait_for(inflight, 5)).usage_written
+    assert observed_tokens == ["replacement" if forced else "access"]
+    async with SessionLocal() as session:
+        row = await UsageRepository(session).latest_entry_for_account(account_id, window="primary")
+        assert row is not None and row.used_percent == 27

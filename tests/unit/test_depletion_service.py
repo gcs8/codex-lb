@@ -589,6 +589,9 @@ def test_post_reset_window_returns_none() -> None:
     now = BASE_TIME + timedelta(minutes=10)
     result = compute_depletion_for_account("acc1", "codex_other", "primary", history, now=now)
     assert result is None
+    from app.modules.usage import depletion_service
+
+    assert ("acc1", "codex_other", "primary") not in depletion_service._history_signatures
 
 
 def _dense_history(

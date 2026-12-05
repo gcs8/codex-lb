@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -299,7 +300,7 @@ def validate_timezone(value: str) -> str:
         return AUTOMATION_SERVER_DEFAULT_TIMEZONE
     try:
         ZoneInfo(normalized)
-    except ZoneInfoNotFoundError as exc:
+    except (ZoneInfoNotFoundError, ValueError) as exc:
         raise AutomationValidationError(
             f"Unknown timezone: {normalized}",
             code="invalid_schedule_timezone",
@@ -452,7 +453,7 @@ def _resolve_server_timezone_name() -> str:
         try:
             ZoneInfo(candidate)
             return candidate
-        except ZoneInfoNotFoundError:
+        except (ZoneInfoNotFoundError, ValueError):
             continue
 
     return "UTC"
@@ -794,8 +795,14 @@ class AutomationsService:
             return await self._run_due_jobs(now_utc=now_utc)
 
     async def _run_due_jobs(self, *, now_utc: datetime | None = None) -> int:
-        now = now_utc or utcnow()
-        executed = await self._run_due_manual_runs(now_utc=now)
+        claim_clock = utcnow if now_utc is None else lambda: now_utc
+        now = claim_clock()
+        try:
+            executed = await self._run_due_manual_runs(now_utc=now)
+        except Exception:
+            await self._repository.rollback()
+            logger.exception("Manual automation scheduling failed")
+            executed = 0
         jobs_by_id = {job.id: job for job in await self._repository.list_enabled_jobs()}
         due_cycle_job_ids = await self._repository.list_due_scheduled_run_cycle_job_ids(now_utc=now)
         missing_due_cycle_job_ids = [job_id for job_id in due_cycle_job_ids if job_id not in jobs_by_id]
@@ -803,36 +810,45 @@ class AutomationsService:
             jobs_by_id.update(await self._repository.get_jobs_by_ids(missing_due_cycle_job_ids))
         jobs = list(jobs_by_id.values())
         for job in jobs:
-            cycles_to_process: dict[str, tuple[AutomationRunCycleRecord, datetime]] = {}
-            due_cycles = await self._repository.list_due_scheduled_run_cycles(job_id=job.id, now_utc=now)
-            for due_cycle in due_cycles:
-                cycle_due_slot = _parse_scheduled_cycle_due_slot(due_cycle.cycle_key, job_id=job.id)
-                if cycle_due_slot is None:
-                    continue
-                cycles_to_process[due_cycle.cycle_key] = (due_cycle, cycle_due_slot)
-            if job.enabled:
-                due_slot = compute_latest_due_slot_utc(
-                    now,
-                    schedule_time=job.schedule_time,
-                    timezone_name=job.schedule_timezone,
-                    schedule_days=job.schedule_days,
-                )
-                cycle_key = _scheduled_cycle_key(job.id, due_slot)
-                if cycle_key not in cycles_to_process:
-                    cycle = await self._repository.get_run_cycle(cycle_key=cycle_key)
-                    if cycle is None and due_slot < _normalize_now_utc(job.updated_at):
-                        pass
-                    else:
-                        if cycle is None:
-                            cycle = await self._get_or_create_scheduled_cycle(job=job, due_slot=due_slot)
-                        cycles_to_process[cycle.cycle_key] = (cycle, due_slot)
-            for cycle, cycle_due_slot in cycles_to_process.values():
-                executed += await self._run_due_scheduled_cycle(
-                    job=job,
-                    cycle=cycle,
-                    due_slot=cycle_due_slot,
-                    now_utc=now,
-                )
+            try:
+                cycles_to_process: dict[str, tuple[AutomationRunCycleRecord, datetime]] = {}
+                due_cycles = await self._repository.list_due_scheduled_run_cycles(job_id=job.id, now_utc=now)
+                for due_cycle in due_cycles:
+                    cycle_due_slot = _parse_scheduled_cycle_due_slot(due_cycle.cycle_key, job_id=job.id)
+                    if cycle_due_slot is None:
+                        continue
+                    cycles_to_process[due_cycle.cycle_key] = (due_cycle, cycle_due_slot)
+                if job.enabled:
+                    due_slot = compute_latest_due_slot_utc(
+                        now,
+                        schedule_time=job.schedule_time,
+                        timezone_name=job.schedule_timezone,
+                        schedule_days=job.schedule_days,
+                    )
+                    cycle_key = _scheduled_cycle_key(job.id, due_slot)
+                    if cycle_key not in cycles_to_process:
+                        cycle = await self._repository.get_run_cycle(cycle_key=cycle_key)
+                        if cycle is None and due_slot < _normalize_now_utc(job.updated_at):
+                            pass
+                        else:
+                            if cycle is None:
+                                cycle = await self._get_or_create_scheduled_cycle(job=job, due_slot=due_slot)
+                            cycles_to_process[cycle.cycle_key] = (cycle, due_slot)
+                for cycle, cycle_due_slot in cycles_to_process.values():
+                    try:
+                        executed += await self._run_due_scheduled_cycle(
+                            job=job,
+                            cycle=cycle,
+                            due_slot=cycle_due_slot,
+                            now_utc=now,
+                            claim_clock=claim_clock,
+                        )
+                    except Exception:
+                        await self._repository.rollback()
+                        logger.exception("Automation cycle failed job_id=%s cycle_key=%s", job.id, cycle.cycle_key)
+            except Exception:
+                await self._repository.rollback()
+                logger.exception("Automation job scheduling failed job_id=%s", job.id)
         return executed
 
     async def _run_due_scheduled_cycle(
@@ -842,6 +858,7 @@ class AutomationsService:
         cycle: AutomationRunCycleRecord,
         due_slot: datetime,
         now_utc: datetime,
+        claim_clock: Callable[[], datetime],
     ) -> int:
         cycle_key = cycle.cycle_key
         existing_cycle_runs = await self._repository.list_runs_for_cycle_key(cycle_key=cycle_key)
@@ -862,7 +879,7 @@ class AutomationsService:
                 claim = await self._repository.claim_scheduled_cycle_run_execution(
                     run_id=existing_cycle_run.id,
                     observed_started_at=existing_cycle_run.started_at,
-                    claimed_started_at=now_utc,
+                    claimed_started_at=claim_clock(),
                     stale_started_before=_run_stale_started_before(
                         existing_cycle_run,
                         now_utc=now_utc,
@@ -873,6 +890,7 @@ class AutomationsService:
                     return 0
                 await self._repository.complete_run(
                     claim.id,
+                    expected_started_at=claim.started_at,
                     status=AUTOMATION_RUN_STATUS_FAILED,
                     finished_at=utcnow(),
                     account_id=None,
@@ -889,7 +907,7 @@ class AutomationsService:
                 cycle_expected_accounts=cycle.cycle_expected_accounts,
                 cycle_window_end=cycle.cycle_window_end,
                 scheduled_for=due_slot,
-                started_at=now_utc,
+                started_at=claim_clock(),
             )
             if claim is None:
                 return 0
@@ -948,7 +966,7 @@ class AutomationsService:
                 claim = await self._repository.claim_scheduled_cycle_run_execution(
                     run_id=existing_cycle_run.id,
                     observed_started_at=existing_cycle_run.started_at,
-                    claimed_started_at=now_utc,
+                    claimed_started_at=claim_clock(),
                     stale_started_before=_run_stale_started_before(
                         existing_cycle_run,
                         now_utc=now_utc,
@@ -959,6 +977,7 @@ class AutomationsService:
                     continue
                 await self._repository.complete_run(
                     claim.id,
+                    expected_started_at=claim.started_at,
                     status=AUTOMATION_RUN_STATUS_FAILED,
                     finished_at=utcnow(),
                     account_id=cycle_account.account_id,
@@ -979,7 +998,7 @@ class AutomationsService:
                 claim = await self._repository.claim_scheduled_cycle_run_execution(
                     run_id=existing_cycle_run.id,
                     observed_started_at=existing_cycle_run.started_at,
-                    claimed_started_at=now_utc,
+                    claimed_started_at=claim_clock(),
                     stale_started_before=_run_stale_started_before(
                         existing_cycle_run,
                         now_utc=now_utc,
@@ -989,7 +1008,7 @@ class AutomationsService:
                 if claim is None:
                     continue
             else:
-                claimed_started_at = max(now_utc, cycle_account.scheduled_for + timedelta(microseconds=1))
+                claimed_started_at = max(claim_clock(), cycle_account.scheduled_for + timedelta(microseconds=1))
                 claim_result = await self._repository.claim_scheduled_cycle_account_run(
                     job_id=job.id,
                     trigger=AUTOMATION_RUN_TRIGGER_SCHEDULED,
@@ -1026,54 +1045,71 @@ class AutomationsService:
             job = jobs_by_id.get(run.job_id)
             if job is None:
                 continue
-            include_paused_accounts = job.include_paused_accounts
-            normalized_cycle_key = _normalize_legacy_manual_cycle_key(run.cycle_key)
-            if normalized_cycle_key is not None:
-                if normalized_cycle_key not in cycles_by_key:
-                    cycles_by_key[normalized_cycle_key] = await self._repository.get_run_cycle(
-                        cycle_key=normalized_cycle_key
-                    )
-                cycle = cycles_by_key[normalized_cycle_key]
-                if cycle is not None:
-                    include_paused_accounts = cycle.include_paused_accounts
-            account_id = await self._resolve_manual_run_dispatch_account_id(run, job=job)
-            if account_id is None:
-                continue
-            account = await self._accounts_repository.get_by_id(account_id)
-            if account is not None:
-                await self._reactivate_accounts_if_reset_elapsed([account], now_utc=now_utc)
-            if account is None or not self._is_account_eligible_for_automation(
-                account,
-                include_paused_accounts=include_paused_accounts,
-            ):
-                if _is_unclaimed_run_placeholder(run):
-                    await self._repository.skip_unclaimed_manual_run_placeholder(
-                        run.id,
-                        cycle_key=run.cycle_key,
-                        account_id=account_id,
-                        observed_started_at=run.started_at,
-                        skipped_at=now_utc,
-                    )
-                continue
-            claimed_started_at = max(
-                utcnow(),
-                run.started_at + timedelta(microseconds=1),
-                run.scheduled_for + timedelta(microseconds=1),
-            )
-            claimed_run = await self._repository.claim_manual_run_execution(
-                run.id,
-                observed_started_at=run.started_at,
-                claimed_started_at=claimed_started_at,
-                stale_started_before=_run_stale_started_before(
-                    run,
-                    now_utc=now_utc,
-                    fallback_budget_seconds=fallback_budget_seconds,
-                ),
-            )
-            if claimed_run is None:
-                continue
-            await self._execute_claimed_run(job, claimed_run, forced_account_id=claimed_run.account_id)
-            executed += 1
+            try:
+                include_paused_accounts = job.include_paused_accounts
+                normalized_cycle_key = _normalize_legacy_manual_cycle_key(run.cycle_key)
+                if normalized_cycle_key is not None:
+                    if normalized_cycle_key not in cycles_by_key:
+                        cycles_by_key[normalized_cycle_key] = await self._repository.get_run_cycle(
+                            cycle_key=normalized_cycle_key
+                        )
+                    cycle = cycles_by_key[normalized_cycle_key]
+                    if cycle is not None:
+                        include_paused_accounts = cycle.include_paused_accounts
+                account_id = await self._resolve_manual_run_dispatch_account_id(run, job=job)
+                account = await self._accounts_repository.get_by_id(account_id) if account_id is not None else None
+                if account is not None:
+                    await self._reactivate_accounts_if_reset_elapsed([account], now_utc=now_utc)
+                if account is None or not self._is_account_eligible_for_automation(
+                    account,
+                    include_paused_accounts=include_paused_accounts,
+                ):
+                    if _is_unclaimed_run_placeholder(run) and account_id is not None:
+                        await self._repository.skip_unclaimed_manual_run_placeholder(
+                            run.id,
+                            cycle_key=run.cycle_key,
+                            account_id=account_id,
+                            observed_started_at=run.started_at,
+                            skipped_at=now_utc,
+                        )
+                    elif not _is_unclaimed_run_placeholder(run) and _is_reclaimable_running_claim(
+                        run, now_utc=now_utc, fallback_budget_seconds=fallback_budget_seconds
+                    ):
+                        await self._repository.complete_run(
+                            run.id,
+                            expected_started_at=run.started_at,
+                            status=AUTOMATION_RUN_STATUS_FAILED,
+                            finished_at=now_utc,
+                            account_id=account.id if account is not None else None,
+                            error_code="no_available_accounts",
+                            error_message="Assigned account is unavailable",
+                            attempt_count=run.attempt_count,
+                        )
+                    continue
+                claimed_started_at = max(
+                    utcnow(),
+                    run.started_at + timedelta(microseconds=1),
+                    run.scheduled_for + timedelta(microseconds=1),
+                )
+                claimed_run = await self._repository.claim_manual_run_execution(
+                    run.id,
+                    observed_started_at=run.started_at,
+                    claimed_started_at=claimed_started_at,
+                    stale_started_before=_run_stale_started_before(
+                        run,
+                        now_utc=now_utc,
+                        fallback_budget_seconds=fallback_budget_seconds,
+                    ),
+                )
+                if claimed_run is None:
+                    continue
+                await self._execute_claimed_run(job, claimed_run, forced_account_id=claimed_run.account_id)
+                executed += 1
+            except Exception:
+                if cycle_key is not None:
+                    raise
+                await self._repository.rollback()
+                logger.exception("Manual automation dispatch failed run_id=%s", run.id)
         return executed
 
     async def _resolve_manual_run_dispatch_account_id(
@@ -1135,6 +1171,9 @@ class AutomationsService:
         *,
         forced_account_id: str | None = None,
     ) -> AutomationRunData:
+        loop = asyncio.get_running_loop()
+        budget = _automation_compact_request_timeout_seconds(run)
+        deadline = loop.time() + budget
         attempt_count = 0
         last_error_code: str | None = "no_available_accounts"
         last_error_message: str | None = "No available accounts configured for automation job"
@@ -1177,6 +1216,10 @@ class AutomationsService:
         run_prompt = run.prompt or job.prompt
 
         for account_id in account_ids_to_try:
+            if loop.time() >= deadline:
+                last_error_code = "automation_ping_failed"
+                last_error_message = "Automation ping failed"
+                break
             request_started_at: float | None = None
             if cached_accounts_by_id is None:
                 account = await self._accounts_repository.get_by_id(account_id)
@@ -1195,65 +1238,31 @@ class AutomationsService:
             try:
                 attempt_count += 1
                 last_attempted_account_id = account_id
-                account = await self._auth_manager.ensure_fresh(account)
-                access_token = self._encryptor.decrypt(account.access_token_encrypted)
-                route = await _resolve_upstream_route_for_account(
-                    account,
-                    encryptor=self._encryptor,
-                )
-                ping_request = ResponsesCompactRequest(
-                    model=run_model,
-                    input=run_prompt,
-                    instructions="Automation ping",
-                    reasoning=ResponsesReasoning(effort=wire_reasoning_effort) if wire_reasoning_effort else None,
-                )
-                request_started_at = time.monotonic()
-                # C2-3 resilience toggles: background job, no request snapshot
-                # to inherit; take one so the breaker gate follows the dashboard.
-                bind_resilience_toggles(await get_settings_cache().get())
-                compact_response = await asyncio.wait_for(
-                    core_compact_responses(
+                async with asyncio.timeout_at(deadline):
+                    account = await self._auth_manager.ensure_fresh(account)
+                    access_token = self._encryptor.decrypt(account.access_token_encrypted)
+                    route = await _resolve_upstream_route_for_account(
+                        account,
+                        encryptor=self._encryptor,
+                    )
+                    ping_request = ResponsesCompactRequest(
+                        model=run_model,
+                        input=run_prompt,
+                        instructions="Automation ping",
+                        reasoning=ResponsesReasoning(effort=wire_reasoning_effort) if wire_reasoning_effort else None,
+                    )
+                    request_started_at = time.monotonic()
+                    # C2-3 resilience toggles: background job, no request snapshot
+                    # to inherit; take one so the breaker gate follows the dashboard.
+                    bind_resilience_toggles(await get_settings_cache().get())
+                    compact_response = await core_compact_responses(
                         ping_request,
                         headers={},
                         access_token=access_token,
                         account_id=_header_account_id(account.chatgpt_account_id),
                         route=route,
                         allow_direct_egress=route is None,
-                    ),
-                    timeout=_automation_compact_request_timeout_seconds(run),
-                )
-                latency_ms = _elapsed_ms(request_started_at)
-                request_id = _automation_request_id(getattr(compact_response, "id", None), run.id, attempt_count)
-                (
-                    input_tokens,
-                    output_tokens,
-                    cached_input_tokens,
-                    reasoning_tokens,
-                    service_tier,
-                ) = _extract_compact_usage_fields(compact_response)
-                await self._write_request_log(
-                    account_id=account.id,
-                    request_id=request_id,
-                    model=run_model,
-                    reasoning_effort=wire_reasoning_effort,
-                    latency_ms=latency_ms,
-                    status="success",
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cached_input_tokens=cached_input_tokens,
-                    reasoning_tokens=reasoning_tokens,
-                    service_tier=service_tier,
-                )
-                completed = await self._repository.complete_run(
-                    run.id,
-                    status=AUTOMATION_RUN_STATUS_PARTIAL if attempt_count > 1 else AUTOMATION_RUN_STATUS_SUCCESS,
-                    finished_at=utcnow(),
-                    account_id=account.id,
-                    error_code=None,
-                    error_message=None,
-                    attempt_count=attempt_count,
-                )
-                return self._to_run_data(completed)
+                    )
             except RefreshError as exc:
                 last_error_code = exc.code or "authentication_error"
                 last_error_message = exc.message
@@ -1294,8 +1303,44 @@ class AutomationsService:
                     )
                 continue
 
+            else:
+                latency_ms = _elapsed_ms(request_started_at)
+                request_id = _automation_request_id(getattr(compact_response, "id", None), run.id, attempt_count)
+                (
+                    input_tokens,
+                    output_tokens,
+                    cached_input_tokens,
+                    reasoning_tokens,
+                    service_tier,
+                ) = _extract_compact_usage_fields(compact_response)
+                await self._write_request_log(
+                    account_id=account.id,
+                    request_id=request_id,
+                    model=run_model,
+                    reasoning_effort=wire_reasoning_effort,
+                    latency_ms=latency_ms,
+                    status="success",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cached_input_tokens=cached_input_tokens,
+                    reasoning_tokens=reasoning_tokens,
+                    service_tier=service_tier,
+                )
+                completed = await self._repository.complete_run(
+                    run.id,
+                    expected_started_at=run.started_at,
+                    status=AUTOMATION_RUN_STATUS_PARTIAL if attempt_count > 1 else AUTOMATION_RUN_STATUS_SUCCESS,
+                    finished_at=utcnow(),
+                    account_id=account.id,
+                    error_code=None,
+                    error_message=None,
+                    attempt_count=attempt_count,
+                )
+                return self._to_run_data(completed)
+
         completed = await self._repository.complete_run(
             run.id,
+            expected_started_at=run.started_at,
             status=AUTOMATION_RUN_STATUS_FAILED,
             finished_at=utcnow(),
             account_id=last_attempted_account_id,

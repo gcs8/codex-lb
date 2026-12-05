@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from dataclasses import dataclass, field
 
 from app.core.retention.job import run_retention_pass
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +41,7 @@ class DataRetentionScheduler:
         if not self._task:
             return
         self._stop.set()
-        self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._task
+        await stop_task_after_grace(self._task)
         self._task = None
 
     async def _run_loop(self) -> None:

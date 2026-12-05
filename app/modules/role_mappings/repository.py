@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, false, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DashboardAuthProvider, DashboardRoleMapping
@@ -26,6 +26,18 @@ class RoleMappingsRepository:
         self._session = session
 
     # --- reads ---
+
+    async def lock_provider_rules(self, provider: str, provider_key: str) -> None:
+        """Serialize duplicate-value checks with creates and renames for this provider."""
+        if self._session.get_bind().dialect.name == "sqlite":
+            # Acquire the SQLite writer slot before reading sibling rules.
+            await self._session.execute(update(DashboardRoleMapping).where(false()).values(id=DashboardRoleMapping.id))
+            return
+        await self._session.execute(
+            select(DashboardAuthProvider.id)
+            .where(DashboardAuthProvider.kind == provider, DashboardAuthProvider.provider_key == provider_key)
+            .with_for_update()
+        )
 
     async def list_for_provider(self, provider: str, provider_key: str) -> Sequence[DashboardRoleMapping]:
         """The provider's rules, winner first."""

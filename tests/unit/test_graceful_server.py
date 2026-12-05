@@ -362,3 +362,20 @@ def test_signal_neutral_server_does_not_install_process_signal_handlers(
         pass
 
     assert installed_signals == []
+
+
+@pytest.mark.asyncio
+async def test_failed_fingerprint_check_closes_initialized_database(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import main
+
+    close = AsyncMock()
+    monkeypatch.setattr(main, "init_db", AsyncMock())
+    monkeypatch.setattr(main, "init_background_db", lambda: None)
+    monkeypatch.setattr(main, "verify_encryption_key_fingerprint", AsyncMock(side_effect=ValueError("fingerprint")))
+    monkeypatch.setattr(main, "close_db", close)
+    with pytest.raises(ValueError, match="fingerprint"):
+        async with main.lifespan(main.app):
+            pytest.fail("unexpected startup success")
+    close.assert_awaited_once()

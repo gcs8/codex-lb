@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, insert, literal, select, text, update
+from sqlalchemy import delete, func, insert, literal, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.utils.time import utcnow
 from app.db.models import AccountLimitWarmup
 from app.db.session import sqlite_writer_section
 
@@ -41,6 +42,20 @@ class LimitWarmupRepository:
         )
         result = await self._session.execute(stmt)
         return {entry.account_id: entry for entry in result.scalars().all()}
+
+    async def expire_pending_attempts(self, account_ids: list[str]) -> None:
+        # Includes time for queued probes, token refresh, and the 30s stream.
+        # Completion also checks attempted_at to fence reused row ids.
+        cutoff = utcnow() - timedelta(hours=1)
+        async with sqlite_writer_section():
+            await self._session.execute(
+                delete(AccountLimitWarmup).where(
+                    AccountLimitWarmup.account_id.in_(account_ids),
+                    AccountLimitWarmup.status == "pending",
+                    AccountLimitWarmup.attempted_at < cutoff,
+                )
+            )
+            await self._session.commit()
 
     async def has_attempt(self, account_id: str, window: str, reset_at: int, *, tolerance_seconds: int) -> bool:
         return bool(
@@ -146,6 +161,7 @@ class LimitWarmupRepository:
         self,
         attempt_id: int,
         *,
+        expected_attempted_at: datetime,
         status: str,
         completed_at: datetime,
         error_code: str | None = None,
@@ -153,7 +169,11 @@ class LimitWarmupRepository:
     ) -> AccountLimitWarmup | None:
         stmt = (
             update(AccountLimitWarmup)
-            .where(AccountLimitWarmup.id == attempt_id)
+            .where(
+                AccountLimitWarmup.id == attempt_id,
+                AccountLimitWarmup.attempted_at == expected_attempted_at,
+                AccountLimitWarmup.status == "pending",
+            )
             .values(
                 status=status,
                 completed_at=completed_at,

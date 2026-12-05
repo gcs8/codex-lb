@@ -157,6 +157,9 @@ class AutomationsRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    async def rollback(self) -> None:
+        await self._session.rollback()
+
     async def list_jobs(self) -> list[AutomationJobRecord]:
         result = await self._session.execute(
             select(AutomationJob)
@@ -794,6 +797,7 @@ class AutomationsRepository:
         self,
         run_id: str,
         *,
+        expected_started_at: datetime | None = None,
         status: str,
         finished_at: datetime,
         account_id: str | None,
@@ -801,18 +805,30 @@ class AutomationsRepository:
         error_message: str | None,
         attempt_count: int,
     ) -> AutomationRunRecord:
-        run = await self._session.get(AutomationRun, run_id)
-        if run is None:
+        stmt = update(AutomationRun).where(
+            AutomationRun.id == run_id, AutomationRun.status == "running", AutomationRun.finished_at.is_(None)
+        )
+        if expected_started_at is not None:
+            stmt = stmt.where(AutomationRun.started_at == expected_started_at)
+        try:
+            await self._session.execute(
+                stmt.values(
+                    status=status,
+                    finished_at=finished_at,
+                    account_id=account_id,
+                    error_code=error_code,
+                    error_message=error_message,
+                    attempt_count=attempt_count,
+                )
+            )
+            await self._session.commit()
+        except Exception:
+            await self._session.rollback()
+            raise
+        current = await self.get_run(run_id)
+        if current is None:
             raise LookupError(f"Automation run not found: {run_id}")
-        run.status = status
-        run.finished_at = finished_at
-        run.account_id = account_id
-        run.error_code = error_code
-        run.error_message = error_message
-        run.attempt_count = attempt_count
-        await self._session.commit()
-        await self._session.refresh(run)
-        return self._run_from_model(run)
+        return current
 
     async def list_runs(self, job_id: str, *, limit: int) -> list[AutomationRunRecord]:
         result = await self._session.execute(
@@ -843,6 +859,7 @@ class AutomationsRepository:
             select(AutomationRun, AutomationJob.name, AutomationJob.model, AutomationJob.reasoning_effort)
             .join(AutomationJob, AutomationJob.id == AutomationRun.job_id)
             .where(AutomationRun.id == run_id)
+            .execution_options(populate_existing=True)
             .limit(1)
         )
         row = result.one_or_none()

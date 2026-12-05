@@ -14,7 +14,12 @@ import time
 import pytest
 
 from app.core import shutdown as shutdown_module
+from app.core.auth.guardian import build_auth_guardian_scheduler
+from app.core.retention.scheduler import build_data_retention_scheduler
 from app.core.scheduling import task_shutdown
+from app.core.usage.refresh_scheduler import build_usage_refresh_scheduler
+from app.core.usage.reset_credits_refresh_scheduler import build_rate_limit_reset_credits_scheduler
+from app.modules.automations.scheduler import build_automations_scheduler
 
 
 @pytest.mark.asyncio
@@ -212,3 +217,37 @@ async def test_promptly_cancelled_task_is_finished_when_stop_returns_with_no_dra
 
     assert task.done()
     assert cleaned_up.is_set()
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        build_auth_guardian_scheduler,
+        build_data_retention_scheduler,
+        build_usage_refresh_scheduler,
+        build_rate_limit_reset_credits_scheduler,
+        build_automations_scheduler,
+    ],
+)
+@pytest.mark.asyncio
+async def test_scheduler_stop_tracks_worker_until_cleanup_finishes(build, monkeypatch):
+    monkeypatch.setattr(task_shutdown, "DATABASE_TASK_STOP_GRACE_SECONDS", 0.02)
+    release = asyncio.Event()
+
+    async def worker():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    scheduler = build()
+    task = asyncio.create_task(worker())
+    scheduler._task = task
+    await asyncio.sleep(0)
+    try:
+        async with asyncio.timeout(1):
+            await scheduler.stop()
+        assert task in task_shutdown.undrained_tasks()
+    finally:
+        release.set()
+        await task

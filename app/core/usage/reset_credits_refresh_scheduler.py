@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import logging
 import random
@@ -20,6 +19,7 @@ from app.core.clients.rate_limit_reset_credits import (
 )
 from app.core.config.background_jobs import background_job_enabled, resolve_background_job_toggle
 from app.core.crypto import TokenEncryptor
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError
 from app.db.models import Account, AccountStatus
 from app.db.session import detach_session_objects, get_background_session
@@ -111,9 +111,7 @@ class RateLimitResetCreditsRefreshScheduler:
         if not self._task:
             return
         self._stop.set()
-        self._task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await self._task
+        await stop_task_after_grace(self._task)
         self._task = None
 
     def _startup_delay_seconds(self) -> float:

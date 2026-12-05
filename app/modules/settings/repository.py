@@ -28,6 +28,10 @@ class SettingsRepository:
 
         return await DashboardUsersRepository(self._session).list_active_local_password_users()
 
+    async def actor_has_totp(self, user_id: str) -> bool:
+        user = await DashboardUsersRepository(self._session).get_by_id(user_id)
+        return user is not None and user.status == "active" and user.totp_secret_encrypted is not None
+
     async def acquire_account_write_intent(self) -> None:
         """Serialise this settings write against the account mutations it depends on.
 

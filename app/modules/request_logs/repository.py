@@ -1513,6 +1513,8 @@ class RequestLogsRepository:
         models: list[str] | None = None,
         reasoning_efforts: list[str] | None = None,
     ) -> tuple[list[str], list[tuple[str, str | None]], list[str], list[tuple[str, str | None]]]:
+        since = _naive_utc(since) if since is not None else None
+        until = _naive_utc(until) if until is not None else None
         filters = self._build_filters(
             since=since,
             until=until,

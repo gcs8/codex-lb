@@ -22,6 +22,8 @@ from app.core.upstream_proxy import resolve_upstream_route
 from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountStatus, DashboardSettings, QuotaPlannerDecision
+from app.modules.accounts.auth_manager import AuthManager
+from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.api_keys.repository import ApiKeysRepository
 from app.modules.api_keys.service import (
@@ -135,6 +137,15 @@ class QuotaWarmupService:
                 reason=decision.reason or f"decision_{decision.status}",
                 executed_at=decision.executed_at,
             )
+        if decision.status == "executing":
+            replay = await self._reconcile_existing_warmup_request(
+                decision_id=decision.id,
+                request_id=_warmup_request_id(decision.id),
+                claim_executed_at=decision.executed_at,
+                claim_lease_expires_at=decision.lease_expires_at,
+            )
+            if replay is not None:
+                return replay
         allowed, reason = await self._execution_gate(
             settings=settings,
             account=account,
@@ -259,8 +270,9 @@ class QuotaWarmupService:
                     fallback_reason=reason,
                 )
 
+        decision_id = decision.id
         started = time.monotonic()
-        reservation_finalized = False
+        probe_succeeded = False
         try:
             # The probe must run under the same effective stream budget the
             # claim lease floors at (``_warmup_claim_ttl_seconds``); otherwise a
@@ -274,6 +286,7 @@ class QuotaWarmupService:
                     model=resolved_model,
                     request_id=request_id,
                 )
+            probe_succeeded = True
             if reservation_id is not None:
                 settlement_cancellation = await _await_cleanup_deferring_cancellation(
                     self._api_keys.finalize_usage_reservation(
@@ -284,7 +297,6 @@ class QuotaWarmupService:
                         cached_input_tokens=usage.cached_input_tokens,
                     )
                 )
-                reservation_finalized = True
                 if settlement_cancellation is not None:
                     raise settlement_cancellation
             await self._request_logs.add_log(
@@ -309,7 +321,7 @@ class QuotaWarmupService:
                 confidence="observed",
             )
             row = await self._planner.update_decision_status(
-                decision.id,
+                decision_id,
                 status="executed",
                 reason="warmup_executed",
                 executed_at=utcnow(),
@@ -318,31 +330,34 @@ class QuotaWarmupService:
                 expected_lease_expires_at=claim_lease_expires_at,
             )
             return await self._result_from_update_or_current(
-                decision_id=decision.id,
+                decision_id=decision_id,
                 row=row,
                 fallback_status="executed",
                 fallback_reason="warmup_executed",
                 request_id=request_id,
             )
         except asyncio.CancelledError:
-            if reservation_id is not None and not reservation_finalized:
-                await self._api_keys.fail_usage_reservation(
-                    reservation_id,
-                    model=resolved_model,
-                    input_tokens=0,
-                    output_tokens=0,
-                    cached_input_tokens=0,
+            if reservation_id is not None and not probe_succeeded:
+                cancellation = await _await_cleanup_deferring_cancellation(
+                    self._api_keys.fail_usage_reservation(
+                        reservation_id, model=resolved_model, input_tokens=0, output_tokens=0, cached_input_tokens=0
+                    )
                 )
+                if cancellation is not None:
+                    raise cancellation
             raise
         except Exception as exc:
+            if probe_succeeded:
+                await self._session.rollback()
+                raise
             if reservation_id is not None:
-                await self._api_keys.fail_usage_reservation(
-                    reservation_id,
-                    model=resolved_model,
-                    input_tokens=0,
-                    output_tokens=0,
-                    cached_input_tokens=0,
+                cancellation = await _await_cleanup_deferring_cancellation(
+                    self._api_keys.fail_usage_reservation(
+                        reservation_id, model=resolved_model, input_tokens=0, output_tokens=0, cached_input_tokens=0
+                    )
                 )
+                if cancellation is not None:
+                    raise cancellation
             await self._request_logs.add_log(
                 account_id=account_id,
                 api_key_id=api_key_id,
@@ -364,7 +379,7 @@ class QuotaWarmupService:
                 confidence="failed",
             )
             row = await self._planner.update_decision_status(
-                decision.id,
+                decision_id,
                 status="failed",
                 reason=f"warmup_failed:{type(exc).__name__}",
                 executed_at=utcnow(),
@@ -373,7 +388,7 @@ class QuotaWarmupService:
                 expected_lease_expires_at=claim_lease_expires_at,
             )
             return await self._result_from_update_or_current(
-                decision_id=decision.id,
+                decision_id=decision_id,
                 row=row,
                 fallback_status="failed",
                 fallback_reason=f"warmup_failed:{type(exc).__name__}",
@@ -388,10 +403,12 @@ class QuotaWarmupService:
         source: str,
         confidence: str,
     ) -> None:
+        account_id = account.id
         try:
             await self._record_warmup_effect(account, model, source=source, confidence=confidence)
         except Exception:
-            logger.exception("Failed to record quota warmup effect", extra={"account_id": account.id, "model": model})
+            await self._session.rollback()
+            logger.exception("Failed to record quota warmup effect", extra={"account_id": account_id, "model": model})
 
     async def _resolve_refused_claim(
         self,
@@ -471,8 +488,8 @@ class QuotaWarmupService:
         *,
         decision_id: str,
         request_id: str,
-        claim_executed_at: datetime,
-        claim_lease_expires_at: datetime,
+        claim_executed_at: datetime | None,
+        claim_lease_expires_at: datetime | None,
     ) -> WarmupExecutionResult | None:
         existing = await self._request_logs.latest_successful_log_for_request_id(
             request_id,
@@ -600,6 +617,7 @@ class QuotaWarmupService:
             }
         )
         headers = {"x-request-id": request_id, "user-agent": "codex-lb-quota-planner"}
+        account = await AuthManager(BackgroundAccountsRepository()).ensure_fresh(account)
         access_token = self._encryptor.decrypt(account.access_token_encrypted)
         upstream_account_id = account.chatgpt_account_id
         usage = WarmupUsage(input_tokens=0, output_tokens=0, cached_input_tokens=0, reasoning_tokens=None)

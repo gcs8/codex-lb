@@ -15,7 +15,7 @@ from app.core.shutdown import DRAIN_DEADLINE_HEADER
 from app.core.socket_peer import raw_socket_peer_host
 from app.core.utils.time import utcnow
 from app.db.models import BridgeRingMember
-from app.db.session import get_session
+from app.db.session import get_background_session
 from app.modules.health.schemas import BridgeRingInfo, HealthCheckResponse, HealthResponse
 from app.modules.proxy.ring_membership import RING_STALE_THRESHOLD_SECONDS
 
@@ -58,39 +58,17 @@ async def health_ready() -> HealthCheckResponse:
         raise HTTPException(status_code=503, detail="Service is draining")
 
     try:
-        async for session in get_session():
-            try:
-                await session.execute(text("SELECT 1"))
-                checks = {"database": "ok"}
-                status = "ok"
-
-                # Upstream health (degradation flag, circuit breaker) is NOT
-                # checked here — only infrastructure readiness matters.
-                # Mixing upstream state into readiness causes permanent
-                # pod eviction after transient upstream failures.
-
-                bridge_ring = await _get_bridge_ring_info(session)
-                failure_detail = _bridge_readiness_failure_detail(bridge_ring)
-                if failure_detail is not None:
-                    raise HTTPException(status_code=503, detail=failure_detail)
-
-                return HealthCheckResponse(status=status, checks=checks, bridge_ring=bridge_ring)
-            except HTTPException:
-                raise
-            except Exception:
-                raise HTTPException(
-                    status_code=503,
-                    detail="Service unavailable",
-                )
+        async with get_background_session() as session:
+            await session.execute(text("SELECT 1"))
+            bridge_ring = await _get_bridge_ring_info(session)
+            failure_detail = _bridge_readiness_failure_detail(bridge_ring)
+            if failure_detail is not None:
+                raise HTTPException(status_code=503, detail=failure_detail)
+            return HealthCheckResponse(status="ok", checks={"database": "ok"}, bridge_ring=bridge_ring)
     except HTTPException:
         raise
-    except Exception:
-        raise HTTPException(
-            status_code=503,
-            detail="Service unavailable",
-        )
-
-    raise HTTPException(status_code=503, detail="Service unavailable")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Service unavailable") from exc
 
 
 @router.post("/internal/drain/start", include_in_schema=False)

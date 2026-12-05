@@ -22,6 +22,7 @@ from app.core.balancer import (
 from app.core.clients.usage import UsageFetchError, fetch_usage
 from app.core.crypto import TokenEncryptor
 from app.core.plan_types import ACCOUNT_PLAN_TYPES, coerce_account_plan_type, normalize_account_plan_type
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError, resolve_upstream_route
 from app.core.usage.models import AdditionalRateLimitPayload, UsagePayload, UsageWindow
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
@@ -41,7 +42,7 @@ from app.modules.usage.plan_downgrade_observations import (
     credential_fingerprint,
     get_plan_downgrade_observation_store,
 )
-from app.modules.usage.repository import AdditionalUsageRepository, UsageWindowWrite
+from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository, UsageWindowWrite
 
 logger = logging.getLogger(__name__)
 
@@ -254,8 +255,7 @@ class _UsageRefreshSingleflight:
             task.cancel()
         if not tasks:
             return
-        with contextlib.suppress(BaseException):
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(stop_task_after_grace(task) for task in tasks), return_exceptions=True)
 
 
 _USAGE_REFRESH_SINGLEFLIGHT = _UsageRefreshSingleflight()
@@ -296,9 +296,9 @@ class UsageUpdater:
     ) -> bool:
         """Refresh usage for all accounts. Returns True if usage rows were written.
 
-        ``own_singleflight_sessions`` makes each detached singleflight refresh
-        acquire and release its own DB session instead of using this updater's
-        caller-bound repositories. ``join_existing`` controls whether a caller
+        Database-backed refreshes always use independently owned sessions.
+        ``own_singleflight_sessions`` selects the background refresh lane.
+        ``join_existing`` controls whether a caller
         joins an in-flight refresh for the same key (deduplication) or waits
         and forces a fresh one; it defaults to the historical coupling
         ``not own_singleflight_sessions`` so existing callers keep their
@@ -347,16 +347,14 @@ class UsageUpdater:
                     ):
                         _last_successful_refresh[account.id] = additional_fresh_at
                         continue
-            # NOTE: AsyncSession is not safe for concurrent use. Run sequentially
-            # within the request-scoped session to avoid PK collisions and
-            # flush-time warnings (SAWarning: Session.add during flush).
             try:
-                if own_singleflight_sessions:
+                if own_singleflight_sessions or isinstance(self._usage_repo, UsageRepository):
 
                     async def refresh_factory(account_id: str = account.id) -> AccountRefreshResult:
                         return await self._refresh_account_if_stale_with_owned_session(
                             account_id,
                             interval_seconds=interval,
+                            allow_paused=not own_singleflight_sessions,
                         )
 
                 else:
@@ -416,14 +414,25 @@ class UsageUpdater:
         """Refresh one account and expose whether the upstream fetch completed."""
         if account.status in (AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED):
             return AccountRefreshResult(usage_written=False, fetch_succeeded=False)
+        account_id = account.id
+
+        async def refresh() -> AccountRefreshResult:
+            updater, current = self, account
+            if isinstance(self._usage_repo, UsageRepository):
+                loaded = await self._load_owned_session_updater(
+                    account_id, allow_paused=True, include_additional=self._additional_usage_repo is not None
+                )
+                if loaded is None:
+                    return AccountRefreshResult(usage_written=False, fetch_succeeded=False)
+                updater, current = loaded
+            return await updater._refresh_account(
+                current, usage_account_id=current.chatgpt_account_id, access_token_override=access_token_override
+            )
+
         try:
             result = await _USAGE_REFRESH_SINGLEFLIGHT.run(
-                account.id,
-                lambda: self._refresh_account(
-                    account,
-                    usage_account_id=account.chatgpt_account_id,
-                    access_token_override=access_token_override,
-                ),
+                account_id,
+                refresh,
                 join_existing=False,
             )
             await self._sync_account_from_repo(account)
@@ -493,11 +502,11 @@ class UsageUpdater:
             return False
         latest_at = await self._additional_usage_repo.latest_recorded_at_for_account(account_id)
         if latest_at is None:
-            # No additional rows ever fetched: live rows alone must not
-            # suppress the fetch, or a first gated-model use would never be
-            # discovered. Non-gated accounts simply keep the pre-live poll
-            # cadence.
-            return True
+            # Main rows can originate from live traffic. Only a successful poll
+            # establishes that the upstream returned no additional limits.
+            latest_at = _last_successful_refresh.get(account_id)
+            if latest_at is None:
+                return True
         return (now - latest_at).total_seconds() >= interval_seconds
 
     async def _freshness_usage_entry(self, account: Account, latest: UsageHistory | None) -> UsageHistory | None:
@@ -548,7 +557,9 @@ class UsageUpdater:
         return not await self._additional_usage_is_stale(account.id, now=now, interval_seconds=interval_seconds)
 
     @staticmethod
-    async def _load_owned_session_updater(account_id: str) -> tuple[UsageUpdater, Account] | None:
+    async def _load_owned_session_updater(
+        account_id: str, *, allow_paused: bool = False, include_additional: bool = True
+    ) -> tuple[UsageUpdater, Account] | None:
         """Load a fresh eligible row for ``account_id`` with repositories that own their sessions."""
 
         @contextlib.asynccontextmanager
@@ -559,12 +570,14 @@ class UsageUpdater:
         account = await accounts_repo.get_by_id(account_id)
         if account is None:
             return None
-        if account.status in (AccountStatus.PAUSED, AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED):
+        if account.status in (AccountStatus.REAUTH_REQUIRED, AccountStatus.DEACTIVATED) or (
+            account.status == AccountStatus.PAUSED and not allow_paused
+        ):
             return None
         updater = UsageUpdater(
             BackgroundUsageRepository(),
             accounts_repo,
-            BackgroundAdditionalUsageRepository(),
+            BackgroundAdditionalUsageRepository() if include_additional else None,
             auth_manager=AuthManager(accounts_repo, refresh_repo_factory=refresh_repo_factory),
         )
         return updater, account
@@ -574,8 +587,13 @@ class UsageUpdater:
         account_id: str,
         *,
         interval_seconds: int,
+        allow_paused: bool = False,
     ) -> AccountRefreshResult:
-        loaded = await self._load_owned_session_updater(account_id)
+        loaded = await self._load_owned_session_updater(
+            account_id,
+            allow_paused=allow_paused,
+            include_additional=not allow_paused or self._additional_usage_repo is not None,
+        )
         if loaded is None:
             return AccountRefreshResult(usage_written=False, fetch_succeeded=False)
         updater, account = loaded
@@ -988,7 +1006,7 @@ async def _run_requested_refresh(account_id: str) -> None:
     try:
         # Two singleflight lanes exist per account: the scheduler (and
         # ``force_refresh``) run on the bare ``account_id`` key with
-        # caller-bound sessions, while the rate-limit payload and fleet paths
+        # the historical scheduler key, while the rate-limit payload and fleet paths
         # run on the owned-session key. A request must not add a third
         # concurrent fetch, so it joins a scheduler refresh already in flight
         # and otherwise runs on the owned-session key, where ``join_existing``

@@ -603,7 +603,7 @@ async def test_automations_run_now_times_out_hung_compact_ping(async_client, mon
     compact_call_started = asyncio.Event()
     compact_call_cancelled = asyncio.Event()
 
-    monkeypatch.setenv("CODEX_LB_COMPACT_REQUEST_BUDGET_SECONDS", "0.01")
+    monkeypatch.setenv("CODEX_LB_COMPACT_REQUEST_BUDGET_SECONDS", "0.25")
     get_settings.cache_clear()
 
     async def _hung_compact(*_args, **_kwargs):
@@ -614,6 +614,10 @@ async def test_automations_run_now_times_out_hung_compact_ping(async_client, mon
             compact_call_cancelled.set()
             raise
 
+    async def direct_route(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("app.modules.automations.service._resolve_upstream_route_for_account", direct_route)
     monkeypatch.setattr("app.modules.automations.service.core_compact_responses", _hung_compact)
 
     create_response = await async_client.post(
@@ -635,7 +639,15 @@ async def test_automations_run_now_times_out_hung_compact_ping(async_client, mon
     assert create_response.status_code == 200
     automation_id = create_response.json()["id"]
 
-    run_response = await asyncio.wait_for(async_client.post(f"/api/automations/{automation_id}/run-now"), timeout=1.0)
+    task = asyncio.create_task(async_client.post(f"/api/automations/{automation_id}/run-now"))
+    try:
+        await asyncio.wait_for(compact_call_started.wait(), timeout=10)
+        await asyncio.wait_for(compact_call_cancelled.wait(), timeout=1.0)
+        run_response = await asyncio.wait_for(task, timeout=10)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     assert run_response.status_code == 202
     run_payload = run_response.json()
     assert run_payload["status"] == "failed"
@@ -673,6 +685,7 @@ async def test_automations_api_rejects_all_accounts_mode_without_accounts(async_
     ("schedule_patch", "expected_code"),
     [
         ({"time": "5:00"}, "invalid_schedule_time"),
+        ({"timezone": "../invalid"}, "invalid_schedule_timezone"),
         ({"thresholdMinutes": 241}, "invalid_schedule_threshold"),
     ],
 )
@@ -4294,9 +4307,11 @@ async def test_automations_manual_cycle_skips_deleted_pending_placeholder(async_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
 async def test_automations_manual_cycle_does_not_skip_stale_claimed_run_when_account_becomes_ineligible(
     async_client,
     monkeypatch,
+    deleted,
 ):
     accounts = await _create_accounts("auto-manual-stale-claimed-a")
     now = utcnow().replace(second=0, microsecond=0)
@@ -4350,8 +4365,21 @@ async def test_automations_manual_cycle_does_not_skip_stale_claimed_run_when_acc
             account_id=accounts[0].id,
         )
         assert run is not None
-        quota_updated = await accounts_repository.update_status(accounts[0].id, AccountStatus.QUOTA_EXCEEDED)
-        assert quota_updated is True
+        late = await automations_repository.complete_run(
+            run.id,
+            expected_started_at=scheduled_for,
+            finished_at=now,
+            status="success",
+            account_id=accounts[0].id,
+            error_code=None,
+            error_message=None,
+            attempt_count=1,
+        )
+        assert late.status == "running"
+        if deleted:
+            assert await accounts_repository.delete(accounts[0].id)
+        else:
+            assert await accounts_repository.update_status(accounts[0].id, AccountStatus.QUOTA_EXCEEDED)
 
         executed = await service.run_due_jobs(now_utc=now)
         stored_run = await automations_repository.get_run(run.id)
@@ -4360,8 +4388,9 @@ async def test_automations_manual_cycle_does_not_skip_stale_claimed_run_when_acc
     assert executed == 0
     assert called_chatgpt_account_ids == []
     assert stored_run is not None
-    assert stored_run.status == "running"
-    assert stored_run.account_id == accounts[0].id
+    assert stored_run.status == "failed"
+    assert stored_run.error_code == "no_available_accounts"
+    assert stored_run.account_id == (None if deleted else accounts[0].id)
     assert stored_run.started_at == claimed_started_at
     assert stored_cycle is not None
     assert [entry.account_id for entry in stored_cycle.accounts] == [accounts[0].id]
@@ -6163,3 +6192,112 @@ async def test_list_due_manual_runs_limit_counts_only_eligible_rows(db_setup):
             now_utc=scheduled_for + timedelta(seconds=700), limit=1
         )
         assert [due_run.id for due_run in past_window] == [in_flight.id]
+
+
+@pytest.mark.asyncio
+async def test_scheduler_rolls_back_failed_cycle_and_dispatches_next(db_setup, monkeypatch):
+    (account,) = await _create_accounts("cycle-rollback")
+    now = utcnow()
+    async with SessionLocal() as session:
+        repo = AutomationsRepository(session)
+        job = await repo.create_job(
+            name="Cycle rollback",
+            enabled=False,
+            schedule_type="daily",
+            schedule_time="05:00",
+            schedule_timezone="UTC",
+            schedule_days=["mon"],
+            schedule_threshold_minutes=0,
+            include_paused_accounts=False,
+            model="warmup",
+            reasoning_effort=None,
+            prompt="ping",
+            account_ids=[account.id],
+        )
+        for day in [2, 1]:
+            due = now - timedelta(days=day)
+            await repo.create_run_cycle(
+                cycle_key=_scheduled_cycle_key(job.id, due),
+                job_id=job.id,
+                trigger="scheduled",
+                cycle_expected_accounts=1,
+                cycle_window_end=due,
+                accounts=[(account.id, due)],
+                include_paused_accounts=False,
+            )
+        service = AutomationsService(repo, AccountsRepository(session), RequestLogsRepository(session))
+        original = service._run_due_scheduled_cycle
+        calls = []
+
+        async def run_cycle(**kwargs):
+            calls.append(kwargs["cycle"].cycle_key)
+            if len(calls) == 1:
+                await session.execute(update(AutomationJob).where(AutomationJob.id == job.id).values(name=None))
+            return await original(**kwargs)
+
+        async def compact(*args, **kwargs):
+            return SimpleNamespace()
+
+        monkeypatch.setattr(service, "_run_due_scheduled_cycle", run_cycle)
+        monkeypatch.setattr("app.modules.automations.service.core_compact_responses", compact)
+        assert await service.run_due_jobs(now_utc=now) == 1
+        assert len(set(calls)) == 2
+        runs = await repo.list_runs(job.id, limit=2)
+        assert [run.status for run in runs] == ["success"]
+
+
+@pytest.mark.asyncio
+async def test_retrying_automation_uses_original_attempt_deadline(db_setup, monkeypatch):
+    accounts = await _create_accounts("shared-budget-a", "shared-budget-b")
+    async with SessionLocal() as session:
+        repo = AutomationsRepository(session)
+        job = await repo.create_job(
+            name="Shared budget",
+            enabled=False,
+            schedule_type="daily",
+            schedule_timezone="UTC",
+            schedule_time="05:00",
+            schedule_days=["mon"],
+            schedule_threshold_minutes=0,
+            include_paused_accounts=False,
+            model="warmup",
+            reasoning_effort=None,
+            prompt="ping",
+            account_ids=[account.id for account in accounts],
+        )
+        now = utcnow()
+        run = await repo.claim_run(
+            job_id=job.id,
+            trigger="manual",
+            slot_key="retry",
+            cycle_key="retry",
+            scheduled_for=now,
+            started_at=now,
+            cycle_expected_accounts=2,
+            cycle_window_end=now,
+        )
+        assert run is not None
+        deadline_scopes = []
+        original_timeout = asyncio.timeout_at
+
+        def timeout_at(when):
+            scope = original_timeout(when)
+            deadline_scopes.append(scope)
+            return scope
+
+        attempts = []
+
+        async def compact(*args, **kwargs):
+            attempts.append(kwargs["account_id"])
+            if len(attempts) == 1:
+                raise ProxyResponseError(429, openai_error("usage_limit_reached", "Limit reached"))
+            return SimpleNamespace()
+
+        monkeypatch.setattr(asyncio, "timeout_at", timeout_at)
+        monkeypatch.setattr("app.modules.automations.service.core_compact_responses", compact)
+        service = AutomationsService(repo, AccountsRepository(session), RequestLogsRepository(session))
+        result = await service._execute_claimed_run(job, run)
+        assert result.status == "partial"
+        assert attempts == [account.chatgpt_account_id for account in accounts]
+        deadlines = [scope.when() for scope in deadline_scopes]
+        assert len(deadlines) == 2 and deadlines[0] == deadlines[1]

@@ -348,3 +348,13 @@ def test_is_reclaimable_running_claim_judges_each_run_by_its_own_pinned_window()
         now_utc=started_at + timedelta(seconds=631),
         fallback_budget_seconds=600.0,
     )
+
+
+def test_schedule_refuses_invalid_zone_key_and_recovers_server_default(monkeypatch):
+    from app.modules.automations.service import resolve_schedule_timezone_name
+
+    with pytest.raises(AutomationValidationError) as error:
+        validate_timezone("/UTC")
+    assert error.value.code == "invalid_schedule_timezone"
+    monkeypatch.setenv("TZ", "/UTC")
+    assert resolve_schedule_timezone_name("server_default")

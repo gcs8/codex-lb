@@ -130,6 +130,7 @@ class FakeWarmupRepo:
         self,
         attempt_id: int,
         *,
+        expected_attempted_at: datetime,
         status: str,
         completed_at,
         error_code: str | None = None,
@@ -162,6 +163,7 @@ class FailingCompletionWarmupRepo(FakeWarmupRepo):
         self,
         attempt_id: int,
         *,
+        expected_attempted_at: datetime,
         status: str,
         completed_at,
         error_code: str | None = None,
@@ -172,6 +174,7 @@ class FailingCompletionWarmupRepo(FakeWarmupRepo):
             raise RuntimeError("completion failed")
         return await super().complete_attempt(
             attempt_id,
+            expected_attempted_at=expected_attempted_at,
             status=status,
             completed_at=completed_at,
             error_code=error_code,
@@ -2278,3 +2281,39 @@ async def test_recent_attempt_cooldown_does_not_block_distinct_reset() -> None:
 
     assert sender.calls == [(account.id, "gpt-5.1-codex-mini")]
     assert [(row.reset_at, row.status) for row in repo.rows] == [(1000, "failed"), (3000, "succeeded")]
+
+
+@pytest.mark.asyncio
+async def test_bound_warmup_route_resolution_excludes_concurrent_auth(monkeypatch):
+    account = _account()
+    sender = StreamingLimitWarmupSender(cast(Any, _WarmupAccountsRepo()))
+    routing = asyncio.Event()
+    release = asyncio.Event()
+    auth_calls = []
+
+    async def fresh(target):
+        auth_calls.append(target.id)
+        return target
+
+    async def route(*args, **kwargs):
+        routing.set()
+        await release.wait()
+        return None
+
+    async def stream(*args, **kwargs):
+        yield 'data: {"type":"response.completed","response":{"id":"done"}}\n\n'
+
+    monkeypatch.setattr(sender, "_ensure_fresh", fresh)
+    monkeypatch.setattr(sender._encryptor, "decrypt", lambda value: "access")
+    monkeypatch.setattr(limit_warmup_service, "resolve_upstream_route", route)
+    monkeypatch.setattr(limit_warmup_service, "stream_responses", stream)
+    first = asyncio.create_task(sender.send(account, model="warmup", prompt="ping"))
+    await asyncio.wait_for(routing.wait(), 2)
+    second = asyncio.create_task(sender.send(account, model="warmup", prompt="ping"))
+    try:
+        await asyncio.sleep(0)
+        assert auth_calls == [account.id]
+    finally:
+        release.set()
+        results = await asyncio.gather(first, second)
+    assert all(result.success for result in results)

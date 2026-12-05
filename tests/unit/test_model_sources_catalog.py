@@ -426,3 +426,15 @@ def test_declared_summaries_imply_the_chat_path_reasoning_opt_in() -> None:
     /v1/models, so declaring it alone must not leave the chat path stripping."""
     summaries_only = _reasoning_source(json.dumps({"supports_reasoning": True, "supports_reasoning_summaries": True}))
     assert source_model_supports_reasoning(summaries_only, "reasoning-model") is True
+
+
+@pytest.mark.parametrize("price", [float("nan"), float("inf"), 1e308])
+def test_unrepresentable_audio_price_is_unavailable(price):
+    from pydantic import ValidationError
+
+    from app.modules.model_sources.schemas import ModelSourceModelInput
+
+    assert source_model_audio_cost_usd(_audio_source(price), "whisper-large-v3", 120) is None
+    if price != 1e308:
+        with pytest.raises(ValidationError):
+            ModelSourceModelInput(model="audio", audio_per_minute=price)

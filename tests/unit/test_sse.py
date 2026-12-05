@@ -480,3 +480,28 @@ def test_sse_block_with_payload_agrees_with_full_parse(payload) -> None:
     block = sse_block_with_payload(plain, parse_sse_data_json(plain))
     assert parse_sse_data_json(block) == parse_sse_data_json(plain)
     assert extract_sse_data(block) == extract_sse_data(plain)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_source_close_finishes_cleanup():
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def source():
+        try:
+            yield "first"
+        finally:
+            closing.set()
+            await release.wait()
+            finished.set()
+
+    stream = inject_sse_keepalives(source(), 1)
+    assert await anext(stream) == "first"
+    task = asyncio.create_task(cast(Any, stream).aclose())
+    await asyncio.wait_for(closing.wait(), 1)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()

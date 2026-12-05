@@ -101,6 +101,7 @@ class LimitWarmupAttemptsRepository(Protocol):
         self,
         attempt_id: int,
         *,
+        expected_attempted_at: datetime,
         status: str,
         completed_at,
         error_code: str | None = None,
@@ -319,13 +320,14 @@ class StreamingLimitWarmupSender:
                     scope="account",
                     encryptor=self._encryptor,
                 )
-        return await resolve_upstream_route(
-            self._accounts_repo.session,
-            account_id=account.id,
-            operation="limit_warmup",
-            scope="account",
-            encryptor=self._encryptor,
-        )
+        async with self._auth_lock:
+            return await resolve_upstream_route(
+                self._accounts_repo.session,
+                account_id=account.id,
+                operation="limit_warmup",
+                scope="account",
+                encryptor=self._encryptor,
+            )
 
 
 class LimitWarmupService:
@@ -380,125 +382,130 @@ class LimitWarmupService:
         ]
         now = utcnow()
 
-        for account in accounts:
-            if not _account_is_safe_candidate(account):
-                continue
-            if not account.limit_warmup_enabled:
-                continue
-            latest_attempt = latest_attempts.get(account.id)
+        pending_send_tasks: set[asyncio.Task[LimitWarmupSendOutcome]] = set()
+        try:
+            for account in accounts:
+                if not _account_is_safe_candidate(account):
+                    continue
+                if not account.limit_warmup_enabled:
+                    continue
+                latest_attempt = latest_attempts.get(account.id)
 
-            windows_to_evaluate = list(selected_windows)
-            if usage_written and settings.limit_warmup_staggered_idle_enabled and "primary" not in windows_to_evaluate:
-                windows_to_evaluate.append("primary")
-            for window in windows_to_evaluate:
-                candidate = None
-                if window in selected_windows:
-                    candidate = _build_candidate(
-                        account=account,
-                        window=window,
-                        before_primary=before_primary,
-                        before_secondary=before_secondary,
-                        after_primary=after_primary,
-                        after_secondary=after_secondary,
-                        min_available_percent=settings.limit_warmup_min_available_percent,
-                        reset_evidence=reset_evidence,
-                    )
-                if usage_written and candidate is None and window == "secondary":
-                    candidate = _build_paid_to_free_transition_candidate(
-                        account=account,
-                        previous_plan_type=(previous_plan_types or {}).get(account.id),
-                        after_secondary=after_secondary,
-                        refresh_started_at=refresh_started_at,
-                        min_available_percent=settings.limit_warmup_min_available_percent,
-                    )
-                if usage_written and candidate is None and window == "secondary":
-                    candidate = _build_initial_free_quota_candidate(
-                        account=account,
-                        previous_plan_type=(previous_plan_types or {}).get(account.id),
-                        latest_attempt=latest_attempt,
-                        after_secondary=after_secondary,
-                        refresh_started_at=refresh_started_at,
-                    )
+                windows_to_evaluate = list(selected_windows)
                 if (
                     usage_written
-                    and candidate is None
-                    and _account_is_safe_candidate(account)
                     and settings.limit_warmup_staggered_idle_enabled
-                    and window == "primary"
+                    and "primary" not in windows_to_evaluate
                 ):
-                    candidate = _build_staggered_idle_candidate(
-                        account=account,
-                        accounts=staggered_accounts,
-                        now=now,
-                        after_primary=after_primary,
-                        refresh_started_at=refresh_started_at,
-                        usage_refresh_interval_seconds=usage_refresh_interval_seconds,
-                        idle_threshold_percent=settings.limit_warmup_idle_threshold_percent,
-                    )
-                if candidate is None:
-                    continue
-                if candidate.window == _IDLE_PRIMARY_WINDOW and _in_cooldown(
-                    latest_attempt,
-                    cooldown_seconds=settings.limit_warmup_cooldown_seconds,
-                ):
-                    continue
+                    windows_to_evaluate.append("primary")
+                for window in windows_to_evaluate:
+                    candidate = None
+                    if window in selected_windows:
+                        candidate = _build_candidate(
+                            account=account,
+                            window=window,
+                            before_primary=before_primary,
+                            before_secondary=before_secondary,
+                            after_primary=after_primary,
+                            after_secondary=after_secondary,
+                            min_available_percent=settings.limit_warmup_min_available_percent,
+                            reset_evidence=reset_evidence,
+                        )
+                    if usage_written and candidate is None and window == "secondary":
+                        candidate = _build_paid_to_free_transition_candidate(
+                            account=account,
+                            previous_plan_type=(previous_plan_types or {}).get(account.id),
+                            after_secondary=after_secondary,
+                            refresh_started_at=refresh_started_at,
+                            min_available_percent=settings.limit_warmup_min_available_percent,
+                        )
+                    if usage_written and candidate is None and window == "secondary":
+                        candidate = _build_initial_free_quota_candidate(
+                            account=account,
+                            previous_plan_type=(previous_plan_types or {}).get(account.id),
+                            latest_attempt=latest_attempt,
+                            after_secondary=after_secondary,
+                            refresh_started_at=refresh_started_at,
+                        )
+                    if (
+                        usage_written
+                        and candidate is None
+                        and _account_is_safe_candidate(account)
+                        and settings.limit_warmup_staggered_idle_enabled
+                        and window == "primary"
+                    ):
+                        candidate = _build_staggered_idle_candidate(
+                            account=account,
+                            accounts=staggered_accounts,
+                            now=now,
+                            after_primary=after_primary,
+                            refresh_started_at=refresh_started_at,
+                            usage_refresh_interval_seconds=usage_refresh_interval_seconds,
+                            idle_threshold_percent=settings.limit_warmup_idle_threshold_percent,
+                        )
+                    if candidate is None:
+                        continue
+                    if candidate.window == _IDLE_PRIMARY_WINDOW and _in_cooldown(
+                        latest_attempt,
+                        cooldown_seconds=settings.limit_warmup_cooldown_seconds,
+                    ):
+                        continue
 
-                model = self._resolve_model(settings.limit_warmup_model, account)
-                if model is None:
-                    skipped = await self._warmup_repo.try_create_attempt(
+                    model = self._resolve_model(settings.limit_warmup_model, account)
+                    if model is None:
+                        skipped = await self._warmup_repo.try_create_attempt(
+                            account_id=account.id,
+                            window=candidate.window,
+                            reset_at=candidate.reset_at,
+                            model="auto",
+                            attempted_at=utcnow(),
+                            reset_at_tolerance_seconds=_attempt_reset_at_tolerance(candidate),
+                            require_no_prior_attempt=candidate.require_no_prior_attempt,
+                        )
+                        if skipped is not None:
+                            completed = await self._warmup_repo.complete_attempt(
+                                skipped.id,
+                                expected_attempted_at=skipped.attempted_at,
+                                status="skipped",
+                                completed_at=utcnow(),
+                                error_code="model_unavailable",
+                                error_message="No eligible priced text model was available for warm-up",
+                            )
+                            latest_attempt = completed or skipped
+                            latest_attempts[account.id] = latest_attempt
+                        elif candidate.require_no_prior_attempt:
+                            break
+                        continue
+
+                    attempt = await self._warmup_repo.try_create_attempt(
                         account_id=account.id,
                         window=candidate.window,
                         reset_at=candidate.reset_at,
-                        model="auto",
+                        model=model,
                         attempted_at=utcnow(),
                         reset_at_tolerance_seconds=_attempt_reset_at_tolerance(candidate),
                         require_no_prior_attempt=candidate.require_no_prior_attempt,
                     )
-                    if skipped is not None:
-                        completed = await self._warmup_repo.complete_attempt(
-                            skipped.id,
-                            status="skipped",
-                            completed_at=utcnow(),
-                            error_code="model_unavailable",
-                            error_message="No eligible priced text model was available for warm-up",
-                        )
-                        latest_attempt = completed or skipped
-                        latest_attempts[account.id] = latest_attempt
-                    elif candidate.require_no_prior_attempt:
-                        break
-                    continue
+                    if attempt is None:
+                        if candidate.require_no_prior_attempt:
+                            break
+                        continue
+                    latest_attempt = attempt
+                    latest_attempts[account.id] = attempt
 
-                attempt = await self._warmup_repo.try_create_attempt(
-                    account_id=account.id,
-                    window=candidate.window,
-                    reset_at=candidate.reset_at,
-                    model=model,
-                    attempted_at=utcnow(),
-                    reset_at_tolerance_seconds=_attempt_reset_at_tolerance(candidate),
-                    require_no_prior_attempt=candidate.require_no_prior_attempt,
-                )
-                if attempt is None:
-                    if candidate.require_no_prior_attempt:
-                        break
-                    continue
-                latest_attempt = attempt
-                latest_attempts[account.id] = attempt
-
-                send_task = asyncio.create_task(
-                    self._send_warmup(
-                        attempt,
-                        account=account,
-                        model=model,
-                        prompt=settings.limit_warmup_prompt,
-                        sender=sender,
-                        semaphore=send_semaphore,
-                    ),
-                    name=f"limit-warmup:{attempt.id}",
-                )
-                send_tasks[send_task] = attempt
-
-        pending_send_tasks = set(send_tasks)
-        try:
+                    send_task = asyncio.create_task(
+                        self._send_warmup(
+                            attempt,
+                            account=account,
+                            model=model,
+                            prompt=settings.limit_warmup_prompt,
+                            sender=sender,
+                            semaphore=send_semaphore,
+                        ),
+                        name=f"limit-warmup:{attempt.id}",
+                    )
+                    send_tasks[send_task] = attempt
+                    pending_send_tasks.add(send_task)
             while pending_send_tasks:
                 completed_send_tasks, pending_send_tasks = await asyncio.wait(
                     pending_send_tasks,
@@ -607,6 +614,7 @@ class LimitWarmupService:
         if outcome.result is None:
             return await self._warmup_repo.complete_attempt(
                 outcome.attempt.id,
+                expected_attempted_at=outcome.attempt.attempted_at,
                 status="failed",
                 completed_at=utcnow(),
                 error_code="warmup_send_failed",
@@ -625,6 +633,7 @@ class LimitWarmupService:
             error_code = "quota_still_exhausted"
         return await self._warmup_repo.complete_attempt(
             outcome.attempt.id,
+            expected_attempted_at=outcome.attempt.attempted_at,
             status=status,
             completed_at=utcnow(),
             error_code=error_code,
@@ -641,6 +650,7 @@ class LimitWarmupService:
         try:
             await self._warmup_repo.complete_attempt(
                 attempt.id,
+                expected_attempted_at=attempt.attempted_at,
                 status="failed",
                 completed_at=utcnow(),
                 error_code=error_code,

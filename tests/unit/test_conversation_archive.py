@@ -1056,3 +1056,27 @@ def test_upstream_client_call_sites_are_unchanged_and_do_not_read_the_toggle():
 
 
 # end M5 conversation archive
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_bytes", [True, False])
+async def test_archive_saturation_on_event_loop_returns_without_waiting(monkeypatch, tmp_path, full_bytes):
+    events = []
+    monkeypatch.setattr(conversation_archive, "_ensure_writer_thread", lambda: events.append("writer"))
+    monkeypatch.setattr(conversation_archive, "_WRITE_QUEUE_BYTES", 100 if full_bytes else 0)
+    monkeypatch.setattr(conversation_archive, "_archive_queue_max_bytes", lambda: 100)
+    monkeypatch.setattr(conversation_archive, "_reserve_archive_queue_bytes_blocking", lambda _: pytest.fail("waited"))
+    records = queue.Queue(maxsize=1)
+    records.put_nowait(None)
+    monkeypatch.setattr(conversation_archive, "_WRITE_QUEUE", records)
+    original_put = records.put
+
+    def put(item, block=True, timeout=None):
+        assert not block
+        original_put(item, block, timeout)
+
+    monkeypatch.setattr(records, "put", put)
+    conversation_archive._enqueue_record(tmp_path / "records.gz", {"payload": "next"})
+    assert events == ["writer"]
+    assert records.qsize() == 1
+    assert conversation_archive._WRITE_QUEUE_BYTES == (100 if full_bytes else 0)

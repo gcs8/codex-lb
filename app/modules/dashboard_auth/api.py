@@ -1314,6 +1314,7 @@ async def logout_dashboard(
     context.service.logout(session_id)
     response = JSONResponse(status_code=200, content={"status": "ok"})
     response.delete_cookie(key=DASHBOARD_SESSION_COOKIE, path="/")
+    response.delete_cookie(key=STEP_UP_COOKIE, path="/")
     # The pending screen's Logout is how a refused person leaves it, so the
     # refusal marker goes with the session; otherwise the screen comes back.
     clear_pending_marker(response)

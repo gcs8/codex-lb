@@ -7,6 +7,7 @@ order, and no rule handing out a role the caller could not hand out itself.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -655,3 +656,46 @@ async def test_reordering_preserves_relative_precedence_of_protected_rules(
     )
     assert response.status_code == 403 and _error(response) == "insufficient_delegation"
     assert await _priorities() == [("first", 3), ("middle", 2), ("last", 1)]
+
+
+@pytest.mark.asyncio
+async def test_enrolled_trusted_header_admin_can_enable_admin_totp(async_client, monkeypatch):
+    headers = await _admin(async_client, monkeypatch)
+    response = await async_client.put("/api/settings", headers=headers, json={"totpRequiredForAdminRole": True})
+    assert response.status_code == 200, response.text
+    assert response.json()["totpRequiredForAdminRole"] is True
+
+
+@pytest.mark.asyncio
+async def test_rule_rename_conflict_returns_conflict(async_client, monkeypatch):
+    headers = await _admin(async_client, monkeypatch)
+    await _create(async_client, headers, claimValue="staff")
+    editing = await _create(async_client, headers, claimValue="platform")
+    original = RoleMappingsRepository.commit
+
+    async def conflicting_commit(self):
+        # Exercise the database constraint and the repository's real rollback.
+        mapping = await self._session.get(DashboardRoleMapping, editing["id"])
+        mapping.priority = 2
+        await original(self)
+
+    monkeypatch.setattr(RoleMappingsRepository, "commit", conflicting_commit)
+    response = await async_client.patch(f"{MAPPINGS}/{editing['id']}", headers=headers, json={"claimValue": "ops"})
+    assert response.status_code == 409
+    assert _error(response) == "mapping_exists"
+    assert await _priorities() == [("staff", 2), ("platform", 1)]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_renames_preserve_one_rule_per_claim_value(async_client, monkeypatch):
+    headers = await _admin(async_client, monkeypatch)
+    first = await _create(async_client, headers, claimValue="staff")
+    second = await _create(async_client, headers, claimValue="platform")
+    responses = await asyncio.gather(
+        *(
+            async_client.patch(f"{MAPPINGS}/{row['id']}", headers=headers, json={"claimValue": "ops"})
+            for row in [first, second]
+        )
+    )
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert sum(value == "ops" for value, _ in await _priorities()) == 1

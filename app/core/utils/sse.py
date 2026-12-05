@@ -9,7 +9,11 @@ from typing import cast
 from app.core.errors import ResponseFailedEvent
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_dict
-from app.core.utils.shared_future import _await_task_deferring_cancellation, wait_on_shared_future
+from app.core.utils.shared_future import (
+    _await_cleanup_deferring_cancellation,
+    _await_task_deferring_cancellation,
+    wait_on_shared_future,
+)
 
 type JsonPayload = Mapping[str, JsonValue] | ResponseFailedEvent
 
@@ -116,12 +120,12 @@ async def inject_sse_keepalives(
                     pass
     finally:
         aclose = getattr(iterator, "aclose", None)
+        if aclose is None and iterator is not source:
+            aclose = getattr(source, "aclose", None)
         if aclose is not None:
-            await aclose()
-        elif iterator is not source:
-            source_aclose = getattr(source, "aclose", None)
-            if source_aclose is not None:
-                await source_aclose()
+            cancellation = await _await_cleanup_deferring_cancellation(aclose())
+            if cancellation is not None:
+                raise cancellation
 
 
 def format_sse_event(payload: JsonPayload) -> str:

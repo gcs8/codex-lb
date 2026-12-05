@@ -993,3 +993,31 @@ async def test_cancelled_lease_close_finishes_one_release() -> None:
         await closing
     await lease.close()
     assert managed.active_leases == 0
+
+
+@pytest.mark.asyncio
+async def test_nonstream_model_source_exit_finishes_release_when_cancelled(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    closing, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def close():
+        closing.set()
+        await release.wait()
+        finished.set()
+
+    lease = SimpleNamespace(client=SimpleNamespace(model_source_session=object()), close=close)
+    monkeypatch.setattr(http_module, "acquire_http_client", AsyncMock(return_value=lease))
+
+    async def exchange():
+        async with http_module.lease_model_source_session():
+            pass
+
+    task = asyncio.create_task(exchange())
+    await asyncio.wait_for(closing.wait(), 1)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()
