@@ -125,7 +125,7 @@ serviceAccount:
   name: ""
   # @param serviceAccount.annotations Annotations to add to the ServiceAccount
   annotations: {}
-  # @param serviceAccount.automount Disable service account token automounting
+  # @param serviceAccount.automount Mount the service account token in application pods
   automount: false
 
 # @section Application parameters
@@ -183,7 +183,7 @@ config:
 auth:
   # @param auth.existingSecret Name of existing Secret containing database-url and encryption-key
   existingSecret: ""
-  # @param auth.encryptionKey Fernet encryption key (auto-generated when empty and no existing Secret is used)
+  # @param auth.encryptionKey Persistent Fernet key for a chart-managed Secret (connected upgrades can reuse its current key)
   encryptionKey: ""
   secretKeys:
     # @param auth.secretKeys.databaseUrl Key in the Secret for the database URL
@@ -465,7 +465,7 @@ externalDatabase:
   database: codexlb
   # @param externalDatabase.user External database username
   user: codexlb
-  # @param externalDatabase.existingSecret Existing Secret with key "password" for the external database
+  # @param externalDatabase.existingSecret Existing Secret containing the full URL under auth.secretKeys.databaseUrl
   existingSecret: ""
 
 # @section Database initialization parameters

@@ -27,6 +27,7 @@ from app.db.session import _POSTGRES_POOLED_ENGINES_PER_WORKER
 pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_RENDER_KEY = "a" * 43 + "="
 _CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "codex-lb"
 _CHART_README = _CHART_DIR / "README.md"
 _SMOKE_SCRIPT = _REPO_ROOT / "scripts" / "helm-kind-smoke.sh"
@@ -61,7 +62,7 @@ def _ensure_chart_dependencies() -> None:
 def _helm_template(*args: str) -> str:
     _ensure_chart_dependencies()
     completed = subprocess.run(
-        ["helm", "template", "codex-lb", str(_CHART_DIR), *args],
+        ["helm", "template", "codex-lb", str(_CHART_DIR), "--set-string", f"auth.encryptionKey={_RENDER_KEY}", *args],
         cwd=_REPO_ROOT,
         check=True,
         capture_output=True,
@@ -73,7 +74,7 @@ def _helm_template(*args: str) -> str:
 def _helm_template_error(*args: str) -> str:
     _ensure_chart_dependencies()
     completed = subprocess.run(
-        ["helm", "template", "codex-lb", str(_CHART_DIR), *args],
+        ["helm", "template", "codex-lb", str(_CHART_DIR), "--set-string", f"auth.encryptionKey={_RENDER_KEY}", *args],
         cwd=_REPO_ROOT,
         check=False,
         capture_output=True,
@@ -113,6 +114,8 @@ def _helm_notes(*args: str) -> str:
                 "template",
                 "codex-lb",
                 str(chart_copy),
+                "--set-string",
+                f"auth.encryptionKey={_RENDER_KEY}",
                 "--show-only",
                 "templates/zz-rendered-notes.yaml",
                 *args,

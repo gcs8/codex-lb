@@ -65,8 +65,10 @@ def test_high_error_rate_alert_aggregates_request_series_before_division() -> No
 
     assert match is not None
     assert " ".join(match.group("expr").split()) == (
-        '( sum by (namespace, job) ( rate(codex_lb_requests_total{status=~"5.."}[5m]) )'
-        " / sum by (namespace, job) ( rate(codex_lb_requests_total[5m]) ) ) > 0.05"
+        "( sum by (namespace, job) ( "
+        'rate(codex_lb_requests_total{namespace="{{ .Release.Namespace }}",status=~"5.."}[5m]) )'
+        " / sum by (namespace, job) ( "
+        'rate(codex_lb_requests_total{namespace="{{ .Release.Namespace }}"}[5m]) ) ) > 0.05'
     )
 
 
@@ -119,5 +121,5 @@ def test_high_latency_quantile_aggregates_bucket_series_by_scope_and_le() -> Non
     assert match is not None
     assert " ".join(match.group("expr").split()) == (
         "histogram_quantile(0.99, sum by (namespace, job, le) ("
-        " rate(codex_lb_request_duration_seconds_bucket[5m]) ) ) > 10"
+        ' rate(codex_lb_request_duration_seconds_bucket{namespace="{{ .Release.Namespace }}"}[5m]) ) ) > 10'
     )

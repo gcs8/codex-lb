@@ -21,7 +21,11 @@ topologySpreadConstraints:
     topologyKey: topology.kubernetes.io/zone
     whenUnsatisfiable: DoNotSchedule
     labelSelector:
-      matchLabels: {}
+      matchLabels:
+        codex-lb.soju.dev/traffic: workload
+    matchLabelKeys:
+      - app.kubernetes.io/instance
+      - app.kubernetes.io/name
 networkPolicy:
   enabled: true
   # Allow ingress-controller traffic to the HTTP port. Without this allowlist the

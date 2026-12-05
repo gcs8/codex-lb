@@ -219,26 +219,29 @@ docker:
 	docker build -t codex-lb:ci .
 	trivy image --format table --exit-code 1 --severity CRITICAL --ignore-unfixed codex-lb:ci
 
+# Disposable input for offline chart validation.
+HELM_RENDER_KEY = $(shell printf %032d 0 | base64)
+
 .PHONY: helm-deps helm-lint helm-template helm-kubeconform
 helm-deps:
 	helm dependency build deploy/helm/codex-lb/
 
 helm-lint: helm-deps
-	helm lint --strict deploy/helm/codex-lb/ --set postgresql.auth.password=test-password
-	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-dev.yaml --set postgresql.auth.password=test-password
-	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-bundled.yaml --set postgresql.auth.password=test-password
-	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-external-db.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test
+	helm lint --strict deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) --set postgresql.auth.password=test-password
+	helm lint --strict deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-dev.yaml --set postgresql.auth.password=test-password
+	helm lint --strict deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-bundled.yaml --set postgresql.auth.password=test-password
+	helm lint --strict deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-external-db.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test
 	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-external-secrets.yaml --set externalSecrets.secretStoreRef.name=test-store
-	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-staging.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test
+	helm lint --strict deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-staging.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test
 	helm lint --strict deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-prod.yaml --set externalSecrets.secretStoreRef.name=test-store
 
 helm-template:
-	helm template codex-lb deploy/helm/codex-lb/ --set postgresql.auth.password=test-password > /dev/null
-	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-dev.yaml --set postgresql.auth.password=test-password > /dev/null
-	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-bundled.yaml --set postgresql.auth.password=test-password > /dev/null
-	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-external-db.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test > /dev/null
+	helm template codex-lb deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) --set postgresql.auth.password=test-password > /dev/null
+	helm template codex-lb deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-dev.yaml --set postgresql.auth.password=test-password > /dev/null
+	helm template codex-lb deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-bundled.yaml --set postgresql.auth.password=test-password > /dev/null
+	helm template codex-lb deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-external-db.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test > /dev/null
 	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-external-secrets.yaml --set externalSecrets.secretStoreRef.name=test-store > /dev/null
-	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-staging.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test > /dev/null
+	helm template codex-lb deploy/helm/codex-lb/ --set-string auth.encryptionKey=$(HELM_RENDER_KEY) -f deploy/helm/codex-lb/values-staging.yaml --set externalDatabase.url=postgresql+asyncpg://test:test@localhost/test > /dev/null
 	helm template codex-lb deploy/helm/codex-lb/ -f deploy/helm/codex-lb/values-prod.yaml --set externalSecrets.secretStoreRef.name=test-store > /dev/null
 
 helm-kubeconform:

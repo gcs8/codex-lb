@@ -122,7 +122,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "codex-lb.serviceAccountName" . }}
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
       enableServiceLinks: false
       {{- with .Values.podSecurityContext }}
       securityContext:
@@ -177,7 +177,7 @@ spec:
             items:
               - key: {{ .Values.auth.secretKeys.encryptionKey }}
                 path: encryption.key
-            defaultMode: 0444
+            defaultMode: 0400
         - name: tmp
           emptyDir: {}
         - name: cache

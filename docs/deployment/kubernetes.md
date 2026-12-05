@@ -1,9 +1,18 @@
 # Kubernetes
 
-Install with Helm:
+For a fresh chart-managed Secret, generate a Fernet key once and store it in a protected file outside the chart and repository. Pass that same file on each render. A connected upgrade can also recover the key from the current release Secret. For an existing database, use its original key. GitOps deployments can instead reference `auth.existingSecret` or enable `externalSecrets.enabled`.
+
+```bash
+key_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-lb"
+mkdir -p "$key_dir"
+(umask 077; set -C; python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.urlsafe_b64encode(os.urandom(32)))' > "$key_dir/encryption.key")
+```
+
+Use the saved key when installing the chart.
 
 ```bash
 helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   --set postgresql.auth.password=changeme \
   --set config.databaseMigrateOnStartup=true \
   --set migration.schemaGate.enabled=false

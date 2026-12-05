@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import yaml
 pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_RENDER_KEY = "a" * 43 + "="
 _CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "codex-lb"
 _DEPENDENCY_BUILD_COMPLETE = False
 
@@ -38,7 +40,7 @@ def _helm_template(*args: str) -> str:
         pytest.skip("helm is required for chart rendering tests")
     _ensure_chart_dependencies()
     completed = subprocess.run(
-        ["helm", "template", "codex-lb", str(_CHART_DIR), *args],
+        ["helm", "template", "codex-lb", str(_CHART_DIR), "--set-string", f"auth.encryptionKey={_RENDER_KEY}", *args],
         cwd=_REPO_ROOT,
         check=True,
         capture_output=True,
@@ -53,7 +55,15 @@ def _helm_template_failure(*args: str) -> subprocess.CalledProcessError:
     _ensure_chart_dependencies()
     with pytest.raises(subprocess.CalledProcessError) as exc_info:
         subprocess.run(
-            ["helm", "template", "codex-lb", str(_CHART_DIR), *args],
+            [
+                "helm",
+                "template",
+                "codex-lb",
+                str(_CHART_DIR),
+                "--set-string",
+                f"auth.encryptionKey={_RENDER_KEY}",
+                *args,
+            ],
             cwd=_REPO_ROOT,
             check=True,
             capture_output=True,
@@ -1189,3 +1199,145 @@ def test_network_policy_allows_internal_bridge_handoff_egress_between_pods() -> 
 
     assert "# Allow pod-to-pod bridge owner handoff egress" in rendered
     assert "port: 3456" in rendered.split("# Allow pod-to-pod bridge owner handoff egress", 1)[1]
+
+
+def test_managed_secret_requires_a_stable_key_source() -> None:
+    failure = _helm_template_failure("--set-string", "auth.encryptionKey=")
+    assert "auth.encryptionKey" in failure.stderr
+    assert "auth.existingSecret" in failure.stderr
+
+
+def test_managed_secret_and_rollout_checksum_are_stable() -> None:
+    args = ("--set", "postgresql.enabled=false", "--set", "externalDatabase.host=db.example.test")
+    first, second = (_helm_template(*args) for _ in range(2))
+    (secret,) = [doc for doc in _helm_documents(first) if doc["kind"] == "Secret"]
+    secret_yaml = first.split("# Source: codex-lb/templates/secret.yaml\n", 1)[1].split("---\n", 1)[0]
+    # The CLI adds document separators after rendering individual templates.
+    secret_yaml = secret_yaml.rstrip("\n") + "\n"
+    assert hashlib.sha256(secret_yaml.encode()).hexdigest() == _deployment_annotation(first, "checksum/secret")
+    assert first == second
+    assert secret["stringData"]["encryption-key"] == _RENDER_KEY
+    rotated = _helm_template(*args, "--set-string", "auth.encryptionKey=" + "b" * 43 + "=")
+    assert _deployment_annotation(first, "checksum/secret") != _deployment_annotation(rotated, "checksum/secret")
+
+
+def test_hook_credentials_and_mounts_match_release_secrets() -> None:
+    args = ("--set", "postgresql.enabled=false,externalDatabase.host=db.example.test,dbInit.enabled=true")
+    docs = _helm_documents(_helm_template(*args, "--set-string", "dbInit.adminPassword=admin-fixture"))
+    jobs = {doc["metadata"]["name"]: doc for doc in docs if doc["kind"] == "Job"}
+    secrets = {doc["metadata"]["name"]: doc for doc in docs if doc["kind"] == "Secret"}
+    init = jobs["codex-lb-db-init"]
+    pod = init["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    assert {"name": "tmp", "emptyDir": {}} in pod["volumes"]
+    assert {"name": "tmp", "mountPath": "/tmp"} in container["volumeMounts"]
+    assert "changeme" not in str(pod)
+    assert "admin-fixture" not in str(pod)
+    refs = [env["valueFrom"]["secretKeyRef"] for env in container["env"] if "valueFrom" in env]
+    sourced = {secrets[ref["name"]]["stringData"][ref["key"]] for ref in refs}
+    assert {"changeme", "admin-fixture"} <= sourced
+    for ref in refs:
+        annotations = secrets[ref["name"]]["metadata"]["annotations"]
+        assert annotations["helm.sh/hook"] == "pre-install"
+        assert int(annotations["helm.sh/hook-weight"]) < int(init["metadata"]["annotations"]["helm.sh/hook-weight"])
+    migration = jobs["codex-lb-migrate"]
+    assert migration["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation,hook-succeeded"
+    sts = next(doc for doc in docs if doc["kind"] == "StatefulSet")
+    for workload in (migration, sts):
+        pod = workload["spec"]["template"]["spec"]
+        env = next(item for item in pod["containers"][0]["env"] if item["name"] == "CODEX_LB_DATABASE_URL")
+        assert env["valueFrom"]["secretKeyRef"] == {"name": "codex-lb", "key": "database-url"}
+        volume = next(volume for volume in pod["volumes"] if volume["name"] == "encryption-key")
+        assert volume["secret"]["defaultMode"] == 0o400
+
+
+@pytest.mark.parametrize("field", ["name", "user"])
+@pytest.mark.parametrize("candidate", ["two words", "a" * 64])
+def test_db_init_requires_database_identifiers(field: str, candidate: str) -> None:
+    failure = _helm_template_failure(
+        "--set",
+        "postgresql.enabled=false,externalDatabase.host=db.example.test,dbInit.enabled=true",
+        "--set-string",
+        f"dbInit.databases[0].{field}={candidate}",
+        "--set-string",
+        f"dbInit.databases[0].{'user' if field == 'name' else 'name'}=valid",
+    )
+    assert "database identifier" in failure.stderr
+
+
+def test_helm_hook_templates_keep_credentials_in_secrets() -> None:
+    templates = _CHART_DIR / "templates"
+    db_init = (templates / "hooks/db-init-job.yaml").read_text()
+    sql = db_init.partition("args:")[2].partition("env:")[0]
+    assert "ON_ERROR_STOP" in sql
+    assert "\\connect" not in sql
+    assert ".password" not in db_init
+    migration = (templates / "hooks/migration-job.yaml").read_text()
+    assert 'include "codex-lb.databaseUrl" .' not in migration
+    assert "randBytes" not in (templates / "secret.yaml").read_text()
+
+
+@pytest.mark.parametrize("metrics", [True, False])
+def test_rendered_policies_select_only_intended_workloads(metrics: bool) -> None:
+    rendered = _helm_template(
+        "--namespace",
+        "policy-test",
+        "-f",
+        str(_CHART_DIR / "values-prod.yaml"),
+        "--set",
+        f"metrics.enabled={str(metrics).lower()},serviceAccount.automount=true,service.port=3456",
+        "--set",
+        "image.pullSecrets[0]=registry-secret",
+    )
+    docs = _helm_documents(rendered)
+    by_kind = {doc["kind"]: doc for doc in docs if doc["metadata"]["name"].startswith("codex-lb")}
+    sts = next(doc for doc in docs if doc["kind"] == "StatefulSet" and doc["metadata"]["name"].endswith("-workload"))
+    workload = sts["spec"]["selector"]["matchLabels"]
+    pod = sts["spec"]["template"]["spec"]
+    assert by_kind["PodDisruptionBudget"]["spec"]["selector"]["matchLabels"] == workload
+    (spread,) = pod["topologySpreadConstraints"]
+    assert spread["labelSelector"]["matchLabels"] | {k: workload[k] for k in spread["matchLabelKeys"]} == workload
+    assert pod["automountServiceAccountToken"] is True
+    sa = next(doc for doc in docs if doc["kind"] == "ServiceAccount" and doc["metadata"]["name"] == "codex-lb")
+    assert sa["automountServiceAccountToken"] is True
+    test_pod = by_kind["Pod"]
+    assert test_pod["spec"]["automountServiceAccountToken"] is False
+    assert test_pod["spec"]["imagePullSecrets"] == [{"name": "registry-secret"}]
+    policy = next(doc for doc in docs if doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "codex-lb")
+    ingress = policy["spec"]["ingress"]
+    (test_rule,) = [
+        rule
+        for rule in ingress
+        for peer in rule["from"]
+        if peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/component") == "test"
+    ]
+    assert test_rule["from"][0]["podSelector"]["matchLabels"].items() <= test_pod["metadata"]["labels"].items()
+    assert test_rule["ports"] == [{"port": 3456, "protocol": "TCP"}]
+    assert any(p["port"] == 9090 for rule in ingress for p in rule["ports"]) is metrics
+    if metrics:
+        service = next(
+            doc for doc in docs if doc["kind"] == "Service" and doc["metadata"]["name"] == "codex-lb-metrics"
+        )
+        assert service["spec"]["selector"] == workload
+        for rule in by_kind["PrometheusRule"]["spec"]["groups"][0]["rules"]:
+            assert 'namespace="policy-test"' in rule["expr"]
+
+
+def test_bundled_database_url_preserves_credentials_and_primary_service() -> None:
+    from sqlalchemy.engine import make_url
+
+    rendered = _helm_template(
+        "--show-only",
+        "templates/secret.yaml",
+        "--set-string",
+        "postgresql.auth.username=app reader",
+        "--set-string",
+        "postgresql.auth.password=fixture +@:/%",
+        "--set-string",
+        "postgresql.fullnameOverride=primary-example",
+        "--set",
+        "externalDatabase.existingSecret=unused-external-db",
+    )
+    (secret,) = _helm_documents(rendered)
+    url = make_url(secret["stringData"]["database-url"])
+    assert (url.username, url.password, url.host) == ("app reader", "fixture +@:/%", "primary-example")

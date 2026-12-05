@@ -96,6 +96,10 @@ Secret name — returns existingSecret or generated name
 {{- end }}
 {{- end }}
 
+{{- define "codex-lb.dbInitSecretName" -}}
+{{- printf "%s-db-init" (include "codex-lb.fullname" . | trunc 52 | trimSuffix "-") }}
+{{- end }}
+
 {{/*
 Database URL secret name — may differ from the app secret when using a dedicated external DB secret.
 */}}
@@ -115,11 +119,14 @@ This is used in secret.yaml to populate the database-url secret key.
 */}}
 {{- define "codex-lb.databaseUrl" -}}
 {{- if .Values.postgresql.enabled }}
-{{- printf "postgresql+asyncpg://%s:%s@%s-postgresql:5432/%s" .Values.postgresql.auth.username .Values.postgresql.auth.password .Release.Name .Values.postgresql.auth.database }}
+{{- $user := .Values.postgresql.auth.username | urlquery | replace "+" "%20" }}
+{{- $password := .Values.postgresql.auth.password | urlquery | replace "+" "%20" }}
+{{- $primary := include "postgresql.v1.primary.fullname" .Subcharts.postgresql }}
+{{- printf "postgresql+asyncpg://%s:%s@%s:5432/%s" $user $password $primary .Values.postgresql.auth.database }}
 {{- else if .Values.externalDatabase.url }}
 {{- .Values.externalDatabase.url }}
 {{- else if and .Values.externalDatabase.host .Values.externalDatabase.user .Values.externalDatabase.database }}
-{{- printf "postgresql+asyncpg://%s@%s:%v/%s" .Values.externalDatabase.user .Values.externalDatabase.host (.Values.externalDatabase.port | default 5432) .Values.externalDatabase.database }}
+{{- printf "postgresql+asyncpg://%s@%s:%v/%s" (.Values.externalDatabase.user | urlquery | replace "+" "%20") .Values.externalDatabase.host (.Values.externalDatabase.port | default 5432) .Values.externalDatabase.database }}
 {{- else }}
 {{- fail "No database URL source configured. Enable postgresql, set externalDatabase.url, provide externalDatabase.host/user/database, configure externalDatabase.existingSecret, auth.existingSecret, or externalSecrets.enabled." }}
 {{- end }}
@@ -133,7 +140,7 @@ Migration hook phases — default to pre-install when DB credentials are already
 post-install,pre-upgrade
 {{- else if .Values.postgresql.enabled -}}
 pre-upgrade
-{{- else if or .Values.auth.existingSecret .Values.externalDatabase.existingSecret -}}
+{{- else if .Values.auth.existingSecret -}}
 pre-install,pre-upgrade
 {{- else -}}
 post-install,pre-upgrade

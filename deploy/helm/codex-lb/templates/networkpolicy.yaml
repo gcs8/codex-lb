@@ -93,18 +93,24 @@ spec:
       from:
         - podSelector:
             matchLabels:
-              {{- include "codex-lb.selectorLabels" . | nindent 14 }}
+              {{- include "codex-lb.workloadSelectorLabels" . | nindent 14 }}
+    {{- if .Values.metrics.enabled }}
     # Allow metrics scraping from Prometheus
     - ports:
         - port: {{ .Values.metrics.port }}
           protocol: TCP
       from:
         - namespaceSelector: {}
+    {{- end }}
     # Helm test pod
-    - from:
+    - ports:
+        - port: {{ $httpPort }}
+          protocol: TCP
+      from:
         - podSelector:
             matchLabels:
-              helm.sh/chart: {{ include "codex-lb.chart" . }}
+              {{- include "codex-lb.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: test
     {{- with .Values.networkPolicy.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

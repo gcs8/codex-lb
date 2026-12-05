@@ -13,7 +13,7 @@ metadata:
 spec:
   type: ClusterIP
   selector:
-    {{- include "codex-lb.selectorLabels" . | nindent 4 }}
+    {{- include "codex-lb.workloadSelectorLabels" . | nindent 4 }}
   ports:
     - name: metrics
       port: {{ .Values.metrics.port }}
