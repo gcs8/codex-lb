@@ -1209,3 +1209,56 @@ async def test_warmup_requires_key_and_admits_each_opportunistic_target(async_cl
     assert admission.await_args is not None
     assert admission.await_args.kwargs["api_key"].assigned_account_ids == [owner]
     compact.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_warmup_settlement_failure_cancels_queued_submissions(async_client, monkeypatch):
+    from app.modules.proxy._service import warmup as warmup_module
+
+    await _enable_api_key_auth(async_client)
+    first_id = await _import_account(async_client, "acc-warmup-settle-a", "warmup-settle-a@example.com")
+    second_id = await _import_account(async_client, "acc-warmup-settle-b", "warmup-settle-b@example.com")
+    await _add_primary_usage(first_id, used_percent=0.0, window_minutes=300)
+    await _add_primary_usage(second_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-settlement-partial-failure")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    dispatched: list[str] = []
+
+    async def _fake_compact(payload, headers, access_token, account_id, session=None):
+        del payload, headers, access_token, session
+        dispatched.append(str(account_id))
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compact",
+                "id": f"resp-{account_id}",
+                "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        )
+
+    reserve_usage = AsyncMock(return_value=None)
+    settle_usage = AsyncMock(
+        side_effect=ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+    )
+
+    monkeypatch.setattr(warmup_module, "_WARMUP_MAX_CONCURRENT_SUBMISSIONS", 1)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", reserve_usage)
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", settle_usage)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", _fake_compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+    await asyncio.sleep(0)
+
+    assert response.status_code == 500
+    assert len(dispatched) == 1
+    assert reserve_usage.await_count == 1
+    assert settle_usage.await_count == 1

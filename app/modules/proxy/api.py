@@ -2260,6 +2260,13 @@ async def _run_v1_warmup(
                 error_type="invalid_request_error",
             ),
         )
+    except ProxyResponseError as exc:
+        error = _parse_error_envelope(exc.payload)
+        return _logged_error_json_response(
+            request,
+            exc.status_code,
+            error.model_dump(mode="json", exclude_none=True),
+        )
 
     response = WarmupResponse(
         mode=result.mode,

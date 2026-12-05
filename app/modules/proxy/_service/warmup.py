@@ -264,19 +264,36 @@ class _WarmupMixin:
         filtered_headers = filter_inbound_headers(headers)
 
         submission_semaphore = asyncio.Semaphore(_WARMUP_MAX_CONCURRENT_SUBMISSIONS)
+        aborted = False
 
         async def _submit_account_warmup(account: _WarmupAccountSnapshot) -> _WarmupSubmitResult:
+            nonlocal aborted
             async with submission_semaphore:
-                with dashboard_overrides_bound(dashboard_settings):
-                    return await self._submit_warmup_request(
-                        account=account,
-                        api_key=api_key,
-                        headers=filtered_headers,
-                        warmup_model=effective_model,
-                        prohibit_fast_mode=prohibit_fast_mode,
-                    )
+                if aborted:
+                    raise asyncio.CancelledError
+                try:
+                    with dashboard_overrides_bound(dashboard_settings):
+                        return await self._submit_warmup_request(
+                            account=account,
+                            api_key=api_key,
+                            headers=filtered_headers,
+                            warmup_model=effective_model,
+                            prohibit_fast_mode=prohibit_fast_mode,
+                        )
+                except BaseException:
+                    aborted = True
+                    raise
 
-        submission_results = await asyncio.gather(*(_submit_account_warmup(account) for account in accounts_to_submit))
+        tasks = [asyncio.create_task(_submit_account_warmup(account)) for account in accounts_to_submit]
+        try:
+            submission_results = await asyncio.gather(*tasks)
+        except BaseException:
+            aborted = True
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         for index, result in enumerate(submission_results):
             account = accounts_to_submit[index]
