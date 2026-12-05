@@ -37,7 +37,7 @@ async def test_native_small_frame_burst_is_delivered_in_order():
     ws, events, owner = socket()
     for index in range(256):
         events.put_nowait({"type": "websocket_text", "text": str(index)})
-    events.put_nowait({"type": "websocket_close", "code": 1000})
+    events.put_nowait({"type": "websocket_close", "code": 1000, "close_frame_received": True})
     await ws._pump_task
     received = [await ws.receive() for _ in range(257)]
     assert [frame.text for frame in received[:-1]] == [str(i) for i in range(256)]
@@ -62,7 +62,7 @@ async def test_native_large_frames_enforce_byte_budget():
     text = "x" * (8 * 1024 * 1024)
     for _ in range(5):
         events.put_nowait({"type": "websocket_text", "text": text})
-    events.put_nowait({"type": "websocket_close", "code": 1000})
+    events.put_nowait({"type": "websocket_close", "code": 1000, "close_frame_received": True})
     await ws._pump_task
     with pytest.raises(NativeEgressTransportError) as error:
         await ws.receive()
@@ -90,7 +90,7 @@ async def test_native_max_size_interpreted_frame_is_delivered_on_empty_queue():
     ws, events, owner = socket()
     event = interpreted_event(MAX_SSE_EVENT_BYTES)
     events.put_nowait(event)
-    events.put_nowait({"type": "websocket_close", "code": 1000})
+    events.put_nowait({"type": "websocket_close", "code": 1000, "close_frame_received": True})
     await ws._pump_task
     upstream = NativeUpstreamWebSocket(ws)
     frame = await upstream.receive()
@@ -119,7 +119,7 @@ async def test_native_interpreted_frame_byte_budget(frame_sizes: tuple[int, ...]
             events.put_nowait({"type": "websocket_text", "text": "x"})
         else:
             events.put_nowait(interpreted_event(size))
-    events.put_nowait({"type": "websocket_close", "code": 1000})
+    events.put_nowait({"type": "websocket_close", "code": 1000, "close_frame_received": True})
     await ws._pump_task
     error = await NativeUpstreamWebSocket(ws).receive()
     assert error.error_code == "upstream_consumer_backpressure"
