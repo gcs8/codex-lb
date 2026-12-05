@@ -47069,7 +47069,7 @@ async def test_startup_cleanup_guard_runs_after_initial_heartbeat_disconnect(
         ": keepalive\n\n",
         request_id="startup-guard-heartbeat",
     )
-    stream = proxy_api._guard_responses_startup_handoff(
+    stream = proxy_api._ResponsesStartupHandoff(
         stream,
         startup_task=startup_task,
         streams_to_close=(service_stream,),
@@ -47077,7 +47077,7 @@ async def test_startup_cleanup_guard_runs_after_initial_heartbeat_disconnect(
         responses_service_cleanup_ready_event=cleanup_ready,
         responses_owner_forward_dispatched_event=asyncio.Event(),
         responses_owner_forward_rejected_event=asyncio.Event(),
-    )
+    ).body()
 
     assert await anext(stream) == ": keepalive\n\n"
     close = getattr(stream, "aclose", None)
@@ -47130,7 +47130,7 @@ async def test_startup_cleanup_guard_closes_stream_when_probe_already_completed(
         ": keepalive\n\n",
         request_id="completed-probe-guard",
     )
-    stream = proxy_api._guard_responses_startup_handoff(
+    stream = proxy_api._ResponsesStartupHandoff(
         stream,
         startup_task=None,
         streams_to_close=(service_stream,),
@@ -47138,7 +47138,7 @@ async def test_startup_cleanup_guard_closes_stream_when_probe_already_completed(
         responses_service_cleanup_ready_event=asyncio.Event(),
         responses_owner_forward_dispatched_event=asyncio.Event(),
         responses_owner_forward_rejected_event=asyncio.Event(),
-    )
+    ).body()
 
     assert await anext(stream) == ": keepalive\n\n"
     close = getattr(stream, "aclose", None)

@@ -1,0 +1,3 @@
+Responses and Chat can begin a startup read before the ASGI server writes headers. Images routes already hold a primed iterator and own their image-token reservation separately. For example, if an Images edit response ends during the header write, the response can close the primed upstream and release that reservation without translating another event.
+
+A successful header write transfers cleanup to the body. Responses settlement continues to honor the existing service and forwarded-owner signals. A private SOCKS session similarly passes to its HTTP response or WebSocket context only after construction succeeds.

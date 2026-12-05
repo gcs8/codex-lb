@@ -11,6 +11,7 @@ from aiohttp import web
 from sqlalchemy import select
 
 import app.core.utils.sse as sse
+import app.modules.proxy.api as proxy_api
 from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.sse import format_sse_event
 from app.db.models import (
@@ -302,3 +303,87 @@ async def test_send_cancellation_must_enter_wrapper_cleanup(async_client, app_in
         assert all(stream.ag_frame is None for stream in streams) and pressure == (0, 0, 0.0), json.dumps(
             observation, sort_keys=True
         )
+
+
+@pytest.mark.parametrize(
+    "path", ["/v1/responses", "/v1/chat/completions", "/v1/images/generations", "/v1/images/edits"]
+)
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_prepared_stream_owns_lease_until_response_start(async_client, app_instance, monkeypatch, path, cancel):
+    # Exercise both a handed-off pending probe and a primed, suspended iterator.
+    pending = cancel and not path.startswith("/v1/images/")
+    phase: _StreamPhase = {
+        "mode": "gap" if pending else "mid-read",
+        "requests": 0,
+        "arrived": asyncio.Event(),
+        "finish": asyncio.Event(),
+        "server_done": asyncio.Event(),
+    }
+    async with _blocked_upstream(phase) as upstream:
+        service, account_id, headers, streams = await _setup(async_client, app_instance, monkeypatch, upstream)
+        probes = []
+        create_probe = proxy_api._create_first_stream_probe_task
+
+        def record_probe(*args, **kwargs):
+            probe = create_probe(*args, **kwargs)
+            probes.append(probe)
+            return probe
+
+        monkeypatch.setattr(proxy_api, "_create_first_stream_probe_task", record_probe)
+        if path.endswith("edits"):
+            request = async_client.build_request(
+                "POST",
+                path,
+                headers=headers,
+                data={"model": "gpt-image-2", "prompt": "edit", "stream": "true"},
+                files={"image": ("image.png", b"fixture", "image/png")},
+            )
+        else:
+            if path.endswith("generations"):
+                payload = {"model": "gpt-image-2", "prompt": "draw"}
+            elif path.endswith("completions"):
+                payload = {"model": "gpt-5.1", "messages": [{"role": "user", "content": "hello"}]}
+            else:
+                payload = {"model": "gpt-5.1", "instructions": "fixture", "input": []}
+            request = async_client.build_request("POST", path, headers=headers, json={**payload, "stream": True})
+        body = await request.aread()
+        request_messages = [{"type": "http.request", "body": body, "more_body": False}]
+
+        async def receive():
+            if request_messages:
+                return request_messages.pop()
+            await asyncio.Future()
+
+        async def send(message):
+            assert message["type"] == "http.response.start" and message["status"] == 200
+            await asyncio.wait_for(phase["arrived"].wait(), timeout=3)
+            assert (await service._load_balancer.account_pressure_snapshot(account_id))[1] == 1
+            if pending:
+                assert len(probes) == 1 and not probes[0].done()
+            if cancel:
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+                await asyncio.Future()
+            raise RuntimeError("downstream write failed")
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": path,
+            "query_string": b"",
+            "headers": [(name.lower(), value) for name, value in request.headers.raw],
+        }
+        task = asyncio.create_task(app_instance(scope, receive, send))
+        if cancel:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(RuntimeError, match="downstream write failed"):
+                await asyncio.wait_for(task, timeout=5)
+        if pending:
+            assert probes[0].cancelled()
+        await _assert_released(service, account_id, streams, 1)
