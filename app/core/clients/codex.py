@@ -523,8 +523,10 @@ async def _request_via_socks_proxy(
                 failure_phase="body_read",
                 retryable_same_contract=False,
             ) from None
-    except BaseException:
-        await _await_cleanup_deferring_cancellation(session.close())
+    except BaseException as exc:
+        cancellation = await _await_cleanup_deferring_cancellation(session.close())
+        if cancellation is not None and not isinstance(exc, asyncio.CancelledError):
+            raise cancellation from exc
         raise
     cancellation = await _await_cleanup_deferring_cancellation(session.close())
     if cancellation is not None:
@@ -546,8 +548,10 @@ async def _open_ws_via_socks_proxy(url: str, endpoint: ResolvedProxyEndpoint, **
             context = await context
         websocket = await context.__aenter__() if hasattr(context, "__aenter__") else context
         return websocket, _SessionOwnedWebSocketContext(context, session)
-    except BaseException:
-        await _await_cleanup_deferring_cancellation(session.close())
+    except BaseException as exc:
+        cancellation = await _await_cleanup_deferring_cancellation(session.close())
+        if cancellation is not None and not isinstance(exc, asyncio.CancelledError):
+            raise cancellation from exc
         raise
 
 

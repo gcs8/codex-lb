@@ -1114,3 +1114,43 @@ async def test_socks_private_session_owned_until_response_handoff(monkeypatch, s
     with pytest.raises(asyncio.CancelledError, match="before handoff"):
         await task
     assert closed == [session]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["http", "ws"])
+async def test_socks_private_session_propagates_cancellation_during_error_close(monkeypatch, path):
+    closing, finish = asyncio.Event(), asyncio.Event()
+    closed = []
+
+    class PrivateSession:
+        async def request(self, *args, **kwargs):
+            raise ConnectionRefusedError("refused")
+
+        async def ws_connect(self, *args, **kwargs):
+            raise ConnectionRefusedError("refused")
+
+        async def close(self):
+            closing.set()
+            await finish.wait()
+            closed.append(self)
+
+    session = PrivateSession()
+    monkeypatch.setattr(codex_module, "ProxyConnector", _SocksConnector)
+    monkeypatch.setattr(codex_module.aiohttp, "ClientSession", lambda **kwargs: session)
+    monkeypatch.setattr(codex_module, "discover_native_egress_client", lambda: None)
+    endpoint = ResolvedProxyEndpoint("ep_1", "socks5h", "proxy.test", 1080)
+    route = ResolvedUpstreamRoute(mode="account_bound", pool_id="pool_1", endpoint=endpoint)
+    coro = (
+        CodexClient(_Session()).request("POST", "https://upstream.test", route=route, buffer_response=False)
+        if path == "http"
+        else codex_module._open_ws_via_socks_proxy("wss://upstream.test", endpoint)
+    )
+    task = asyncio.create_task(coro)
+    try:
+        await asyncio.wait_for(closing.wait(), timeout=2)
+        task.cancel("cancelled during close")
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError, match="cancelled during close"):
+        await task
+    assert closed == [session]
