@@ -7,7 +7,8 @@ import logging
 import math
 import sys
 import time
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import wraps
 from hashlib import sha256
@@ -1680,6 +1681,15 @@ async def _close_http_bridge_session_resources(
 _ReconnectParams = ParamSpec("_ReconnectParams")
 
 
+@asynccontextmanager
+async def hold_bridge_lifecycle_lock(session: "_HTTPBridgeSession") -> AsyncIterator[None]:
+    if session.lifecycle_lock.statistics().owner == anyio.get_current_task():
+        yield
+        return
+    async with session.lifecycle_lock:
+        yield
+
+
 def serialized_bridge_reconnect(
     reconnect: Callable[Concatenate[Any, "_HTTPBridgeSession", _ReconnectParams], Coroutine[Any, Any, None]],
 ) -> Callable[Concatenate[Any, "_HTTPBridgeSession", _ReconnectParams], Coroutine[Any, Any, None]]:
@@ -1687,11 +1697,8 @@ def serialized_bridge_reconnect(
     async def locked(
         service: Any, session: "_HTTPBridgeSession", /, *args: _ReconnectParams.args, **kwargs: _ReconnectParams.kwargs
     ) -> None:
-        if session.lifecycle_lock.statistics().owner == anyio.get_current_task():
+        async with hold_bridge_lifecycle_lock(session):
             await reconnect(service, session, *args, **kwargs)
-        else:
-            async with session.lifecycle_lock:
-                await reconnect(service, session, *args, **kwargs)
 
     return locked
 

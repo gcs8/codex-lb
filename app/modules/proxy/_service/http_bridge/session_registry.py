@@ -40,6 +40,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _renew_durable_http_bridge_lease,
     _service_get_settings_cache,
     _track_alias_registration,
+    hold_bridge_lifecycle_lock,
 )
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
 from app.modules.proxy._service.http_bridge.service_stubs import (
@@ -719,7 +720,7 @@ class _HTTPBridgeSessionRegistryMixin:
                         error_type="server_error",
                     ),
                 )
-            async with session.lifecycle_lock:
+            async with hold_bridge_lifecycle_lock(session):
                 previous_durable_session_id = session.durable_session_id
                 previous_durable_owner_epoch = session.durable_owner_epoch
                 next_owner_changed = (

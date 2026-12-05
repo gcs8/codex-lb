@@ -48188,3 +48188,61 @@ async def test_interrupted_submit_preserves_pending_sibling(monkeypatch: pytest.
     assert list(session.pending_requests) == [sibling]
     assert session.queued_request_count == 1
     retire.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_durable_security_retry_claim_succeeds_while_lifecycle_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.db.models import HttpBridgeSessionState
+    from app.modules.proxy.durable_bridge_coordinator import DurableBridgeLookup
+
+    service = proxy_service.ProxyService(cast(Any, nullcontext()))
+    session = _make_bridge_session()
+    session.durable_session_id = "durable-session-1"
+    session.durable_owner_epoch = 1
+    claimed = DurableBridgeLookup(
+        session_id="durable-session-1",
+        canonical_kind=session.key.affinity_kind,
+        canonical_key=session.key.affinity_key,
+        api_key_scope="",
+        owner_instance_id="instance-local",
+        owner_epoch=2,
+        account_id="acc-replacement",
+        model=session.request_model,
+        state=HttpBridgeSessionState.ACTIVE,
+        latest_turn_state=None,
+        latest_response_id=None,
+        lease_expires_at=proxy_service.utcnow(),
+        owner_process_epoch=None,
+    )
+    coordinator = SimpleNamespace(
+        claim_live_session=AsyncMock(return_value=claimed),
+        register_session_header=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        proxy_service,
+        "get_settings",
+        lambda: _make_app_settings(http_responses_session_bridge_instance_id="instance-local"),
+    )
+    monkeypatch.setattr(service, "_durable_bridge", coordinator)
+    upstream = SimpleNamespace(close=AsyncMock())
+    release_lease = AsyncMock()
+    affinity = proxy_service._AffinityPolicy(
+        kind=proxy_service.StickySessionKind.PROMPT_CACHE,
+        key=session.key.affinity_key,
+    )
+
+    async with session.lifecycle_lock:
+        await service._claim_http_bridge_replacement_before_swap(
+            session,
+            account_id="acc-replacement",
+            upstream=upstream,
+            release_selected_account_lease=release_lease,
+            owner_rebind_affinity=affinity,
+        )
+
+    assert session.durable_session_id == "durable-session-1"
+    assert session.durable_owner_epoch == 2
+    upstream.close.assert_not_awaited()
+    release_lease.assert_not_awaited()
