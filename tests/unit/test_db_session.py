@@ -240,7 +240,7 @@ async def test_postgres_creation_paths_cover_every_budgeted_engine_role_once(mon
     monkeypatch.setattr(session_module, "_create_postgres_async_engine", recording_factory)
     main_engine = session_module._create_main_engine(database_url)
     try:
-        session_module.init_background_db(database_url)
+        await session_module.init_background_db(database_url)
 
         assert tuple(created_roles) == session_module._POSTGRES_POOLED_ENGINE_ROLES
         assert session_module._POSTGRES_POOLED_ENGINES_PER_WORKER == len(created_roles) == 2
@@ -787,7 +787,7 @@ async def test_init_db_fails_when_startup_migrations_are_disabled_but_schema_is_
 
 @pytest.mark.asyncio
 async def test_init_background_db_creates_separate_engine() -> None:
-    session_module.init_background_db("sqlite+aiosqlite:///:memory:")
+    await session_module.init_background_db("sqlite+aiosqlite:///:memory:")
 
     assert session_module._background_engine is not None
     assert session_module._background_session_factory is not None
@@ -799,7 +799,7 @@ async def test_init_background_db_creates_separate_engine() -> None:
 
 @pytest.mark.asyncio
 async def test_init_background_db_derives_postgres_pool_size_from_main_pool() -> None:
-    session_module.init_background_db("postgresql+asyncpg://user:pass@localhost/db")
+    await session_module.init_background_db("postgresql+asyncpg://db.example/db")
 
     assert session_module._background_engine is not None
     assert session_module._background_session_factory is not None
@@ -818,7 +818,7 @@ async def test_init_background_db_derives_postgres_pool_size_from_main_pool() ->
 
 @pytest.mark.asyncio
 async def test_get_background_session_uses_background_pool_when_initialized() -> None:
-    session_module.init_background_db("sqlite+aiosqlite:///:memory:")
+    await session_module.init_background_db("sqlite+aiosqlite:///:memory:")
 
     async with session_module.get_background_session() as session:
         assert session is not None
@@ -2604,3 +2604,20 @@ async def test_sqlite_watchdog_never_reconnects_an_invalidated_transaction_durin
             assert (await connection.execute(sa_text("SELECT 1"))).scalar_one() == 1
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_background_reinitialization_disposes_previous_owned_pool(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(session_module, "_background_engine", None)
+    monkeypatch.setattr(session_module, "_background_session_factory", None)
+    await session_module.init_background_db(f"sqlite+aiosqlite:///{tmp_path / 'background.db'}")
+    previous = session_module._background_engine
+    assert previous is not None
+    disposed = []
+    sa_event.listen(previous.sync_engine, "engine_disposed", disposed.append)
+    main_pool = session_module.engine.pool
+    await session_module.init_background_db("sqlite+aiosqlite:///:memory:")
+    assert disposed == [previous.sync_engine]
+    await session_module.init_background_db("sqlite+aiosqlite:///:memory:")
+    assert session_module._background_engine is session_module.engine
+    assert session_module.engine.pool is main_pool

@@ -41,7 +41,7 @@ async def app_instance(_reset_db_state, monkeypatch: pytest.MonkeyPatch):
         return None
 
     monkeypatch.setattr(main_module, "init_db", _noop_init_db)
-    monkeypatch.setattr(main_module, "init_background_db", lambda: None)
+    monkeypatch.setattr(main_module, "init_background_db", _noop_init_db)
     return main_module.create_app()
 
 
@@ -157,7 +157,7 @@ async def test_auto_generated_token_is_shared_across_app_instances(monkeypatch: 
         return None
 
     monkeypatch.setattr(main_module, "init_db", _noop_init_db)
-    monkeypatch.setattr(main_module, "init_background_db", lambda: None)
+    monkeypatch.setattr(main_module, "init_background_db", _noop_init_db)
 
     first_app = main_module.create_app()
     second_app = main_module.create_app()
@@ -184,7 +184,7 @@ async def test_existing_auto_token_is_reused_on_restart(monkeypatch: pytest.Monk
         return None
 
     monkeypatch.setattr(main_module, "init_db", _noop_init_db)
-    monkeypatch.setattr(main_module, "init_background_db", lambda: None)
+    monkeypatch.setattr(main_module, "init_background_db", _noop_init_db)
 
     first_app = main_module.create_app()
     second_app = main_module.create_app()

@@ -70,7 +70,7 @@ def _postgresql_index_is_invalid(connection: Connection, index_name: str) -> boo
         connection.execute(
             sa.text(
                 "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-                "WHERE c.relname = :name AND NOT i.indisvalid"
+                "WHERE c.relname = :name AND NOT i.indisvalid AND pg_table_is_visible(c.oid)"
             ),
             {"name": index_name},
         ).scalar()

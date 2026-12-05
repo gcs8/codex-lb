@@ -1,42 +1,34 @@
 from __future__ import annotations
 
+import os
+import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.db.sqlite_utils import sqlite_connection
 
 
-def _backup_name(source: Path, timestamp: datetime) -> str:
-    return f"{source.stem}.pre-migrate-{timestamp.strftime('%Y%m%dT%H%M%SZ')}{source.suffix}"
-
-
-def _next_backup_path(source: Path, timestamp: datetime) -> Path:
-    base_name = _backup_name(source, timestamp)
-    candidate = source.parent / base_name
-    if not candidate.exists():
-        return candidate
-
-    sequence = 1
-    while True:
-        name = f"{source.stem}.pre-migrate-{timestamp.strftime('%Y%m%dT%H%M%SZ')}-{sequence}{source.suffix}"
-        candidate = source.parent / name
-        if not candidate.exists():
-            return candidate
-        sequence += 1
+def _snapshots(source: Path) -> list[tuple[str, int, Path]]:
+    pattern = re.compile(
+        rf"{re.escape(source.stem)}\.pre-migrate-(\d{{8}}T\d{{6}}Z)(?:-(\d+))?{re.escape(source.suffix)}"
+    )
+    snapshots = []
+    for path in source.parent.iterdir():
+        match = pattern.fullmatch(path.name)
+        if match and path.is_file():
+            snapshots.append((match[1], int(match[2] or 0), path))
+    return sorted(snapshots)
 
 
 def list_sqlite_pre_migration_backups(source: Path) -> list[Path]:
-    pattern = f"{source.stem}.pre-migrate-*{source.suffix}"
-    return sorted((path for path in source.parent.glob(pattern) if path.is_file()))
+    return [path for _, _, path in _snapshots(source)]
 
 
 def _sqlite_backup(source: Path, backup_path: Path) -> None:
-    source_mode = source.stat().st_mode
-    with sqlite_connection(source) as source_conn:
-        with sqlite_connection(backup_path) as backup_conn:
-            source_conn.backup(backup_conn)
-            backup_conn.execute("PRAGMA journal_mode=DELETE")
-    backup_path.chmod(source_mode)
+    with sqlite_connection(source) as source_conn, sqlite_connection(backup_path) as backup_conn:
+        source_conn.backup(backup_conn)
+        backup_conn.execute("PRAGMA journal_mode=DELETE")
 
 
 def create_sqlite_pre_migration_backup(
@@ -50,15 +42,22 @@ def create_sqlite_pre_migration_backup(
     if not source.exists():
         raise FileNotFoundError(f"sqlite database not found: {source}")
 
-    timestamp = now or datetime.now(timezone.utc)
-    backup_path = _next_backup_path(source, timestamp)
+    timestamp = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
+    snapshots = _snapshots(source)
+    sequence = 1 + max((seq for stamp, seq, _ in snapshots if stamp == timestamp), default=-1)
+    suffix = f"-{sequence}" if sequence else ""
+    backup = source.with_name(f"{source.stem}.pre-migrate-{timestamp}{suffix}{source.suffix}")
 
-    _sqlite_backup(source, backup_path)
+    descriptor, name = tempfile.mkstemp(dir=source.parent, prefix=".pre-migrate-", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            _sqlite_backup(source, temporary)
+            os.fsync(handle.fileno())
+        os.replace(temporary, backup)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-    backups = list_sqlite_pre_migration_backups(source)
-    excess = len(backups) - max_files
-    if excess > 0:
-        for old_backup in backups[:excess]:
-            old_backup.unlink()
-
-    return backup_path
+    for _, _, old in snapshots[: max(0, len(snapshots) + 1 - max_files)]:
+        old.unlink()
+    return backup

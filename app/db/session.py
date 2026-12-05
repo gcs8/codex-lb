@@ -374,6 +374,7 @@ engine = _create_main_engine(_database_url)
 
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
+_background_init_lock = asyncio.Lock()
 _background_engine: AsyncEngine | None = None
 _background_session_factory: async_sessionmaker[AsyncSession] | None = None
 _sqlite_writer_lock: anyio.Lock | None = None
@@ -964,7 +965,7 @@ def _load_sqlite_backup_creator() -> _SqliteBackupCreator:
     return create_sqlite_pre_migration_backup
 
 
-def init_background_db(url: str | None = None) -> None:
+async def init_background_db(url: str | None = None) -> None:
     """Initialize a separate DB engine for background tasks.
 
     The background engine isolates background-task checkouts from the request
@@ -977,28 +978,33 @@ def init_background_db(url: str | None = None) -> None:
     global _background_engine, _background_session_factory
     db_url = normalize_sqlite_url(url or _settings.database_url)
 
-    if _is_sqlite_url(db_url):
-        is_sqlite_memory = _is_sqlite_memory_url(db_url)
-        if is_sqlite_memory:
-            # Reuse the main engine for in-memory SQLite — creating a second
-            # engine would open a separate, empty in-memory database with no
-            # schema, causing "no such table" errors in background tasks.
-            _background_engine = engine
-            _background_session_factory = SessionLocal
-            return
-        _background_engine = create_async_engine(
-            db_url,
-            echo=False,
-            **_sqlite_file_async_engine_kwargs(),
-        )
-        _configure_sqlite_engine(_background_engine.sync_engine, enable_wal=not is_sqlite_memory)
-    else:
-        _background_engine = _create_postgres_async_engine(
-            db_url,
-            role=_PostgresPooledEngineRole.BACKGROUND_TASK,
-        )
+    async with _background_init_lock:
+        if _background_engine is not None and _background_engine is not engine:
+            await _background_engine.dispose()
 
-    _background_session_factory = async_sessionmaker(_background_engine, expire_on_commit=False, class_=AsyncSession)
+        if _is_sqlite_url(db_url):
+            is_sqlite_memory = _is_sqlite_memory_url(db_url)
+            if is_sqlite_memory:
+                # Reuse the main engine for in-memory SQLite — creating a second
+                # engine would open a separate, empty in-memory database with no
+                # schema, causing "no such table" errors in background tasks.
+                _background_engine = engine
+                _background_session_factory = SessionLocal
+                return
+            background = create_async_engine(
+                db_url,
+                echo=False,
+                **_sqlite_file_async_engine_kwargs(),
+            )
+            _configure_sqlite_engine(background.sync_engine, enable_wal=not is_sqlite_memory)
+        else:
+            background = _create_postgres_async_engine(
+                db_url,
+                role=_PostgresPooledEngineRole.BACKGROUND_TASK,
+            )
+
+        factory = async_sessionmaker(background, expire_on_commit=False, class_=AsyncSession)
+        _background_engine, _background_session_factory = background, factory
 
 
 @asynccontextmanager

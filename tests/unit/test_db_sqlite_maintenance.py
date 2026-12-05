@@ -7,6 +7,7 @@ import selectors
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,10 +65,11 @@ def _stop_subprocess(process: subprocess.Popen[str]) -> None:
 
 
 class _TrackedConnection(sqlite3.Connection):
-    __slots__ = ("closed",)
+    __slots__ = ("closed", "database")
 
-    def __init__(self, database: str) -> None:
-        super().__init__(database)
+    def __init__(self, database: str, **kwargs) -> None:
+        super().__init__(database, **kwargs)
+        self.database = database
         self.closed = False
 
     def close(self) -> None:
@@ -84,7 +86,7 @@ def _track_connections(monkeypatch: pytest.MonkeyPatch) -> list[_TrackedConnecti
     connections: list[_TrackedConnection] = []
 
     def connect(database: str | Path, *_args: object, **_kwargs: object) -> sqlite3.Connection:
-        connection = _TrackedConnection(str(database))
+        connection = _TrackedConnection(str(database), **_kwargs)
         connections.append(connection)
         return connection
 
@@ -141,19 +143,29 @@ def test_recover_cli_closes_connections_before_replacing_database(
     path_type = type(db_path)
     real_replace = path_type.replace
     real_unlink = path_type.unlink
+    real_link = os.link
+    link_checks = []
+
+    def link_without_open_database_handles(path: Path, target: Path, **kwargs) -> None:
+        if path == db_path:
+            link_checks.append(all(conn.closed for conn in connections if not conn.database.endswith(".runstate.lock")))
+        real_link(path, target, **kwargs)
+
+    monkeypatch.setattr(os, "link", link_without_open_database_handles)
 
     def replace_without_open_sqlite_handles(path: Path, target: str | Path) -> Path:
-        rename_checks.append(all(connection.closed for connection in connections))
+        rename_checks.append(all(conn.closed for conn in connections if not conn.database.endswith(".runstate.lock")))
         return real_replace(path, target)
 
-    tracked_sidecars = {
-        *(db_path.with_name(f"{db_path.name}{suffix}") for suffix in ("-wal", "-shm", "-journal")),
-        *(output_path.with_name(f"{output_path.name}{suffix}") for suffix in ("-wal", "-shm", "-journal")),
-    }
+    tracked_sidecars = {db_path.with_name(f"{db_path.name}{suffix}") for suffix in ("-wal", "-shm", "-journal")}
 
     def unlink_without_open_sqlite_handles(path: Path, *, missing_ok: bool = False) -> None:
         if path in tracked_sidecars:
-            unlink_checks.append(all(connection.closed for connection in connections))
+            unlink_checks.append(
+                all(conn.closed for conn in connections if not conn.database.endswith(".runstate.lock"))
+            )
+        if path in {Path(f"{output_path}{suffix}") for suffix in ("-wal", "-shm", "-journal")}:
+            unlink_checks.append(all(conn.closed for conn in connections if conn.database == str(output_path)))
         real_unlink(path, missing_ok=missing_ok)
 
     monkeypatch.setattr(path_type, "replace", replace_without_open_sqlite_handles)
@@ -177,7 +189,8 @@ def test_recover_cli_closes_connections_before_replacing_database(
         assert not output_path.exists()
         assert connections
         assert all(connection.closed for connection in connections)
-        assert rename_checks == [True, True]
+        assert link_checks == [True]
+        assert rename_checks == [True]
         assert unlink_checks
         assert all(unlink_checks)
 
@@ -240,11 +253,10 @@ def test_recover_replace_removes_sqlite_sidecars_before_installing_replacement(
 
     real_load_dump = recover_module._load_dump
 
-    def _load_dump_then_leave_source_wal(connection: sqlite3.Connection) -> str:
-        dump = real_load_dump(connection)
+    def _load_dump_then_leave_source_wal(connection: sqlite3.Connection) -> Iterator[str]:
+        yield from real_load_dump(connection)
         for suffix, contents in stale_sidecars.items():
             Path(f"{db_path}{suffix}").write_bytes(contents)
-        return dump
 
     monkeypatch.setattr(recover_module, "_load_dump", _load_dump_then_leave_source_wal)
 
@@ -253,11 +265,8 @@ def test_recover_replace_removes_sqlite_sidecars_before_installing_replacement(
 
     def replace_and_recreate_source_sidecar(path: Path, target: str | Path) -> Path:
         result = real_replace(path, target)
-        if path == db_path and Path(target).name.startswith(f"{db_path.name}.corrupt-"):
-            # Model a writer recreating a sidecar after source.replace() while
-            # the source path is temporarily empty. The post-rename cleanup
-            # must remove it before the recovered output is installed.
-            Path(f"{path}-wal").write_bytes(b"recreated around source rename")
+        if path == output_path and target == db_path:
+            Path(f"{db_path}-wal").write_bytes(b"recreated around installation")
         return result
 
     monkeypatch.setattr(path_type, "replace", replace_and_recreate_source_sidecar)
@@ -290,7 +299,7 @@ def test_recover_blocks_writes_during_locked_snapshot_export(
     writer_closed_before_lock_release = False
     real_load_dump = recover_module._load_dump
 
-    def _load_dump_then_attempt_source_write(connection: sqlite3.Connection) -> str:
+    def _load_dump_then_attempt_source_write(connection: sqlite3.Connection) -> Iterator[str]:
         nonlocal writer_closed_before_lock_release
         dump = real_load_dump(connection)
         try:
@@ -384,7 +393,7 @@ def test_recover_replace_restores_source_when_post_move_cleanup_fails(
         nonlocal source_cleanup_calls
         if path == db_path:
             source_cleanup_calls += 1
-            if source_cleanup_calls == 2:
+            if source_cleanup_calls == 1:
                 raise RuntimeError("simulated post-move sidecar cleanup failure")
         real_remove_sidecars(path)
 
@@ -395,7 +404,7 @@ def test_recover_replace_restores_source_when_post_move_cleanup_fails(
             recover_module.RecoveryOptions(source=db_path, output=output_path, replace=True)
         )
 
-    assert source_cleanup_calls == 2
+    assert source_cleanup_calls == 1
     assert db_path.exists()
     assert output_path.exists()
     assert not list(tmp_path.glob("store.db.corrupt-*"))
@@ -906,3 +915,188 @@ def test_fsync_directory_reports_failure_when_the_sync_raises(monkeypatch: pytes
     monkeypatch.setattr(os, "fsync", _fail)
 
     assert sqlite_utils_module._fsync_directory(tmp_path) is False
+
+
+def test_same_second_backups_rotate_by_numeric_sequence(tmp_path: Path) -> None:
+    from app.db.backup import list_sqlite_pre_migration_backups
+
+    source = tmp_path / "store.db"
+    now = datetime(2026, 7, 29, tzinfo=timezone.utc)
+    created = []
+    with closing(sqlite3.connect(source)) as connection:
+        connection.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        for index in range(14):
+            connection.execute("INSERT INTO items VALUES (?)", (index,))
+            connection.commit()
+            created.append(create_sqlite_pre_migration_backup(source, max_files=3, now=now))
+            assert list_sqlite_pre_migration_backups(source) == created[-3:]
+            with closing(sqlite3.connect(created[-1])) as snapshot:
+                assert snapshot.execute("SELECT max(id) FROM items").fetchone() == (index,)
+
+    newest = create_sqlite_pre_migration_backup(source, max_files=1, now=now - timedelta(days=1))
+    assert list_sqlite_pre_migration_backups(source) == [newest]
+
+
+def test_failed_backup_never_publishes_partial_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.db import backup
+
+    source = tmp_path / "store.db"
+    source.touch()
+    original = create_sqlite_pre_migration_backup(source, max_files=1)
+
+    def fail_copy(_source: Path, target: Path) -> None:
+        assert target.parent == source.parent
+        assert target.stat().st_mode & 0o077 == 0
+        target.write_bytes(b"incomplete")
+        assert backup.list_sqlite_pre_migration_backups(source) == [original]
+        raise OSError("interrupted copy")
+
+    monkeypatch.setattr(backup, "_sqlite_backup", fail_copy)
+    with pytest.raises(OSError, match="interrupted copy"):
+        create_sqlite_pre_migration_backup(source, max_files=1)
+    assert set(tmp_path.iterdir()) == {source, original}
+
+
+@pytest.mark.parametrize("operation", ["compact", "recover"])
+def test_offline_replacement_refuses_idle_server(tmp_path: Path, operation: str) -> None:
+    from app.db.compact import execute_sqlite_compaction
+
+    source = tmp_path / "store.db"
+    source.touch()
+    sentinel = sqlite_utils_module.acquire_sqlite_runstate_lock(source)
+    before = set(tmp_path.iterdir())
+    try:
+        with pytest.raises(sqlite_utils_module.SqliteRunStateLockError, match="lifetime lock"):
+            if operation == "compact":
+                execute_sqlite_compaction(f"sqlite:///{source}", confirm_stopped=True)
+            else:
+                recover_module.main(["--db", str(source), "--replace"])
+        assert set(tmp_path.iterdir()) == before
+    finally:
+        sqlite_utils_module.release_sqlite_runstate_lock(sentinel)
+    assert source.read_bytes() == b""
+
+
+def test_recovery_checks_private_output_before_replace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "store.db"
+    output = tmp_path / "out.db"
+    source.touch()
+    source_inode = source.stat().st_ino
+    real_check = recover_module.check_sqlite_integrity
+
+    def reject_output(path: Path, **kwargs):
+        if path == output:
+            assert path.stat().st_mode & 0o077 == 0
+            return sqlite_utils_module.IntegrityCheck(ok=False, details="incomplete")
+        return real_check(path, **kwargs)
+
+    monkeypatch.setattr(recover_module, "check_sqlite_integrity", reject_output)
+    with pytest.raises(RuntimeError, match="incomplete"):
+        recover_module.main(["--db", str(source), "--output", str(output), "--replace"])
+    assert source.stat().st_ino == source_inode
+    assert not list(tmp_path.glob("*.corrupt-*"))
+
+
+def test_recover_failed_swap_preserves_committed_wal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "store.db"
+    output = tmp_path / "recovered.db"
+    with closing(sqlite3.connect(source)) as connection:
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        connection.execute("INSERT INTO items VALUES (42)")
+        connection.commit()
+        uncheckpointed = {suffix: Path(f"{source}{suffix}").read_bytes() for suffix in ("", "-wal", "-shm")}
+
+    real_check = recover_module.check_sqlite_integrity
+
+    def leave_uncheckpointed_source(path: Path, **kwargs):
+        result = real_check(path, **kwargs)
+        if path == output:
+            # Recreate the committed, uncheckpointed database at the last closed-handle boundary.
+            for suffix, data in uncheckpointed.items():
+                Path(f"{source}{suffix}").write_bytes(data)
+        return result
+
+    real_replace = Path.replace
+
+    def fail_install(path: Path, target: str | Path) -> Path:
+        if path == output and target == source:
+            raise OSError("install interrupted")
+        return real_replace(path, target)
+
+    monkeypatch.setattr(recover_module, "check_sqlite_integrity", leave_uncheckpointed_source)
+    monkeypatch.setattr(Path, "replace", fail_install)
+    with pytest.raises(RuntimeError, match="install interrupted"):
+        recover_module.main(["--db", str(source), "--output", str(output), "--replace"])
+    for suffix, data in uncheckpointed.items():
+        assert Path(f"{source}{suffix}").read_bytes() == data
+    with closing(sqlite3.connect(source)) as connection:
+        assert connection.execute("SELECT id FROM items").fetchall() == [(42,)]
+
+
+def test_recovery_consumes_statements_as_they_are_exported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "store.db"
+    output = tmp_path / "recovered.db"
+    source.touch()
+    executed: list[str] = []
+    real_connect = sqlite3.connect
+
+    def connect(database, *args, **kwargs):
+        conn = real_connect(database, *args, **kwargs)
+        if str(database) == str(output):
+            assert output.stat().st_mode & 0o077 == 0
+            conn.set_trace_callback(executed.append)
+        return conn
+
+    def statements(_connection: sqlite3.Connection) -> Iterator[str]:
+        yield "BEGIN;"
+        yield "CREATE TABLE items (value TEXT);"
+        assert executed[-1] == "CREATE TABLE items (value TEXT);"
+        yield "INSERT INTO items VALUES ('first;\nsecond');"
+        yield "COMMIT;"
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    monkeypatch.setattr(recover_module, "_load_dump", statements)
+    recover_module.main(["--db", str(source), "--output", str(output)])
+    with closing(real_connect(output)) as connection:
+        assert connection.execute("SELECT value FROM items").fetchone() == ("first;\nsecond",)
+
+
+def test_recovery_interrupted_after_swap_restores_original(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "store.db"
+    output = tmp_path / "out.db"
+    source.touch()
+    original_inode = source.stat().st_ino
+    real_replace = Path.replace
+
+    def interrupt_after_swap(path: Path, target: str | Path) -> Path:
+        result = real_replace(path, target)
+        if path == output and target == source:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(Path, "replace", interrupt_after_swap)
+    with pytest.raises(KeyboardInterrupt):
+        recover_module.main(["--db", str(source), "--output", str(output), "--replace"])
+    assert source.stat().st_ino == original_inode
+    assert output.exists()
+    assert not list(tmp_path.glob("*.corrupt-*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation depends on Windows user privileges")
+def test_recovery_replacement_requires_direct_database_path(tmp_path: Path) -> None:
+    source = tmp_path / "store.db"
+    alias = tmp_path / "alias.db"
+    source.touch()
+    alias.symlink_to(source)
+    sentinel = sqlite_utils_module.acquire_sqlite_runstate_lock(alias)
+    try:
+        with pytest.raises(sqlite_utils_module.SqliteRunStateLockError):
+            recover_module.main(["--db", str(source), "--replace"])
+    finally:
+        sqlite_utils_module.release_sqlite_runstate_lock(sentinel)
+    with pytest.raises(ValueError, match="direct SQLite"):
+        recover_module.main(["--db", str(alias), "--replace"])
+    assert alias.is_symlink()
+    assert set(tmp_path.iterdir()) == {source, alias, sqlite_utils_module.sqlite_runstate_lock_path(source)}

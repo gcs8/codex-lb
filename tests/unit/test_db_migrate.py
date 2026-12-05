@@ -4,6 +4,7 @@ import importlib
 import json
 import sqlite3
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -607,14 +608,21 @@ def test_request_log_useragent_family_migration_backfills_only_slash_values(tmp_
                         "model": "gpt-5",
                         "status": "success",
                         "useragent": "Codex Desktop/0.142.4",
-                        "useragent_group": "Codex",
+                        "useragent_group": None,
                     },
                     {
                         "request_id": "whitespace",
                         "model": "gpt-5",
                         "status": "success",
                         "useragent": " Codex Desktop/0.142.4",
-                        "useragent_group": "Codex",
+                        "useragent_group": None,
+                    },
+                    {
+                        "request_id": "existing",
+                        "model": "gpt-5",
+                        "status": "success",
+                        "useragent": "Existing/1",
+                        "useragent_group": "operator group",
                     },
                     {
                         "request_id": "slash-free",
@@ -649,6 +657,7 @@ def test_request_log_useragent_family_migration_backfills_only_slash_values(tmp_
     assert groups == {
         "slash": "Codex Desktop",
         "whitespace": " Codex Desktop",
+        "existing": "operator group",
         "slash-free": "sentinel-slash-free",
         "null": "sentinel-null",
     }
@@ -661,8 +670,13 @@ def test_request_log_useragent_family_migration_selects_postgresql_expression(mo
     fake_bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
     selected_statements: list[object] = []
 
+    def execute(statement, _params):
+        selected_statements.append(statement)
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
+
+    fake_bind.execute = execute
     monkeypatch.setattr(migration.op, "get_bind", lambda: fake_bind)
-    monkeypatch.setattr(migration.op, "execute", selected_statements.append)
+    monkeypatch.setattr(migration.op, "get_context", lambda: SimpleNamespace(autocommit_block=nullcontext))
 
     migration.upgrade()
 
@@ -3012,3 +3026,29 @@ def test_a_multi_head_ledger_does_not_break_the_drain_check(tmp_path: Path, capl
     with caplog.at_level("WARNING", logger="app.db.migrate"):
         check_legacy_credential_drop(config, forked, "head", has_existing_schema=True)
     assert len(_drain_warnings(caplog)) == 1
+
+
+def test_useragent_backfill_commits_batches_and_resumes(tmp_path: Path) -> None:
+    path = tmp_path / "batches.db"
+    url = _db_url(path)
+    parent = "20260720_000000_add_request_log_conversation_id"
+    target = "20260722_000000_backfill_request_log_useragent_families"
+    run_upgrade(url, parent, bootstrap_legacy=False)
+    with sqlite3.connect(path) as connection:
+        connection.executemany(
+            "INSERT INTO request_logs (id, request_id, model, status, useragent) VALUES (?, 'r', 'm', 'ok', 'X/1')",
+            ((i,) for i in range(-1, 1010)),
+        )
+        connection.execute(
+            "CREATE TRIGGER stop_backfill BEFORE UPDATE OF useragent_group ON request_logs "
+            "WHEN new.id = 1000 BEGIN SELECT raise(ABORT, 'stop batch'); END"
+        )
+
+    with pytest.raises(sa_exc.IntegrityError, match="stop batch"):
+        run_upgrade(url, target, bootstrap_legacy=False)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT count(*) FROM request_logs WHERE useragent_group = 'X'").fetchone() == (1000,)
+        connection.execute("DROP TRIGGER stop_backfill")
+    run_upgrade(url, target, bootstrap_legacy=False)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT count(*) FROM request_logs WHERE useragent_group IS NULL").fetchone() == (0,)

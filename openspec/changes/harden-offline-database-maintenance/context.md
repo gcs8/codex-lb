@@ -1,0 +1,1 @@
+A file-backed server can be idle with no open application connection while its lifetime lock remains held. Offline maintenance needs that lock through replacement. For example, if installing the recovered database fails, the operator must still be able to query committed WAL rows from the original database.

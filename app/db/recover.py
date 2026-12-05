@@ -5,14 +5,14 @@ import glob
 import logging
 import os
 import sqlite3
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, Sequence
 
 from app.core.config.settings import get_settings
-from app.db.compact import acquire_sqlite_maintenance_lock, release_sqlite_maintenance_lock
+from app.db.compact import sqlite_offline_maintenance
 from app.db.sqlite_utils import IntegrityCheck, check_sqlite_integrity, sqlite_connection, sqlite_db_path_from_url
 
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ def _sqlite_recovery_lock(db_path: Path) -> Iterator[sqlite3.Connection]:
 
     The lock blocks active writers while the source dump is generated and the
     recovered file is imported. The connection is closed when this context
-    exits, before sidecars are removed or any filesystem rename, because
+    exits, before source sidecars are removed or any filesystem rename, because
     Windows rejects file mutations with an open handle. Sidecar cleanup and
     the renames therefore require the caller to keep external writers
     quiescent during the bounded post-probe window.
@@ -125,74 +125,100 @@ def _sqlite_recovery_lock(db_path: Path) -> Iterator[sqlite3.Connection]:
             connection.close()
 
 
+def _backup_path(source: Path) -> Path:
+    base = f"{source.name}.corrupt-{_timestamp()}"
+    candidate = source.with_name(base)
+    sequence = 0
+    while any(os.path.lexists(path) for path in (candidate, *_sqlite_sidecar_paths(candidate))):
+        sequence += 1
+        candidate = source.with_name(f"{base}-{sequence}")
+    return candidate
+
+
 def _replace_recovered_database(source: Path, output: Path, backup: Path) -> None:
-    source.replace(backup)
+    # Keep the live name and its journals intact until the atomic install.
+    # Links preserve the original bytes for rollback even if cleanup fails halfway.
+    links: list[tuple[Path, Path]] = []
+    installed = False
     try:
-        # A writer can recreate source sidecars after the probe closes and just
-        # before the source rename. Remove those orphaned entries while the
-        # source path is empty, before installing the recovered database.
-        _remove_sqlite_sidecars(source)
-        output.replace(source)
-    except (OSError, RuntimeError) as exc:
+        for original in (source, *_sqlite_sidecar_paths(source)):
+            saved = backup.with_name(backup.name + original.name[len(source.name) :])
+            try:
+                os.link(original, saved, follow_symlinks=False)
+            except FileNotFoundError:
+                if original == source:
+                    raise
+                continue
+            links.append((original, saved))
         try:
+            output.replace(source)
+        finally:
+            installed = not output.exists()
+        _remove_sqlite_sidecars(source)
+    except BaseException as exc:
+        if installed:
+            # Preserve the verified output and restore the backup without ever
+            # opening the new database against the old journals.
+            os.link(source, output)
             backup.replace(source)
-        except OSError as restore_exc:
-            raise RuntimeError(
-                f"failed to install recovered SQLite database at {source}: {exc}; "
-                f"failed to restore the original database from {backup}: {restore_exc}"
-            ) from exc
-        raise RuntimeError(f"failed to install recovered SQLite database at {source}: {exc}") from exc
+            for original, saved in links[1:]:
+                if not os.path.lexists(original):
+                    os.link(saved, original, follow_symlinks=False)
+        for _, saved in links:
+            saved.unlink(missing_ok=True)
+        if isinstance(exc, (OSError, RuntimeError)):
+            raise RuntimeError(f"failed to install recovered SQLite database at {source}: {exc}") from exc
+        raise
 
 
-def _load_dump(connection: sqlite3.Connection) -> str:
+def _load_dump(connection: sqlite3.Connection) -> Iterator[str]:
     try:
-        return "\n".join(connection.iterdump())
+        yield from connection.iterdump()
     except sqlite3.DatabaseError as exc:
-        message = f"failed to read sqlite dump: {exc}"
-        raise RuntimeError(message) from exc
+        raise RuntimeError(f"failed to read sqlite dump: {exc}") from exc
 
 
-def _write_dump(output: Path, dump: str) -> None:
+def _write_dump(output: Path, dump: Iterator[str]) -> None:
     try:
         with sqlite_connection(output) as conn:
             conn.execute("PRAGMA foreign_keys=OFF")
-            conn.executescript(dump)
-            conn.execute("PRAGMA foreign_keys=ON")
+            for statement in dump:
+                conn.execute(statement)
     except sqlite3.DatabaseError as exc:
-        message = f"failed to write sqlite dump: {exc}"
-        raise RuntimeError(message) from exc
+        raise RuntimeError(f"failed to write sqlite dump: {exc}") from exc
 
 
 def recover_sqlite_db(options: RecoveryOptions) -> RecoveryOutcome:
     _validate_recovery_paths(options.source, options.output)
+    if options.replace and options.source.is_symlink():
+        raise ValueError("replacement requires a direct SQLite database path")
     if not options.source.exists():
         raise FileNotFoundError(f"sqlite database not found: {options.source}")
     if options.output.exists():
         raise FileExistsError(f"output database already exists: {options.output}")
 
-    with ExitStack() as cleanup:
-        if options.replace:
-            lock_path, lock_descriptor = acquire_sqlite_maintenance_lock(options.source)
-            cleanup.callback(release_sqlite_maintenance_lock, lock_path, lock_descriptor)
-
+    with sqlite_offline_maintenance(options.source) if options.replace else nullcontext():
         integrity = check_sqlite_integrity(options.source)
         if not integrity.ok:
             logger.warning("SQLite integrity check failed details=%s", integrity.details)
         else:
             logger.info("SQLite integrity check OK. Proceeding with export/import.")
 
-        _remove_sqlite_sidecars(options.output)
         with _sqlite_recovery_lock(options.source) as source_connection:
-            dump = _load_dump(source_connection)
-            _write_dump(options.output, dump)
+            descriptor = os.open(options.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(descriptor)
+            _remove_sqlite_sidecars(options.output)
+            _write_dump(options.output, _load_dump(source_connection))
+
+        _remove_sqlite_sidecars(options.output)
 
         if options.replace:
             if not options.source.exists():
                 raise FileNotFoundError(f"sqlite database not found: {options.source}")
-            # Recovery-owned SQLite handles are closed before any sidecar unlink.
-            _remove_sqlite_sidecars(options.output)
-            _remove_sqlite_sidecars(options.source)
-            backup = options.source.with_name(f"{options.source.name}.corrupt-{_timestamp()}")
+            recovered = check_sqlite_integrity(options.output, require_existing=True)
+            if not recovered.ok:
+                raise RuntimeError(f"recovered SQLite integrity check failed: {recovered.details}")
+            backup = _backup_path(options.source)
             _replace_recovered_database(options.source, options.output, backup)
             return RecoveryOutcome(
                 source=backup,
@@ -200,8 +226,6 @@ def recover_sqlite_db(options: RecoveryOptions) -> RecoveryOutcome:
                 replaced=True,
                 integrity=integrity,
             )
-
-        _remove_sqlite_sidecars(options.output)
 
         return RecoveryOutcome(
             source=options.source,
@@ -212,7 +236,7 @@ def recover_sqlite_db(options: RecoveryOptions) -> RecoveryOutcome:
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Recover a sqlite database via .dump/.executescript.")
+    parser = argparse.ArgumentParser(description="Recover a SQLite database from a streamed SQL dump.")
     parser.add_argument("--db", help="Path to sqlite database (defaults to settings.database_url)")
     parser.add_argument(
         "--output",

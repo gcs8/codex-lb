@@ -16,24 +16,42 @@ branch_labels = None
 depends_on = None
 
 
+_BATCH_SIZE = 1000
+
+
 def upgrade() -> None:
-    dialect_name = op.get_bind().dialect.name
-    if dialect_name == "postgresql":
-        op.execute(
-            sa.text(
-                "UPDATE request_logs "
-                "SET useragent_group = substring(useragent from 1 for position('/' in useragent) - 1) "
-                "WHERE useragent IS NOT NULL AND position('/' in useragent) > 0"
-            )
-        )
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        slash = "position('/' in useragent)"
+        family = f"substring(useragent from 1 for {slash} - 1)"
     else:
-        op.execute(
-            sa.text(
-                "UPDATE request_logs "
-                "SET useragent_group = substr(useragent, 1, instr(useragent, '/') - 1) "
-                "WHERE useragent IS NOT NULL AND instr(useragent, '/') > 0"
+        slash = "instr(useragent, '/')"
+        family = f"substr(useragent, 1, {slash} - 1)"
+
+    # Each UPDATE commits independently. A retry resumes from the remaining
+    # null groups, including rows with an empty prefix before the first slash.
+    after = ""
+    last_id: int | None = None
+    with op.get_context().autocommit_block():
+        while True:
+            updated = (
+                bind.execute(
+                    sa.text(
+                        f"UPDATE request_logs SET useragent_group = {family} "
+                        "WHERE useragent_group IS NULL AND id IN ("
+                        "SELECT id FROM request_logs "
+                        f"WHERE useragent IS NOT NULL AND {slash} > 0 AND useragent_group IS NULL "
+                        f"{after} ORDER BY id LIMIT :batch_size) RETURNING id"
+                    ),
+                    {"batch_size": _BATCH_SIZE, "last_id": last_id},
+                )
+                .scalars()
+                .all()
             )
-        )
+            if not updated:
+                break
+            last_id = max(updated)
+            after = "AND id > :last_id"
 
 
 def downgrade() -> None:
