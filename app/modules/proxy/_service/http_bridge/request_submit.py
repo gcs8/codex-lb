@@ -131,7 +131,6 @@ from app.modules.proxy._service.http_bridge.service_stubs import (
     _enforce_response_create_size_limit,
     _estimated_lease_tokens_from_request_usage_budget,
     _fingerprint_input_items,
-    _inline_top_level_input_image_urls,
     _normalize_service_tier_value,
     _normalize_session_id,
     _prepare_websocket_request_state_for_account_switch,
@@ -966,8 +965,8 @@ class _HTTPBridgeRequestSubmitMixin:
                 payload_dict,
                 image_fetch_session,
                 connect_timeout,
+                allow_direct_egress=request_state.upstream_proxy_route_mode == "direct",
             )
-            inlined = await _inline_top_level_input_image_urls(inlined, image_fetch_session, connect_timeout)
         # After inlining, check if any external URLs survived (i.e. fetch
         # failed).  The upstream WS only accepts data: URLs so sending an
         # external URL would just cause a silent hang.
@@ -1870,6 +1869,7 @@ class _HTTPBridgeRequestSubmitMixin:
             await _await_task_deferring_cancellation(cleanup_task)
             raise
         try:
+            _copy_websocket_route_metadata_from_session(request_state, session)
             text_data = await self._inline_http_bridge_image_urls(text_data, request_state)
             text_data = self._http_bridge_text_with_account_installation_id(session, request_state, text_data)
             self._start_request_state_api_key_reservation_heartbeat(
@@ -1877,7 +1877,6 @@ class _HTTPBridgeRequestSubmitMixin:
                 api_key=request_state.api_key,
                 surface="http_bridge",
             )
-            _copy_websocket_route_metadata_from_session(request_state, session)
             request_state.bridge_queue_wait_started_at = clock.monotonic()
             request_state.response_create_gate_wait_started_at = clock.monotonic()
             # Bridge ownership is established before this late admission. A

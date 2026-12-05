@@ -86,7 +86,7 @@ _FAIL_CLOSED_HTTP_ROUTES: frozenset[_RouteKey] = frozenset(
         ("HTTP", "POST", "/v1/responses/compact"),
         ("HTTP", "POST", "/backend-api/transcribe"),
         ("HTTP", "POST", "/backend-api/files"),
-        ("HTTP", "POST", "/backend-api/files/{file_id}/uploaded"),
+        ("HTTP", "POST", "/backend-api/files/{file_id:file_id_path}/uploaded"),
         ("HTTP", "POST", "/v1/reset-credit"),
         ("HTTP", "POST", "/api/codex/rate-limit-reset-credits/consume/"),
         ("HTTP", "POST", "/api/codex/rate-limit-reset-credits/consume"),

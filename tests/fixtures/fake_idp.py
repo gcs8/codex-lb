@@ -1,7 +1,7 @@
 """An identity provider that never touches the network.
 
 The OIDC provider makes exactly three server-to-server calls -- discovery,
-JWKS, token -- all through ``lease_http_session`` in
+JWKS, token -- all through ``oidc_http_session`` in
 ``app.core.auth.providers.oidc``. This fixture replaces that one seam with a
 routing table, signs real RS256/ES256 tokens with real keys, and records every
 request so a test can assert what did *not* happen (no token exchange on a
@@ -274,11 +274,16 @@ class FakeIdp:
         import app.core.auth.providers.oidc as oidc_module
 
         @contextlib.asynccontextmanager
-        async def _lease(session: Any = None) -> AsyncIterator[_FakeSession]:
-            del session
+        async def _lease(url: str = "", *, addresses: tuple[str, ...] | list[str] = ()) -> AsyncIterator[_FakeSession]:
+            assert url.startswith("https://")
+            assert list(addresses) == ["192.0.2.1"]
             yield self.session()
 
-        monkeypatch.setattr(oidc_module, "lease_http_session", _lease)
+        async def resolve_ips(host: str, *, timeout_seconds: float) -> list[str]:
+            return ["192.0.2.1"]
+
+        monkeypatch.setattr(oidc_module, "resolve_global_ips", resolve_ips)
+        monkeypatch.setattr(oidc_module, "oidc_http_session", _lease)
         oidc_module.get_oidc_metadata_cache().clear()
         return self
 

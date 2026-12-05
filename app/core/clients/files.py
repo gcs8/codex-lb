@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -143,6 +144,11 @@ class FileProxyError(Exception):
         self.failure_phase = failure_phase
         # None denotes legacy transport errors without typed dispatch provenance.
         self.retryable_same_contract = retryable_same_contract
+
+
+def validate_file_id(file_id: str) -> None:
+    if file_id == "." or ".." in file_id or not re.fullmatch(r"[A-Za-z0-9._-]+", file_id):
+        raise FileProxyError(400, openai_error("invalid_file_id", "Invalid file identifier", "invalid_request_error"))
 
 
 def _build_files_headers(
@@ -314,6 +320,7 @@ async def finalize_file(
     """
     settings = with_dashboard_overrides(get_settings())
     upstream_base = (base_url or settings.upstream_base_url).rstrip("/")
+    validate_file_id(file_id)
     url = f"{upstream_base}/files/{file_id}/uploaded"
     upstream_headers = _build_files_headers(headers, access_token, account_id)
     # The finalize-poll loop runs up to ``_DEFAULT_FILE_FINALIZE_BUDGET_SECONDS``

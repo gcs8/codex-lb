@@ -50,7 +50,7 @@ class ModelSourcesService:
             id=f"src_{uuid.uuid4().hex}",
             name=_normalize_name(payload.name),
             kind=MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
-            base_url=_normalize_base_url(payload.base_url),
+            base_url=normalize_base_url(payload.base_url),
             api_key_encrypted=_encrypt_optional(self._encryptor, payload.api_key),
             is_enabled=True,
             health_status=MODEL_SOURCE_HEALTH_UNKNOWN,
@@ -78,7 +78,7 @@ class ModelSourcesService:
         if "name" in fields and payload.name is not None:
             row.name = _normalize_name(payload.name)
         if "base_url" in fields and payload.base_url is not None:
-            row.base_url = _normalize_base_url(payload.base_url)
+            row.base_url = normalize_base_url(payload.base_url)
         if "api_key" in fields:
             row.api_key_encrypted = _encrypt_optional(self._encryptor, payload.api_key)
         if "is_enabled" in fields and payload.is_enabled is not None:
@@ -130,11 +130,19 @@ def _normalize_name(value: str) -> str:
     return name
 
 
-def _normalize_base_url(value: str) -> str:
+def normalize_base_url(value: str) -> str:
     url = value.strip().rstrip("/")
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ModelSourceValidationError("Invalid model source base_url authority") from exc
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ModelSourceValidationError("Model source base_url must be an absolute HTTP(S) URL")
+    if parsed.username is not None or "?" in url or "#" in url:
+        raise ModelSourceValidationError("Model source base_url must omit userinfo, query and fragment")
+    if "\\" in url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ModelSourceValidationError("Invalid model source base_url")
     return url
 
 

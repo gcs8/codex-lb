@@ -407,3 +407,31 @@ def test_consensus_compares_canonical_ipv6_addresses() -> None:
         )
         == "2001:0db8:0:0:0:0:0:1"
     )
+
+
+def test_resolved_host_uses_captured_peer():
+    request = _request(client_host="192.0.2.8", host="service.test")
+    request.scope["client"] = ("198.51.100.9", 40000)
+    assert request_locality.resolve_request_client_host(request) == "192.0.2.8"
+    request.scope.pop("_codex_lb_raw_socket_peer")
+    assert request_locality.resolve_request_client_host(request) is None
+
+
+async def test_external_identity_audit_uses_socket_peer(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.auth import external_identity
+    from app.core.auth.dashboard_mode import DashboardAuthMode, DashboardRequestAuth
+    from app.modules.dashboard_users.identity_resolver import Denied
+
+    active = SimpleNamespace(row=SimpleNamespace())
+    registry = SimpleNamespace(get_active=AsyncMock(return_value=active))
+    cache = SimpleNamespace(resolve=AsyncMock(return_value=Denied("identity_not_provisioned")))
+    monkeypatch.setattr(external_identity, "get_auth_provider_registry", lambda: registry)
+    monkeypatch.setattr(external_identity, "get_identity_resolution_cache", lambda: cache)
+    request = _request(client_host="192.0.2.4", host="service.test")
+    request.scope["client"] = ("198.51.100.8", 40000)
+    await external_identity.resolve_trusted_header_request(
+        request, DashboardRequestAuth(DashboardAuthMode.TRUSTED_HEADER, "reader")
+    )
+    assert cache.resolve.await_args.kwargs["actor_ip"] == "192.0.2.4"

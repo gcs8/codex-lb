@@ -51,6 +51,7 @@ from app.core.clients.proxy import (  # noqa: F401  # noqa: F401
     push_stream_timeout_overrides,
     push_transcribe_timeout_overrides,
 )
+from app.core.clients.proxy import _count_external_image_urls as _count_external_image_urls
 from app.core.clients.proxy import (
     _is_inline_image_reference as _is_inline_image_reference,
 )
@@ -424,9 +425,6 @@ from app.modules.proxy._service.response_create import (
     _UPSTREAM_RESPONSE_CREATE_WARN_BYTES as _UPSTREAM_RESPONSE_CREATE_WARN_BYTES,
 )
 from app.modules.proxy._service.response_create import (
-    _count_external_image_urls as _count_external_image_urls,
-)
-from app.modules.proxy._service.response_create import (
     _enforce_response_create_size_limit as _enforce_response_create_size_limit,
 )
 from app.modules.proxy._service.response_create import (
@@ -437,9 +435,6 @@ from app.modules.proxy._service.response_create import (
 )
 from app.modules.proxy._service.response_create import (
     _inject_missing_interrupted_function_call_outputs as _inject_missing_interrupted_function_call_outputs,
-)
-from app.modules.proxy._service.response_create import (
-    _inline_top_level_input_image_urls as _inline_top_level_input_image_urls,
 )
 from app.modules.proxy._service.response_create import (
     _input_image_request_requires_http_upstream,  # noqa: F401

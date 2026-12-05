@@ -18,12 +18,10 @@ from app.core.clients.proxy import (
     _RESPONSE_CREATE_TOOL_OUTPUT_OMISSION_NOTICE,
     CODEX_INSTALLATION_ID_HEADER,
     UPSTREAM_RESPONSE_CREATE_MAX_BYTES,
-    ImageFetchSession,
     ProxyResponseError,
     _agent_control_tool_output_occurrences,
     _finalize_responses_lite_reasoning_context,
     _historical_agent_control_output_occurrences,
-    _inline_content_images,
     _is_inline_image_reference,
     _normalize_responses_lite_websocket_client_metadata,
     _payload_has_responses_lite_websocket_marker,
@@ -559,57 +557,6 @@ def _response_create_history_omission_notice_item(count: int) -> dict[str, JsonV
             }
         ],
     }
-
-
-async def _inline_top_level_input_image_urls(
-    payload: dict[str, JsonValue],
-    session: ImageFetchSession,
-    connect_timeout: float,
-) -> dict[str, JsonValue]:
-    input_value = payload.get("input")
-    if not isinstance(input_value, list):
-        return payload
-
-    updated_input: list[JsonValue] = []
-    changed = False
-    for item in input_value:
-        if not isinstance(item, dict) or item.get("type") != "input_image":
-            updated_input.append(item)
-            continue
-        inline_content_images = _service_global_or("_inline_content_images", _inline_content_images)
-        updated_item, item_changed = await inline_content_images(item, session, connect_timeout)
-        updated_input.append(updated_item)
-        changed = changed or item_changed
-    if not changed:
-        return payload
-
-    updated_payload = dict(payload)
-    updated_payload["input"] = updated_input
-    return updated_payload
-
-
-def _count_external_image_urls(payload: dict[str, JsonValue]) -> int:
-    """Count input_image items that still reference an external (non data:) URL."""
-    input_value = payload.get("input")
-    if not isinstance(input_value, list):
-        return 0
-    count = 0
-    for item in input_value:
-        if not isinstance(item, dict):
-            continue
-        content_value = item.get("content")
-        content_parts = content_value if isinstance(content_value, list) else [content_value]
-        if item.get("type") == "input_image":
-            content_parts = [item, *content_parts]
-        for part in content_parts:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") != "input_image":
-                continue
-            image_url = part.get("image_url")
-            if isinstance(image_url, str) and image_url.startswith(("http://", "https://")):
-                count += 1
-    return count
 
 
 def _enforce_response_create_size_limit(request_state: _WebSocketRequestState) -> None:

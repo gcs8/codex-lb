@@ -1283,3 +1283,11 @@ async def test_backend_files_late_finalize_connect_failure_stays_with_first_acco
         assert calls[0] == "late_poll_a"
         async with SessionLocal() as session:
             assert await FileAccountPinRepository(session).get_live_account_id("file_late_poll") == first_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("segment", ["file%20alpha", "file%2Falpha", "file%0Aalpha", "", "file..alpha"])
+async def test_finalize_requires_single_file_identifier(async_client, segment):
+    response = await async_client.post(f"/backend-api/files/{segment}/uploaded")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_file_id"

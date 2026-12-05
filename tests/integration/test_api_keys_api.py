@@ -3585,7 +3585,7 @@ async def test_api_key_reservation_released_when_compact_image_inlining_exceeds_
     key_id = created.json()["id"]
     await _import_account(async_client, "acc_compact_inline_too_large", "compact-inline-too-large@example.com")
 
-    async def fake_inline(payload_dict, session, connect_timeout):
+    async def fake_inline(payload_dict, session, connect_timeout, *, allow_direct_egress):
         del payload_dict, session, connect_timeout
         return {
             "model": _TEST_MODELS[0],

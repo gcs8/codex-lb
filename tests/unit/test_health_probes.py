@@ -366,7 +366,7 @@ async def test_internal_drain_start_sets_draining_and_marks_bridge_sessions():
 
     proxy_service = SimpleNamespace(mark_http_bridge_draining=AsyncMock())
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=proxy_service)),
     )
 
@@ -396,7 +396,7 @@ async def test_internal_drain_start_uses_hook_deadline_without_extension() -> No
     from app.modules.health.api import start_internal_drain, stop_internal_drain
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         headers={"x-codex-lb-drain-deadline-monotonic": "110"},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=None)),
     )
@@ -431,7 +431,7 @@ async def test_internal_drain_start_rejects_invalid_hook_deadline() -> None:
     from app.modules.health.api import start_internal_drain
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         headers={"x-codex-lb-drain-deadline-monotonic": "nan"},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=None)),
     )
@@ -452,7 +452,7 @@ async def test_headerless_internal_drain_remains_reversible() -> None:
     from app.modules.health.api import start_internal_drain, stop_internal_drain
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         headers={},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=None)),
     )
@@ -490,7 +490,7 @@ async def test_deadline_drain_commit_survives_route_cancellation() -> None:
         await block_bridge_mark.wait()
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         headers={"x-codex-lb-drain-deadline-monotonic": "110"},
         app=SimpleNamespace(
             state=SimpleNamespace(proxy_service=SimpleNamespace(mark_http_bridge_draining=mark_http_bridge_draining))
@@ -520,7 +520,7 @@ async def test_internal_drain_start_rejects_non_loopback_clients():
     from app.modules.health.api import start_internal_drain
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="8.8.8.8"),
+        scope={"_codex_lb_raw_socket_peer": ("192.0.2.1", 40000)},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=None)),
     )
 
@@ -534,7 +534,7 @@ async def test_internal_drain_start_rejects_non_loopback_clients():
 async def test_internal_drain_stop_clears_draining_flags():
     from app.modules.health.api import stop_internal_drain
 
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)})
 
     with patch("app.core.shutdown.stop_drain", return_value=True) as stop_drain:
         response = await stop_internal_drain(cast(Any, request))
@@ -548,7 +548,7 @@ async def test_internal_drain_stop_clears_draining_flags():
 async def test_internal_drain_stop_rejects_committed_process_shutdown():
     from app.modules.health.api import stop_internal_drain
 
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)})
 
     with patch("app.core.shutdown.stop_drain", return_value=False):
         with pytest.raises(HTTPException) as exc_info:
@@ -562,7 +562,7 @@ async def test_internal_drain_stop_rejects_committed_process_shutdown():
 async def test_internal_drain_stop_rejects_non_loopback_clients():
     from app.modules.health.api import stop_internal_drain
 
-    request = SimpleNamespace(client=SimpleNamespace(host="8.8.8.8"))
+    request = SimpleNamespace(scope={"_codex_lb_raw_socket_peer": ("192.0.2.1", 40000)})
 
     with pytest.raises(HTTPException) as exc_info:
         await stop_internal_drain(cast(Any, request))
@@ -572,10 +572,12 @@ async def test_internal_drain_stop_rejects_non_loopback_clients():
 
 @pytest.mark.asyncio
 async def test_internal_drain_start_rejects_private_network_clients():
+    from ipaddress import IPv4Address
+
     from app.modules.health.api import start_internal_drain
 
     request = SimpleNamespace(
-        client=SimpleNamespace(host="10.42.0.12"),
+        scope={"_codex_lb_raw_socket_peer": (str(IPv4Address(0x0A2A000C)), 40000)},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=None)),
     )
 
@@ -589,7 +591,7 @@ async def test_internal_drain_start_rejects_private_network_clients():
 async def test_internal_drain_status_reports_shutdown_state():
     from app.modules.health.api import internal_drain_status
 
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)})
 
     with (
         patch("app.core.shutdown.is_draining", return_value=True),
@@ -624,7 +626,7 @@ async def test_internal_drain_status_reports_bridge_activity():
         )
     )
     request = SimpleNamespace(
-        client=SimpleNamespace(host="127.0.0.1"),
+        scope={"_codex_lb_raw_socket_peer": ("127.0.0.1", 40000)},
         app=SimpleNamespace(state=SimpleNamespace(proxy_service=proxy_service)),
     )
 
@@ -647,7 +649,7 @@ async def test_internal_drain_status_reports_bridge_activity():
 async def test_internal_drain_status_rejects_non_loopback_clients():
     from app.modules.health.api import internal_drain_status
 
-    request = SimpleNamespace(client=SimpleNamespace(host="8.8.8.8"))
+    request = SimpleNamespace(scope={"_codex_lb_raw_socket_peer": ("192.0.2.1", 40000)})
 
     with pytest.raises(HTTPException) as exc_info:
         await internal_drain_status(cast(Any, request))

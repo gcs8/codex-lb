@@ -334,6 +334,7 @@ async def test_send_probe_request_uses_shared_http_client(monkeypatch):
     monkeypatch.setattr("app.modules.accounts.service.lease_http_session", lambda: _Lease())
 
     status = await service._send_probe_request(
+        route=None,
         access_token=_PROBE_TOKEN_PLAINTEXT,
         chatgpt_account_id=_CHATGPT_ACCOUNT_ID,
         model="gpt-5.5-test",
@@ -352,3 +353,28 @@ async def test_send_probe_request_uses_shared_http_client(monkeypatch):
     assert captured["timeout"].total == 30.0
     assert captured["timeout"].connect is None
     assert captured["timeout"].sock_connect == 10.0
+
+
+async def test_account_probe_uses_selected_transport_and_releases_response(monkeypatch):
+    from app.core.upstream_proxy.types import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+
+    account = _make_account()
+    service = _build_service(account)
+    route = ResolvedUpstreamRoute(
+        "account_bound", "pool", ResolvedProxyEndpoint("endpoint", "https", "proxy.test", 443)
+    )
+    resolve = AsyncMock(return_value=route)
+    response = SimpleNamespace(status=204, release=AsyncMock())
+    client = SimpleNamespace(request=AsyncMock(return_value=response), close=AsyncMock())
+    monkeypatch.setattr("app.modules.accounts.service.resolve_upstream_route", resolve)
+    monkeypatch.setattr("app.modules.accounts.service.create_codex_session", Mock())
+    monkeypatch.setattr("app.modules.accounts.service.CodexClient", lambda session: client)
+    monkeypatch.setattr("app.modules.accounts.service.lease_http_session", Mock(side_effect=AssertionError))
+    result = await service.probe_account(account.id)
+    assert result and result.probe_status_code == 204
+    assert resolve.await_args is not None
+    assert resolve.await_args.kwargs["account_id"] == account.id
+    assert client.request.await_args.kwargs["route"] is route
+    assert client.request.await_args.kwargs["buffer_response"] is False
+    response.release.assert_awaited_once()
+    client.close.assert_awaited_once()

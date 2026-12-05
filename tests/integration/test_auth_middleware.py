@@ -1332,3 +1332,38 @@ async def test_codex_usage_blocks_unregistered_chatgpt_account_id(async_client, 
     )
     assert blocked.status_code == 401
     assert blocked.json()["error"]["code"] == "invalid_api_key"
+
+
+@pytest.mark.parametrize("raw_peer, expected", [("192.0.2.5", True), ("198.51.100.8", False)])
+async def test_dashboard_identity_and_groups_follow_socket_peer(monkeypatch, raw_peer, expected):
+    from app.core.middleware.trusted_proxy_headers import add_trusted_proxy_headers_middleware
+
+    _set_dashboard_auth_env(
+        monkeypatch,
+        mode=DashboardAuthMode.TRUSTED_HEADER,
+        trust_proxy_headers=True,
+        trusted_proxy_cidrs="192.0.2.0/24",
+        proxy_header="X-Dashboard-Subject",
+    )
+    monkeypatch.setenv("CODEX_LB_DASHBOARD_AUTH_PROXY_GROUPS_HEADER", "X-Dashboard-Groups")
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    get_settings.cache_clear()
+    app = FastAPI()
+    add_dashboard_auth_proxy_middleware(app)
+    add_trusted_proxy_headers_middleware(app)
+
+    @app.get("/")
+    async def identity(request: Request):
+        return [request.headers.getlist("X-Dashboard-Subject"), request.headers.getlist("X-Dashboard-Groups")]
+
+    headers = [
+        ("X-Dashboard-Subject", "reader"),
+        ("X-Dashboard-Groups", "read"),
+        ("X-Dashboard-Groups", "write"),
+        ("X-Forwarded-For", "198.51.100.8" if expected else "192.0.2.5"),
+    ]
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=(raw_peer, 40000)), base_url="http://lb.test"
+    ) as client:
+        response = await client.get("/", headers=headers)
+    assert response.json() == ([["reader"], ["read", "write"]] if expected else [[], []])

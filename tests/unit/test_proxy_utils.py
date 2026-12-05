@@ -8508,7 +8508,7 @@ async def test_stream_responses_starts_upstream_timer_after_image_inlining(monke
     inline_ran = False
     recorded: dict[str, float | None] = {}
 
-    async def fake_inline(payload_dict, session, connect_timeout):
+    async def fake_inline(payload_dict, session, connect_timeout, *, allow_direct_egress):
         nonlocal inline_ran
         inline_ran = True
         return payload_dict
@@ -12716,7 +12716,7 @@ async def test_compact_responses_starts_upstream_timer_after_image_inlining(monk
     inline_ran = False
     recorded: dict[str, float | None] = {}
 
-    async def fake_inline(payload_dict, session, connect_timeout):
+    async def fake_inline(payload_dict, session, connect_timeout, *, allow_direct_egress):
         nonlocal inline_ran
         inline_ran = True
         return payload_dict
@@ -13102,7 +13102,7 @@ async def test_compact_responses_rejects_image_inlining_that_exceeds_wire_budget
         upstream_connect_timeout_seconds = 1.0
         trace_channels = frozenset()
 
-    async def fake_inline(payload_dict, session, connect_timeout):
+    async def fake_inline(payload_dict, session, connect_timeout, *, allow_direct_egress):
         del payload_dict, session, connect_timeout
         return {
             "model": "gpt-5.1",
@@ -53335,7 +53335,7 @@ async def test_inline_http_bridge_image_urls_converts_external_urls(monkeypatch)
     data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
     inlined_payloads: list[dict] = []
 
-    async def fake_inline(payload_dict, _session, _timeout):
+    async def fake_inline(payload_dict, _session, _timeout, *, allow_direct_egress):
         inlined_payloads.append(payload_dict)
         # Simulate converting the http URL to a data URL
         d = dict(payload_dict)
@@ -53427,7 +53427,7 @@ async def test_inline_http_bridge_image_urls_rechecks_expanded_payload_size(monk
         ],
     }
 
-    async def fake_inline(payload_dict, _session, _timeout):
+    async def fake_inline(payload_dict, _session, _timeout, *, allow_direct_egress):
         assert payload_dict == original_payload
         return expanded_payload
 
@@ -54108,12 +54108,9 @@ def test_count_external_image_urls_handles_top_level_input_image() -> None:
 async def test_inline_http_bridge_image_urls_converts_top_level_input_image(monkeypatch):
     data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
 
-    async def fake_inline_nested(payload_dict, _session, _timeout):
-        return dict(payload_dict)
-
-    async def fake_inline_content(content, _session, _timeout):
-        assert content == {"type": "input_image", "image_url": "https://example.com/top.png"}
-        return {"type": "input_image", "image_url": data_url}, True
+    async def fake_fetch(_session, url, _timeout):
+        assert url == "https://image.example/top.png"
+        return data_url
 
     class FakeSettings:
         upstream_connect_timeout_seconds = 5.0
@@ -54126,15 +54123,14 @@ async def test_inline_http_bridge_image_urls_converts_top_level_input_image(monk
             pass
 
     monkeypatch.setattr(proxy_service, "get_settings", lambda: FakeSettings())
-    monkeypatch.setattr(proxy_service, "_inline_input_image_urls", fake_inline_nested)
-    monkeypatch.setattr(proxy_service, "_inline_content_images", fake_inline_content)
+    monkeypatch.setattr(proxy_module, "_fetch_image_data_url", fake_fetch)
     monkeypatch.setattr(proxy_service, "lease_http_session", lambda: FakeSession())
     monkeypatch.setattr(proxy_service, "_as_image_fetch_session", lambda s: s)
 
     original_payload = {
         "type": "response.create",
         "model": "gpt-5.5",
-        "input": [{"type": "input_image", "image_url": "https://example.com/top.png"}],
+        "input": [{"type": "input_image", "image_url": "https://image.example/top.png"}],
     }
     text_data = json.dumps(original_payload, ensure_ascii=True, separators=(",", ":"))
     request_state = proxy_service._WebSocketRequestState(
@@ -54149,6 +54145,7 @@ async def test_inline_http_bridge_image_urls_converts_top_level_input_image(monk
     )
 
     service = proxy_service.ProxyService.__new__(proxy_service.ProxyService)
+    request_state.upstream_proxy_route_mode = "direct"
     result = await service._inline_http_bridge_image_urls(text_data, request_state)
 
     result_dict = json.loads(result)
@@ -54162,7 +54159,7 @@ async def test_inline_http_bridge_image_urls_skips_data_urls(monkeypatch):
 
     inlined_payloads: list[dict] = []
 
-    async def fake_inline(payload_dict, _session, _timeout):
+    async def fake_inline(payload_dict, _session, _timeout, *, allow_direct_egress):
         inlined_payloads.append(payload_dict)
         return dict(payload_dict)
 
@@ -54218,7 +54215,7 @@ async def test_inline_http_bridge_image_urls_rejects_when_fetch_fails(monkeypatc
     must raise a 400 error immediately rather than letting upstream hang."""
     from app.core.clients.proxy import ProxyResponseError
 
-    async def fake_inline_noop(payload_dict, _session, _timeout):
+    async def fake_inline_noop(payload_dict, _session, _timeout, *, allow_direct_egress):
         # Simulate fetch failure: return unchanged payload
         return dict(payload_dict)
 
@@ -57736,3 +57733,32 @@ async def test_process_upstream_websocket_text_routes_anonymous_output_to_create
     send_downstream.assert_awaited_once()
     assert send_downstream.await_args is not None
     assert send_downstream.await_args.kwargs["text"] == text
+
+
+@pytest.mark.parametrize("route_mode", [None, "account_bound", "default_pool"])
+async def test_bridge_external_images_require_direct_route_metadata(monkeypatch, route_mode):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lease():
+        yield object()
+
+    fetch = AsyncMock()
+    monkeypatch.setattr(proxy_module, "_fetch_image_data_url", fetch)
+    monkeypatch.setattr(proxy_service, "lease_http_session", lease)
+    state = proxy_service._WebSocketRequestState(
+        request_id="req",
+        model="model",
+        service_tier=None,
+        reasoning_effort=None,
+        api_key_reservation=None,
+        started_at=0,
+        awaiting_response_created=True,
+        upstream_proxy_route_mode=route_mode,
+    )
+    service = proxy_service.ProxyService.__new__(proxy_service.ProxyService)
+    request = json.dumps({"input": [{"type": "input_image", "image_url": "https://image.test/a"}]})
+    with pytest.raises(proxy_module.ProxyResponseError) as rejected:
+        await service._inline_http_bridge_image_urls(request, state)
+    assert rejected.value.payload["error"]["code"] == "image_download_unavailable"
+    fetch.assert_not_awaited()

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config.settings import get_settings
 from app.core.shutdown import DRAIN_DEADLINE_HEADER
+from app.core.socket_peer import raw_socket_peer_host
 from app.core.utils.time import utcnow
 from app.db.models import BridgeRingMember
 from app.db.session import get_session
@@ -94,7 +95,7 @@ async def health_ready() -> HealthCheckResponse:
 
 @router.post("/internal/drain/start", include_in_schema=False)
 async def start_internal_drain(request: Request) -> HealthCheckResponse:
-    client_host = request.client.host if request.client is not None else None
+    client_host = raw_socket_peer_host(request)
     if not _is_internal_client_host(client_host):
         raise HTTPException(status_code=403, detail="Internal access required")
 
@@ -135,7 +136,7 @@ async def start_internal_drain(request: Request) -> HealthCheckResponse:
 
 @router.post("/internal/drain/stop", include_in_schema=False)
 async def stop_internal_drain(request: Request) -> HealthCheckResponse:
-    client_host = request.client.host if request.client is not None else None
+    client_host = raw_socket_peer_host(request)
     if not _is_internal_client_host(client_host):
         raise HTTPException(status_code=403, detail="Internal access required")
 
@@ -149,7 +150,7 @@ async def stop_internal_drain(request: Request) -> HealthCheckResponse:
 
 @router.get("/internal/drain/status", include_in_schema=False)
 async def internal_drain_status(request: Request) -> HealthCheckResponse:
-    client_host = request.client.host if request.client is not None else None
+    client_host = raw_socket_peer_host(request)
     if not _is_internal_client_host(client_host):
         raise HTTPException(status_code=403, detail="Internal access required")
 

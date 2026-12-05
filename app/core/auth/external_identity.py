@@ -16,6 +16,7 @@ from app.core.auth.dashboard_mode import DashboardAuthMode, DashboardRequestAuth
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.providers import TrustedHeaderProvider
 from app.core.auth.providers.registry import get_auth_provider_registry
+from app.core.socket_peer import raw_socket_peer_host
 from app.db.models import AuthProviderKind, DashboardAuthProvider, DashboardUser, DashboardUserStatus
 from app.modules.dashboard_users.identity_resolver import (
     DenialCode,
@@ -60,7 +61,7 @@ async def resolve_trusted_header_request(
     identity = TrustedHeaderProvider().identity_from_subject(request_auth.actor, groups=request_auth.groups)
     if identity is None:
         return None
-    actor_ip = request.client.host if request.client else None
+    actor_ip = raw_socket_peer_host(request)
     result = await get_identity_resolution_cache().resolve(identity, active.row, actor_ip=actor_ip)
     resolution = await _from_result(active.row, result)
     request.state.external_resolution = resolution

@@ -400,7 +400,7 @@ def _trusted_proxy_networks() -> tuple[IPv4Network | IPv6Network, ...]:
 
 def resolve_request_client_host(request: HTTPConnection) -> str | None:
     settings = get_settings()
-    socket_ip = request.client.host if request.client else None
+    socket_ip = raw_socket_peer_host(request)
     return resolve_connection_client_ip(
         request.headers,
         socket_ip,

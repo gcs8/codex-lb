@@ -5,6 +5,7 @@ from typing import cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette._utils import get_route_path
 from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -24,7 +25,7 @@ from app.modules.firewall.service import FirewallRepositoryPort, FirewallService
 
 
 class ApiFirewallMiddleware:
-    """IP allowlist for ``/v1/*`` and ``/backend-api/codex/*`` HTTP requests.
+    """IP allowlist for proxy-facing HTTP requests.
 
     Pure ASGI: unprotected paths pass through with a single prefix check, and
     allow decisions are answered from the in-memory TTL cache; the database is
@@ -45,7 +46,7 @@ class ApiFirewallMiddleware:
         self._firewall_cache = firewall_cache
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not _is_protected_api_path(scope["path"]):
+        if scope["type"] != "http" or not _is_protected_api_path(get_route_path(scope)):
             await self.app(scope, receive, send)
             return
 
@@ -90,10 +91,19 @@ def add_api_firewall_middleware(app: FastAPI) -> None:
     )
 
 
+_PROTECTED_PATH_PREFIXES = (
+    "/v1",
+    "/backend-api/codex",
+    "/backend-api/transcribe",
+    "/backend-api/files",
+    "/backend-api/wham/agent-identities/jwks",
+    "/api/codex/usage",
+    "/api/codex/rate-limit-reset-credits",
+)
+
+
 def _is_protected_api_path(path: str) -> bool:
-    if path == "/backend-api/codex" or path.startswith("/backend-api/codex/"):
-        return True
-    return path == "/v1" or path.startswith("/v1/")
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in _PROTECTED_PATH_PREFIXES)
 
 
 def _resolve_client_ip(
