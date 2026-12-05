@@ -1,3 +1,4 @@
+import { QueryLoadError } from "@/components/query-load-error";
 import { Activity, CalendarClock } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -140,13 +141,12 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
         </div>
       </div>
 
-      {error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
+      {settingsQuery.error && !effectiveDraft ? (
+        <QueryLoadError error={settingsQuery.error} retry={() => void settingsQuery.refetch()} />
+      ) : error ? <AlertMessage variant="error">{error}</AlertMessage> : null}
 
-      {!effectiveDraft ? (
-        <div className="py-8">
-          <SpinnerBlock />
-        </div>
-      ) : (
+      {!effectiveDraft && !settingsQuery.error ? <SpinnerBlock /> : null}
+      {effectiveDraft ? (
         <>
           <div className="grid gap-3 lg:grid-cols-[1.2fr_0.8fr]">
             <div className="divide-y rounded-lg border">
@@ -496,7 +496,7 @@ export function QuotaPlannerSection({ disabled = false }: QuotaPlannerSectionPro
             </div>
           </div>
         </>
-      )}
+      ) : null}
     </section>
   );
 }

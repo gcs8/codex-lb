@@ -68,7 +68,7 @@ export function AutomationsPauseToggle() {
         checked={paused}
         disabled={busy}
         onCheckedChange={(checked) =>
-          void save(buildSettingsUpdateRequest(settings, { automationsSchedulerEnabled: !checked }))
+          void save(buildSettingsUpdateRequest(settings, { automationsSchedulerEnabled: !checked })).catch(() => undefined)
         }
       />
     </div>

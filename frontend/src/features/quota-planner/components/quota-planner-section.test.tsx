@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { QuotaPlannerSection } from "@/features/quota-planner/components/quota-planner-section";
@@ -82,4 +82,15 @@ describe("QuotaPlannerSection", () => {
     expect(screen.getByText(formatPeakLabel("default"))).toBeInTheDocument();
     expect(decision.details?.target_peak_at).toBe(TARGET_PEAK_AT);
   });
+  it("offers retry when settings cannot be loaded", () => {
+    const refetch = vi.fn();
+    hookMocks.useQuotaPlanner.mockReturnValue({
+      ...hookMocks.useQuotaPlanner(), settingsQuery: { data: undefined, error: new Error("Settings unavailable"), refetch },
+    });
+    render(<QuotaPlannerSection />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Settings unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
 });

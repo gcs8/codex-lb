@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -131,6 +132,7 @@ const asUseReportsResult = (
 
 describe("ReportsPage", () => {
   beforeEach(() => {
+    useAuthStore.setState({ permissions: ["accounts:read:all"], canWrite: true });
     useReportsMock.mockReset();
     useReportsOptionsMock.mockReset();
     useThreadIdentityMock.mockReset();

@@ -240,9 +240,9 @@ describe("OauthDialog", () => {
     });
   });
 
-  it("renders intro stage with method selection and starts flow", async () => {
+  it.each([true, false])("renders intro stage with method selection and starts flow (success %s)", async (success) => {
     const user = userEvent.setup();
-    const onStart = vi.fn().mockResolvedValue(undefined);
+    const onStart = success ? vi.fn().mockResolvedValue(undefined) : vi.fn().mockRejectedValue(new Error("Start unavailable"));
 
     render(
       <OauthDialog

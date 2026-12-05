@@ -187,7 +187,7 @@ export function DashboardPage() {
           break;
         case "resume":
           if (canWriteAccounts) {
-            void resumeMutation.mutateAsync(account.accountId);
+            void resumeMutation.mutateAsync(account.accountId).catch(() => undefined);
           }
           break;
         case "reauth":
@@ -198,7 +198,7 @@ export function DashboardPage() {
             void limitWarmupMutation.mutateAsync({
               accountId: account.accountId,
               enabled: !account.limitWarmupEnabled,
-            });
+            }).catch(() => undefined);
           }
           break;
         case "reset-credit":
@@ -223,6 +223,7 @@ export function DashboardPage() {
     updateFilters({ conversationId: null, offset: 0 });
   }, [updateFilters]);
 
+  const blurred = usePrivacyStore((s) => s.blurred);
   const overview = dashboardQuery.data;
   const logPage = logsQuery.data;
 
@@ -237,10 +238,11 @@ export function DashboardPage() {
       {
         isDark,
         showAccountBurnrate,
+        blurred,
       },
       projectionsQuery.data,
     );
-  }, [overview, logPage, isDark, showAccountBurnrate, projectionsQuery.data, resolvedLanguage]);
+  }, [overview, logPage, blurred, isDark, showAccountBurnrate, projectionsQuery.data, resolvedLanguage]);
 
   const accountOptions = useMemo(() => {
     const entries = new Map<string, { label: string; isEmail: boolean }>();
@@ -277,7 +279,6 @@ export function DashboardPage() {
     [optionsQuery.data?.modelOptions],
   );
 
-  const blurred = usePrivacyStore((s) => s.blurred);
 
   const conversationSummary = useMemo(() => {
     const conv = logPage?.conversation;

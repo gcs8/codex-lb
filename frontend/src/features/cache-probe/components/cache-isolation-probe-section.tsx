@@ -1,3 +1,4 @@
+import { usePrivacyStore } from "@/hooks/use-privacy";
 import { useMemo } from "react";
 import { FlaskConical } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -61,6 +62,7 @@ export type CacheIsolationProbeSectionProps = {
  */
 export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationProbeSectionProps) {
   const { t } = useTranslation();
+  const blurred = usePrivacyStore((state) => state.blurred);
   const {
     planQuery,
     runMutation,
@@ -161,7 +163,7 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
               <p className="text-xs text-muted-foreground">
                 {plan.seedAccount
                   ? t("cacheProbe.cost.accounts", {
-                      seed: plan.seedAccount.label,
+                      seed: blurred ? "•••" : plan.seedAccount.label,
                       others: plannedOtherCount,
                       model: plan.model ?? "—",
                     })
@@ -217,7 +219,7 @@ export function CacheIsolationProbeSection({ disabled = false }: CacheIsolationP
               {result.calls.map((call) => (
                 <TableRow key={call.sequence}>
                   <TableCell className="tabular-nums">{call.sequence}</TableCell>
-                  <TableCell>{call.accountLabel}</TableCell>
+                  <TableCell>{blurred ? "•••" : call.accountLabel}</TableCell>
                   <TableCell>{t(`cacheProbe.roles.${call.role}`)}</TableCell>
                   <TableCell className="tabular-nums">{cachedTokensCell(call)}</TableCell>
                   <TableCell>

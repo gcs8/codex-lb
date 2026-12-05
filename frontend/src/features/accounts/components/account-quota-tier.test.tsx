@@ -176,4 +176,14 @@ describe("AccountQuotaTier", () => {
     await user.type(screen.getByLabelText("Tier multiplier"), "500");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
+  it("retains a quota override when a reset fails", async () => {
+    const { onSave } = renderTier({ quotaTierMultiplier: 3, quotaTierMultiplierExpiresAt: "2026-10-30T07:00:00Z" });
+    onSave.mockRejectedValueOnce(new Error("Save unavailable"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Use plan default" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Use plan default" })).toBeEnabled());
+    expect(onSave).toHaveBeenCalledWith("acc_tier", null, null);
+    expect(screen.getByLabelText("Tier multiplier")).toHaveValue("3");
+    expect(screen.getByLabelText("Override ends")).toHaveValue("2026-10-29");
+  });
+
 });

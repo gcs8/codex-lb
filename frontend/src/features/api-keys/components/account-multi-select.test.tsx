@@ -1,7 +1,8 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAccountSummary } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
@@ -10,6 +11,8 @@ import { renderWithProviders } from "@/test/utils";
 import { AccountMultiSelect } from "./account-multi-select";
 
 describe("AccountMultiSelect", () => {
+  beforeEach(() => { useAuthStore.setState({ permissions: ["accounts:read:all"] }); });
+
   it("shows available account limits inside the picker", async () => {
     server.use(
       http.get("/api/accounts", () =>

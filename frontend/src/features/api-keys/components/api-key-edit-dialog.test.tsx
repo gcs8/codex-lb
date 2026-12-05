@@ -1,8 +1,9 @@
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LimitRuleCreate } from "@/features/api-keys/schemas";
 import { createAccountSummary, createApiKey } from "@/test/mocks/factories";
@@ -13,6 +14,8 @@ import { ApiKeyEditDialog } from "./api-key-edit-dialog";
 import { hasLimitRuleChanges } from "./limit-rules-utils";
 
 describe("ApiKeyEditDialog", () => {
+  beforeEach(() => { useAuthStore.setState({ permissions: ["accounts:read:all"] }); });
+
   it("loads and revokes the persisted redemption permission", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -388,6 +391,7 @@ describe("ApiKeyEditDialog", () => {
       />,
     );
 
+    await user.click(screen.getByRole("checkbox", { name: "Remove account restriction (allow all accounts)" }));
     const nameInput = screen.getByLabelText("Name");
     await user.clear(nameInput);
     await user.type(nameInput, "Renamed key");
@@ -400,6 +404,37 @@ describe("ApiKeyEditDialog", () => {
     const payload = onSubmit.mock.calls[0][0];
     expect(payload.name).toBe("Renamed key");
     expect(payload.assignedAccountIds).toEqual([]);
+  });
+
+  it("preserves an empty account restriction when renaming a key", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+
+    renderWithProviders(
+      <ApiKeyEditDialog
+        open
+        busy={false}
+        apiKey={createApiKey({
+          accountAssignmentScopeEnabled: true,
+          assignedAccountIds: [],
+        })}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText("Name");
+    await user.clear(nameInput);
+    await user.type(nameInput, "Renamed key");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.name).toBe("Renamed key");
+    expect(payload).not.toHaveProperty("assignedAccountIds");
   });
 
   it("keeps a deny-all source scope when editing an unrelated field", async () => {

@@ -45,6 +45,7 @@ describe("AppHeader", () => {
   beforeEach(() => {
     useAuthStore.setState({
       permissions: ADMIN_PERMISSIONS,
+      stepUp: { methods: ["password"], verifiedAt: null, expiresAt: null },
       user: null,
       tier: "individual",
       canWrite: true,
@@ -234,13 +235,14 @@ describe("AppHeader", () => {
         canWrite: true,
         passwordManagementEnabled: true,
         passwordSessionActive: false,
+        stepUp: { methods: ["oidc"], verifiedAt: null, expiresAt: null },
       });
 
       renderHeader();
 
       await user.click(screen.getByRole("button", { name: /ops\s*·\s*Operator/ }));
-      expect(await screen.findByRole("menuitem", { name: "My password" })).toBeInTheDocument();
-      expect(screen.queryByRole("menuitem", { name: "My two-factor" })).not.toBeInTheDocument();
+      expect(await screen.findByRole("menuitem", { name: "My two-factor" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "My password" })).not.toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: "Invite teammate" })).not.toBeInTheDocument();
     });
 
@@ -273,6 +275,8 @@ describe("AppHeader", () => {
       await user.keyboard("{Enter}");
       const first = await screen.findByRole("menuitem", { name: "My password" });
       await waitFor(() => expect(first).toHaveFocus());
+      await user.keyboard("{ArrowDown}");
+      expect(screen.getByRole("menuitem", { name: "My two-factor" })).toHaveFocus();
       await user.keyboard("{ArrowDown}");
       expect(screen.getByRole("menuitem", { name: "Invite teammate" })).toHaveFocus();
       await user.keyboard("{ArrowDown}");

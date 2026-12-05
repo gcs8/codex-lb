@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { usePrivacyStore } from "@/hooks/use-privacy";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -193,4 +194,18 @@ describe("CacheIsolationProbeSection", () => {
     expect(screen.getByTestId("cache-isolation-probe-result")).toHaveTextContent("Inconclusive");
     expect(screen.getByTestId("cache-isolation-probe-result")).not.toHaveTextContent("Shared across accounts");
   });
+  it("conceals planned and measured account labels in privacy mode", () => {
+    usePrivacyStore.setState({ blurred: true });
+    try {
+      mockHook({ result: run() });
+      render(<CacheIsolationProbeSection />);
+      expect(screen.getByTestId("cache-isolation-probe-cost")).not.toHaveTextContent("Seed ·");
+      expect(screen.getByTestId("cache-isolation-probe-cost")).toHaveTextContent("•••");
+      expect(screen.getAllByText("•••")).toHaveLength(2);
+      expect(screen.queryByText("Two")).not.toBeInTheDocument();
+    } finally {
+      act(() => usePrivacyStore.setState({ blurred: false }));
+    }
+  });
+
 });

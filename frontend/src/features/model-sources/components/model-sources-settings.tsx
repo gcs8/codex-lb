@@ -136,7 +136,7 @@ export function ModelSourcesSettings({ disabled = false }: ModelSourcesSettingsP
                       void updateMutation.mutateAsync({
                         sourceId: source.id,
                         payload: { isEnabled: checked },
-                      })
+                      }).catch(() => undefined)
                     }
                   />
                   <Button
@@ -193,7 +193,7 @@ export function ModelSourcesSettings({ disabled = false }: ModelSourcesSettingsP
         onOpenChange={deleteDialog.onOpenChange}
         onConfirm={() => {
           if (!deleteDialog.data) return;
-          void deleteMutation.mutateAsync(deleteDialog.data.id).finally(() => deleteDialog.hide());
+          void deleteMutation.mutateAsync(deleteDialog.data.id).finally(() => deleteDialog.hide()).catch(() => undefined);
         }}
       />
     </section>

@@ -82,6 +82,7 @@ function mockAccountsQuery(accounts: AccountSummary[]) {
     exportAuthMutation: idleMutation(),
     setAliasMutation: idleMutation(),
     limitWarmupMutation: idleMutation(),
+    quotaTierMutation: idleMutation(),
     routingPolicyMutation: idleMutation(),
     updateMutation: idleMutation(),
   } as unknown as ReturnType<typeof useAccounts>);
@@ -239,6 +240,7 @@ describe("AccountsPage", () => {
       exportAuthMutation: idleMutation(),
       setAliasMutation: idleMutation(),
       limitWarmupMutation: idleMutation(),
+      quotaTierMutation: idleMutation(),
       routingPolicyMutation: idleMutation(),
       updateMutation: idleMutation(),
     } as unknown as ReturnType<typeof useAccounts>);
@@ -281,6 +283,7 @@ describe("AccountsPage", () => {
       exportAuthMutation: idleMutation(),
       setAliasMutation: idleMutation(),
       limitWarmupMutation: idleMutation(),
+      quotaTierMutation: idleMutation(),
       routingPolicyMutation: idleMutation(),
       updateMutation: idleMutation(),
     } as unknown as ReturnType<typeof useAccounts>);
@@ -327,6 +330,7 @@ describe("AccountsPage", () => {
       exportAuthMutation: idleMutation(),
       setAliasMutation: idleMutation(),
       limitWarmupMutation: idleMutation(),
+      quotaTierMutation: idleMutation(),
       routingPolicyMutation: idleMutation(),
       updateMutation: idleMutation(),
     } as unknown as ReturnType<typeof useAccounts>);
@@ -384,6 +388,7 @@ describe("AccountsPage", () => {
       exportAuthMutation: idleMutation(),
       setAliasMutation: idleMutation(),
       limitWarmupMutation: idleMutation(),
+      quotaTierMutation: idleMutation(),
       routingPolicyMutation: idleMutation(),
       updateMutation: idleMutation(),
     } as unknown as ReturnType<typeof useAccounts>);
@@ -447,6 +452,7 @@ describe("AccountsPage", () => {
       exportAuthMutation: idleMutation(),
       setAliasMutation: idleMutation(),
       limitWarmupMutation: idleMutation(),
+      quotaTierMutation: idleMutation(),
       routingPolicyMutation: idleMutation(),
       updateMutation: idleMutation(),
     } as unknown as ReturnType<typeof useAccounts>);
@@ -462,4 +468,16 @@ describe("AccountsPage", () => {
     expect(probe).toHaveBeenCalledWith({ accountId: "acc-probe" });
     expect(screen.queryByRole("alertdialog", { name: "Reset usage" })).not.toBeInTheDocument();
   });
+  it("offers retry when the account list cannot be loaded", async () => {
+    mockAccountsQuery([]);
+    const refetch = vi.fn();
+    mockedUseAccounts.mockReturnValue({
+      ...useAccounts(), accountsQuery: { data: undefined, error: new Error("List unavailable"), refetch },
+    });
+    render(<MemoryRouter><AccountsPage /></MemoryRouter>);
+    expect(screen.getByRole("alert")).toHaveTextContent("List unavailable");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
 });

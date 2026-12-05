@@ -1,4 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { ADMIN_PERMISSIONS } from "@/test/mocks/factories";
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -19,6 +21,7 @@ function getJobRow(jobName: string): HTMLElement {
 
 describe("automations page integration", () => {
 	beforeEach(() => {
+		useAuthStore.setState({ permissions: ADMIN_PERMISSIONS, canWrite: true });
 		window.history.pushState({}, "", "/automations");
 	});
 
@@ -124,6 +127,10 @@ describe("automations page integration", () => {
 
 		const row = getJobRow("All accounts job");
 		expect(within(row).getByText("All accounts")).toBeInTheDocument();
+		act(() => useAuthStore.setState({ canWrite: false }));
+		expect(screen.getByRole("button", { name: "Add automation" })).toBeDisabled();
+		expect(within(row).getByRole("switch")).toBeDisabled();
+		for (const button of within(row).getAllByRole("button")) expect(button).toBeDisabled();
 		expect(screen.queryByText("No accounts available. Add at least one account.")).not.toBeInTheDocument();
 	});
 

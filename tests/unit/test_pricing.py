@@ -246,7 +246,7 @@ def test_calculate_cost_from_usage_priority_service_tier():
 
     cost = calculate_cost_from_usage(usage, price, service_tier="priority")
 
-    assert cost == pytest.approx(35.0)
+    assert cost == pytest.approx(55.0)
 
 
 def test_calculate_cost_from_usage_flex_service_tier():
@@ -348,7 +348,7 @@ def test_calculate_cost_from_usage_service_tier_trims_whitespace():
     priority_cost = calculate_cost_from_usage(usage, priority_price, service_tier=" priority ")
     flex_cost = calculate_cost_from_usage(usage, flex_price, service_tier=" flex ")
 
-    assert priority_cost == pytest.approx(35.0)
+    assert priority_cost == pytest.approx(55.0)
     assert flex_cost == pytest.approx(2.625)
 
 
@@ -482,4 +482,64 @@ def test_calculate_costs_uses_service_tier():
 
     result = calculate_costs(items, DEFAULT_PRICING_MODELS, DEFAULT_MODEL_ALIASES)
 
-    assert result.total_usd_7d == pytest.approx(35.0)
+    assert result.total_usd_7d == pytest.approx(55.0)
+
+
+@pytest.mark.parametrize("tier", ["priority", "fast", "ultrafast"])
+def test_tier_inherits_model_long_context_adjustments(tier):
+    price = ModelPrice(
+        4,
+        10,
+        1,
+        priority_input_per_1m=8,
+        priority_output_per_1m=20,
+        priority_cached_input_per_1m=2,
+        ultrafast_input_per_1m=8,
+        ultrafast_output_per_1m=20,
+        ultrafast_cached_input_per_1m=2,
+        long_context_threshold_tokens=100,
+        long_context_input_per_1m=12,
+        long_context_output_per_1m=15,
+        long_context_cached_input_per_1m=2,
+    )
+    assert calculate_cost_from_usage(UsageTokens(100, 10, 20), price, service_tier=tier) == pytest.approx(880e-6)
+    assert calculate_cost_from_usage(UsageTokens(101, 10, 20), price, service_tier=tier) == pytest.approx(2324e-6)
+
+
+def test_priority_multiplier_inherits_long_context_prices():
+    price = ModelPrice(
+        4,
+        10,
+        1,
+        priority_multiplier=2,
+        long_context_threshold_tokens=100,
+        long_context_input_per_1m=12,
+        long_context_output_per_1m=15,
+        long_context_cached_input_per_1m=2,
+    )
+    assert calculate_cost_from_usage(UsageTokens(101, 10, 20), price, service_tier="fast") == pytest.approx(2324e-6)
+
+
+@pytest.mark.parametrize("tier", ["priority", "ultrafast"])
+def test_unconfigured_tier_preserves_standard_long_context_cost(tier):
+    price = ModelPrice(
+        2, 5, 0.5, long_context_threshold_tokens=100, long_context_input_per_1m=4, long_context_output_per_1m=8
+    )
+    usage = UsageTokens(101, 10, 20)
+    assert calculate_cost_from_usage(usage, price, service_tier=tier) == calculate_cost_from_usage(usage, price)
+
+
+def test_partial_tier_long_context_prices_only_override_their_token_category():
+    price = ModelPrice(
+        4,
+        10,
+        1,
+        priority_input_per_1m=8,
+        priority_output_per_1m=20,
+        priority_cached_input_per_1m=2,
+        long_context_threshold_tokens=100,
+        long_context_input_per_1m=12,
+        long_context_output_per_1m=15,
+        priority_long_context_cached_input_per_1m=0,
+    )
+    assert calculate_cost_from_usage(UsageTokens(101, 10, 20), price, service_tier="fast") == pytest.approx(2244e-6)

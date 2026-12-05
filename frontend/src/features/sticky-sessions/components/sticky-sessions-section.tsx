@@ -1,3 +1,4 @@
+import { usePrivacyStore } from "@/hooks/use-privacy";
 import { useEffect, useMemo, useState } from "react";
 import { Pin } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -69,6 +70,7 @@ export type StickySessionsSectionProps = {
 
 export function StickySessionsSection({ disabled = false }: StickySessionsSectionProps) {
   const { t } = useTranslation();
+  const blurred = usePrivacyStore((state) => state.blurred);
   const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
   const {
     params,
@@ -317,7 +319,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
                         <TableCell>
 	                          <Badge variant="outline">{kindLabel(entry.kind, t)}</Badge>
                         </TableCell>
-                        <TableCell className="truncate text-xs">{entry.displayName}</TableCell>
+                        <TableCell className="truncate text-xs">{blurred ? "•••" : entry.displayName}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {updated.date} {updated.time}
                         </TableCell>
@@ -387,7 +389,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
           }
           void deleteMutation.mutateAsync([deleteDialog.data]).finally(() => {
             deleteDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
 
@@ -409,7 +411,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
             setSelectedRowIds(response.failed.map((entry) => stickySessionRowId(entry)));
           }).finally(() => {
             deleteSelectedDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
 
@@ -424,7 +426,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
             setSelectedRowIds([]);
           }).finally(() => {
             deleteFilteredDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
 
@@ -437,7 +439,7 @@ export function StickySessionsSection({ disabled = false }: StickySessionsSectio
         onConfirm={() => {
           void purgeMutation.mutateAsync(true).finally(() => {
             purgeDialog.hide();
-          });
+          }).catch(() => undefined);
         }}
       />
     </section>

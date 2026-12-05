@@ -135,5 +135,10 @@ describe("StepUpDialog", () => {
     // "not verified" rather than left hanging for ever.
     await rejection;
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const second = post("/api/guarded", okSchema, { body: {} });
+    const secondRejection = expect(second).rejects.toMatchObject({ code: "step_up_required" });
+    expect(await screen.findByRole("button", { name: "Continue at your identity provider" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await secondRejection;
   });
 });

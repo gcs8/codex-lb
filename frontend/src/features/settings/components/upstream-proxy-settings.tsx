@@ -182,7 +182,7 @@ export function UpstreamProxySettings({
                           variant="outline"
                           className="h-7 shrink-0 px-2 text-xs"
                           disabled={busy || testingEndpointId !== null}
-                          onClick={() => void testEndpoint(endpoint.id)}
+                          onClick={() => void testEndpoint(endpoint.id).catch(() => undefined)}
                         >
                           {testingEndpointId === endpoint.id ? (
                             <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden="true" />

@@ -34,7 +34,7 @@ describe("installAccessCacheEviction", () => {
     expect(client.getQueryData(["api-keys", "list"])).toBeUndefined();
     expect(client.getQueryData(["api-keys", "trends", "key_1"])).toBeUndefined();
     expect(client.getQueryData(["sticky-sessions", { limit: 50 }])).toBeUndefined();
-    expect(client.getQueryData(["accounts"])).toEqual([{ accountId: "acc_primary" }]);
+    expect(client.getQueryData(["accounts"])).toBeUndefined();
     unsubscribe();
   });
 
@@ -88,4 +88,14 @@ describe("installAccessCacheEviction", () => {
 
     expect(client.getQueryData(["settings", "upstream-proxy"])).toEqual({ endpoints: [] });
   });
+  it("evicts data on a permission scope reduction within the same role", () => {
+    const client = new QueryClient();
+    useAuthStore.setState({ permissions: ["accounts:read:all"] });
+    const stop = installAccessCacheEviction(client);
+    client.setQueryData(["dashboard", "overview"], { total: 4 });
+    useAuthStore.setState({ permissions: ["accounts:read:own"] });
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+    stop();
+  });
+
 });
