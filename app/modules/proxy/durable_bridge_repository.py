@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -298,9 +299,27 @@ class DurableBridgeRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def _commit_writer_section(self) -> None:
+    @asynccontextmanager
+    async def _locked_write(self) -> AsyncIterator[None]:
+        if self._session.in_transaction():
+            await self._session.rollback()
         async with sqlite_writer_section():
-            await self._session.commit()
+            if self._session.get_bind().dialect.name == "sqlite":
+                await self._session.execute(text("BEGIN IMMEDIATE"))
+            try:
+                yield
+            finally:
+                if self._session.in_transaction():
+                    await self._session.rollback()
+
+    async def _lock_session_ids(self, session_ids: Sequence[str]) -> None:
+        if session_ids:
+            await self._session.execute(
+                select(HttpBridgeSessionRecord.id)
+                .where(HttpBridgeSessionRecord.id.in_(set(session_ids)))
+                .order_by(HttpBridgeSessionRecord.id)
+                .with_for_update()
+            )
 
     async def _delete_operation_spool_material(self, operation_ids: Sequence[str]) -> None:
         if not operation_ids:
@@ -361,7 +380,9 @@ class DurableBridgeRepository:
             operation_statement = operation_statement.where(
                 HttpBridgeOperationRecord.recovery_dispatch_count == expected_recovery_dispatch_count
             )
-        operation = await self._session.scalar(operation_statement.with_for_update())
+        operation = await self._session.scalar(
+            operation_statement.with_for_update().execution_options(populate_existing=True)
+        )
         # ``abandoned`` is a terminal duplicate-suppression fence that the
         # maintenance sweep applies without clearing session ownership, so the
         # original owner still passes the instance/epoch fence above. Refuse
@@ -435,25 +456,28 @@ class DurableBridgeRepository:
         event_count: int,
         max_bytes: int,
     ) -> bool:
-        if not await self._chunk_append_owner_exists(
-            session_id=session_id,
-            instance_id=instance_id,
-            owner_epoch=owner_epoch,
-        ):
-            return False
-        current_event_bytes = await self._session.scalar(
-            select(HttpBridgeOperationRecord.event_bytes).where(
-                HttpBridgeOperationRecord.operation_id == operation_id,
-                HttpBridgeOperationRecord.session_id == session_id,
+        try:
+            if not await self._chunk_append_owner_exists(
+                session_id=session_id,
+                instance_id=instance_id,
+                owner_epoch=owner_epoch,
+            ):
+                return False
+            current_event_bytes = await self._session.scalar(
+                select(HttpBridgeOperationRecord.event_bytes).where(
+                    HttpBridgeOperationRecord.operation_id == operation_id,
+                    HttpBridgeOperationRecord.session_id == session_id,
+                )
             )
-        )
-        if current_event_bytes is None:
-            return False
-        first_sequence_number = await self._next_operation_chunk_sequence(operation_id)
-        return (
-            int(current_event_bytes) + event_bytes <= max_bytes
-            and first_sequence_number - 1 + event_count <= DURABLE_BRIDGE_TRANSCRIPT_MAX_EVENTS
-        )
+            if current_event_bytes is None:
+                return False
+            first_sequence_number = await self._next_operation_chunk_sequence(operation_id)
+            return (
+                int(current_event_bytes) + event_bytes <= max_bytes
+                and first_sequence_number - 1 + event_count <= DURABLE_BRIDGE_TRANSCRIPT_MAX_EVENTS
+            )
+        finally:
+            await self._session.rollback()
 
     async def get_session(
         self,
@@ -1063,6 +1087,7 @@ class DurableBridgeRepository:
         latest_turn_state: str | None,
         latest_response_id: str | None,
         allow_takeover: bool,
+        takeover_owner: tuple[str, int] | None = None,
         owner_process_epoch: str,
         force_owner_epoch_advance: bool = False,
     ) -> DurableBridgeSessionSnapshot:
@@ -1080,149 +1105,152 @@ class DurableBridgeRepository:
         # the epoch CAS: every round has a winner, so a loser converges after
         # at most one fresh read per concurrent claimant.
         for attempt in range(_CLAIM_CAS_ATTEMPTS):
-            now = utcnow()
-            lease_expires_at = now + timedelta(seconds=max(1.0, lease_ttl_seconds))
-            row = await self._session.execute(
-                select(HttpBridgeSessionRecord)
-                .where(
-                    HttpBridgeSessionRecord.session_key_kind == session_key_kind,
-                    HttpBridgeSessionRecord.session_key_hash == session_key_hash,
-                    HttpBridgeSessionRecord.api_key_scope == api_key_scope,
+            async with self._locked_write():
+                now = utcnow()
+                lease_expires_at = now + timedelta(seconds=max(1.0, lease_ttl_seconds))
+                row = await self._session.execute(
+                    select(HttpBridgeSessionRecord)
+                    .where(
+                        HttpBridgeSessionRecord.session_key_kind == session_key_kind,
+                        HttpBridgeSessionRecord.session_key_hash == session_key_hash,
+                        HttpBridgeSessionRecord.api_key_scope == api_key_scope,
+                    )
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
                 )
-                .with_for_update()
-            )
-            existing = row.scalar_one_or_none()
-            if existing is None:
-                record = HttpBridgeSessionRecord(
-                    session_key_kind=session_key_kind,
-                    session_key_value=session_key_value,
-                    session_key_hash=session_key_hash,
-                    api_key_scope=api_key_scope,
-                    owner_instance_id=instance_id,
-                    owner_process_epoch=owner_process_epoch,
-                    owner_epoch=1,
-                    lease_expires_at=lease_expires_at,
-                    state=HttpBridgeSessionState.ACTIVE,
-                    account_id=account_id,
-                    model=model,
-                    service_tier=service_tier,
-                    latest_turn_state=latest_turn_state,
-                    latest_response_id=latest_response_id,
-                    last_seen_at=now,
-                    closed_at=None,
-                )
-                self._session.add(record)
-                try:
-                    await self._commit_writer_section()
-                except IntegrityError:
-                    await self._session.rollback()
-                    if attempt < _CLAIM_CAS_ATTEMPTS - 1:
-                        contended = True
-                        continue
-                    raise
-                # Same reason the CAS path builds its own snapshot: another
-                # same-instance claimant can advance this brand-new row before
-                # a refresh runs, and returning that epoch would hand two
-                # claimants the same fence.
-                inserted_id = record.id
-                return DurableBridgeSessionSnapshot(
-                    id=inserted_id,
-                    session_key_kind=session_key_kind,
-                    session_key_value=session_key_value,
-                    session_key_hash=session_key_hash,
-                    api_key_scope=api_key_scope,
-                    owner_instance_id=instance_id,
-                    owner_process_epoch=owner_process_epoch,
-                    owner_epoch=1,
-                    lease_expires_at=lease_expires_at,
-                    state=HttpBridgeSessionState.ACTIVE,
-                    account_id=account_id,
-                    model=model,
-                    service_tier=service_tier,
-                    latest_turn_state=latest_turn_state,
-                    latest_response_id=latest_response_id,
-                    latest_input_item_count=None,
-                    latest_input_full_fingerprint=None,
-                    latest_pending_tool_calls=None,
-                    last_seen_at=now,
-                    closed_at=None,
-                )
+                existing = row.scalar_one_or_none()
+                if existing is None:
+                    record = HttpBridgeSessionRecord(
+                        session_key_kind=session_key_kind,
+                        session_key_value=session_key_value,
+                        session_key_hash=session_key_hash,
+                        api_key_scope=api_key_scope,
+                        owner_instance_id=instance_id,
+                        owner_process_epoch=owner_process_epoch,
+                        owner_epoch=1,
+                        lease_expires_at=lease_expires_at,
+                        state=HttpBridgeSessionState.ACTIVE,
+                        account_id=account_id,
+                        model=model,
+                        service_tier=service_tier,
+                        latest_turn_state=latest_turn_state,
+                        latest_response_id=latest_response_id,
+                        last_seen_at=now,
+                        closed_at=None,
+                    )
+                    self._session.add(record)
+                    try:
+                        await self._session.commit()
+                    except IntegrityError:
+                        await self._session.rollback()
+                        if attempt < _CLAIM_CAS_ATTEMPTS - 1:
+                            contended = True
+                            continue
+                        raise
+                    # Same reason the CAS path builds its own snapshot: another
+                    # same-instance claimant can advance this brand-new row before
+                    # a refresh runs, and returning that epoch would hand two
+                    # claimants the same fence.
+                    inserted_id = record.id
+                    return DurableBridgeSessionSnapshot(
+                        id=inserted_id,
+                        session_key_kind=session_key_kind,
+                        session_key_value=session_key_value,
+                        session_key_hash=session_key_hash,
+                        api_key_scope=api_key_scope,
+                        owner_instance_id=instance_id,
+                        owner_process_epoch=owner_process_epoch,
+                        owner_epoch=1,
+                        lease_expires_at=lease_expires_at,
+                        state=HttpBridgeSessionState.ACTIVE,
+                        account_id=account_id,
+                        model=model,
+                        service_tier=service_tier,
+                        latest_turn_state=latest_turn_state,
+                        latest_response_id=latest_response_id,
+                        latest_input_item_count=None,
+                        latest_input_full_fingerprint=None,
+                        latest_pending_tool_calls=None,
+                        last_seen_at=now,
+                        closed_at=None,
+                    )
 
-            state_closed = existing.state == HttpBridgeSessionState.CLOSED
-            owner_absent = existing.owner_instance_id is None
-            account_changed = existing.account_id != account_id
-            # Reclaiming a retired row discards continuity for the same reason
-            # an account change does. ``_to_lookup`` masked the anchors while
-            # the marker stood, so the request that triggered this claim was
-            # planned as an unanchored fresh start. Clearing only the marker
-            # would leave the old response id, turn state, fingerprints and
-            # pending calls behind, and the next lookup would serve that
-            # abandoned anchor as ordinary continuity — including when the
-            # retired account itself recovers and is selected again, where
-            # ``account_changed`` is False.
-            continuity_retired = _bridge_continuity_is_abandoned(
-                existing.continuity_abandoned_at,
-                existing.continuity_abandonment_scope,
-            )
-            owner_changed = existing.owner_instance_id != instance_id
-            if owner_changed:
-                lease_expired = existing.lease_expires_at is None or to_utc_naive(existing.lease_expires_at) <= now
-                live_owned_draining = (
-                    existing.state == HttpBridgeSessionState.DRAINING and not lease_expired and not owner_absent
+                state_closed = existing.state == HttpBridgeSessionState.CLOSED
+                owner_absent = existing.owner_instance_id is None
+                account_changed = existing.account_id != account_id
+                # Reclaiming a retired row discards continuity for the same reason
+                # an account change does. ``_to_lookup`` masked the anchors while
+                # the marker stood, so the request that triggered this claim was
+                # planned as an unanchored fresh start. Clearing only the marker
+                # would leave the old response id, turn state, fingerprints and
+                # pending calls behind, and the next lookup would serve that
+                # abandoned anchor as ordinary continuity — including when the
+                # retired account itself recovers and is selected again, where
+                # ``account_changed`` is False.
+                continuity_retired = _bridge_continuity_is_abandoned(
+                    existing.continuity_abandoned_at,
+                    existing.continuity_abandonment_scope,
                 )
-                takeover_permitted = allow_takeover and not contended
-                if live_owned_draining or (
-                    not takeover_permitted and not lease_expired and not owner_absent and not state_closed
-                ):
-                    return _to_snapshot_required(existing)
-            # Every claim advances the owner epoch, including a same-owner
-            # reclaim: claims come only from a successor in-memory session (a
-            # reused session renews instead of claiming), so a live same-owner
-            # row means the predecessor local session is retiring concurrently
-            # and its outstanding fenced release/renewals must no-op rather
-            # than race this claim into a closed, ownerless row (issue #1695).
-            next_epoch = existing.owner_epoch + 1
+                owner_changed = existing.owner_instance_id != instance_id
+                if owner_changed and not continuity_retired:
+                    lease_expired = existing.lease_expires_at is None or to_utc_naive(existing.lease_expires_at) <= now
+                    live_owned_draining = (
+                        existing.state == HttpBridgeSessionState.DRAINING and not lease_expired and not owner_absent
+                    )
+                    takeover_permitted = (
+                        allow_takeover and takeover_owner == (existing.id, existing.owner_epoch) and not contended
+                    )
+                    if live_owned_draining or (
+                        not takeover_permitted and not lease_expired and not owner_absent and not state_closed
+                    ):
+                        return _to_snapshot_required(existing)
+                # Every claim advances the owner epoch, including a same-owner
+                # reclaim: claims come only from a successor in-memory session (a
+                # reused session renews instead of claiming), so a live same-owner
+                # row means the predecessor local session is retiring concurrently
+                # and its outstanding fenced release/renewals must no-op rather
+                # than race this claim into a closed, ownerless row (issue #1695).
+                next_epoch = existing.owner_epoch + 1
 
-            # Write through an explicit UPDATE that sets every ownership field
-            # unconditionally. Mutating ORM attributes lets SQLAlchemy omit
-            # fields whose values match this transaction's (possibly stale)
-            # read, so a release committing between the SELECT and this write
-            # survived the claim and the refresh below returned a closed,
-            # ownerless row to a claimant that believed it had succeeded
-            # (issue #1695; SQLite's with_for_update is a no-op).
-            values: dict[str, object] = {
-                "owner_instance_id": instance_id,
-                "owner_process_epoch": owner_process_epoch,
-                "owner_epoch": next_epoch,
-                "lease_expires_at": lease_expires_at,
-                "state": HttpBridgeSessionState.ACTIVE,
-                "account_id": account_id,
-                "model": model,
-                "service_tier": service_tier,
-                "last_seen_at": now,
-                "closed_at": None,
-                # A successful claim re-establishes ownership, so any prior
-                # retirement is over. Clearing both markers here is what makes
-                # retirement reversible: the same row, re-pinned to a healthy
-                # account, becomes ordinary hard ownership again.
-                "continuity_abandoned_at": None,
-                "continuity_abandonment_scope": None,
-            }
-            if account_changed or continuity_retired:
-                values["latest_turn_state"] = latest_turn_state
-                values["latest_response_id"] = latest_response_id
-                values["latest_input_item_count"] = None
-                values["latest_input_full_fingerprint"] = None
-                values["latest_pending_tool_calls_json"] = None
-            else:
-                if latest_turn_state is not None:
+                # Write through an explicit UPDATE that sets every ownership field
+                # unconditionally. Mutating ORM attributes lets SQLAlchemy omit
+                # fields whose values match this transaction's (possibly stale)
+                # read, so a release committing between the SELECT and this write
+                # survived the claim and the refresh below returned a closed,
+                # ownerless row to a claimant that believed it had succeeded
+                # (issue #1695; SQLite's with_for_update is a no-op).
+                values: dict[str, object] = {
+                    "owner_instance_id": instance_id,
+                    "owner_process_epoch": owner_process_epoch,
+                    "owner_epoch": next_epoch,
+                    "lease_expires_at": lease_expires_at,
+                    "state": HttpBridgeSessionState.ACTIVE,
+                    "account_id": account_id,
+                    "model": model,
+                    "service_tier": service_tier,
+                    "last_seen_at": now,
+                    "closed_at": None,
+                    # A successful claim re-establishes ownership, so any prior
+                    # retirement is over. Clearing both markers here is what makes
+                    # retirement reversible: the same row, re-pinned to a healthy
+                    # account, becomes ordinary hard ownership again.
+                    "continuity_abandoned_at": None,
+                    "continuity_abandonment_scope": None,
+                }
+                if account_changed or continuity_retired:
                     values["latest_turn_state"] = latest_turn_state
-                if latest_response_id is not None:
                     values["latest_response_id"] = latest_response_id
                     values["latest_input_item_count"] = None
                     values["latest_input_full_fingerprint"] = None
                     values["latest_pending_tool_calls_json"] = None
-            async with sqlite_writer_section():
+                else:
+                    if latest_turn_state is not None:
+                        values["latest_turn_state"] = latest_turn_state
+                    if latest_response_id is not None:
+                        values["latest_response_id"] = latest_response_id
+                        values["latest_input_item_count"] = None
+                        values["latest_input_full_fingerprint"] = None
+                        values["latest_pending_tool_calls_json"] = None
                 # Compare-and-set on the epoch read above: SQLite's
                 # with_for_update is a no-op, so two successor claims can both
                 # read epoch N; without the guard both would write N+1 and both
@@ -1245,43 +1273,45 @@ class DurableBridgeRepository:
                 if account_changed or continuity_retired:
                     await self._clear_aliases_for_session(existing.id)
                 await self._session.commit()
-            # Build the snapshot from the values THIS CAS wrote rather than a
-            # post-commit refresh: another successor can commit its own CAS
-            # between this commit and a refresh, and returning that later epoch
-            # would hand this claimant a fence that collides with the winner's.
-            written_turn_state = values.get("latest_turn_state", existing.latest_turn_state)
-            written_response_id = values.get("latest_response_id", existing.latest_response_id)
-            written_pending_json = values.get("latest_pending_tool_calls_json", existing.latest_pending_tool_calls_json)
-            return DurableBridgeSessionSnapshot(
-                id=existing.id,
-                session_key_kind=existing.session_key_kind,
-                session_key_value=existing.session_key_value,
-                session_key_hash=existing.session_key_hash,
-                api_key_scope=existing.api_key_scope,
-                owner_instance_id=instance_id,
-                owner_process_epoch=owner_process_epoch,
-                owner_epoch=next_epoch,
-                lease_expires_at=lease_expires_at,
-                state=HttpBridgeSessionState.ACTIVE,
-                account_id=account_id,
-                model=model,
-                service_tier=service_tier,
-                latest_turn_state=cast("str | None", written_turn_state),
-                latest_response_id=cast("str | None", written_response_id),
-                latest_input_item_count=cast(
-                    "int | None", values.get("latest_input_item_count", existing.latest_input_item_count)
-                ),
-                latest_input_full_fingerprint=cast(
-                    "str | None",
-                    values.get("latest_input_full_fingerprint", existing.latest_input_full_fingerprint),
-                ),
-                latest_pending_tool_calls=_decode_pending_tool_calls(
-                    cast("str | None", written_response_id),
-                    cast("str | None", written_pending_json),
-                ),
-                last_seen_at=now,
-                closed_at=None,
-            )
+                # Build the snapshot from the values THIS CAS wrote rather than a
+                # post-commit refresh: another successor can commit its own CAS
+                # between this commit and a refresh, and returning that later epoch
+                # would hand this claimant a fence that collides with the winner's.
+                written_turn_state = values.get("latest_turn_state", existing.latest_turn_state)
+                written_response_id = values.get("latest_response_id", existing.latest_response_id)
+                written_pending_json = values.get(
+                    "latest_pending_tool_calls_json", existing.latest_pending_tool_calls_json
+                )
+                return DurableBridgeSessionSnapshot(
+                    id=existing.id,
+                    session_key_kind=existing.session_key_kind,
+                    session_key_value=existing.session_key_value,
+                    session_key_hash=existing.session_key_hash,
+                    api_key_scope=existing.api_key_scope,
+                    owner_instance_id=instance_id,
+                    owner_process_epoch=owner_process_epoch,
+                    owner_epoch=next_epoch,
+                    lease_expires_at=lease_expires_at,
+                    state=HttpBridgeSessionState.ACTIVE,
+                    account_id=account_id,
+                    model=model,
+                    service_tier=service_tier,
+                    latest_turn_state=cast("str | None", written_turn_state),
+                    latest_response_id=cast("str | None", written_response_id),
+                    latest_input_item_count=cast(
+                        "int | None", values.get("latest_input_item_count", existing.latest_input_item_count)
+                    ),
+                    latest_input_full_fingerprint=cast(
+                        "str | None",
+                        values.get("latest_input_full_fingerprint", existing.latest_input_full_fingerprint),
+                    ),
+                    latest_pending_tool_calls=_decode_pending_tool_calls(
+                        cast("str | None", written_response_id),
+                        cast("str | None", written_pending_json),
+                    ),
+                    last_seen_at=now,
+                    closed_at=None,
+                )
         raise RuntimeError("Failed to claim durable bridge session after retry")
 
     async def renew_session(
@@ -1329,6 +1359,7 @@ class DurableBridgeRepository:
             instance_id=instance_id,
             owner_epoch=owner_epoch,
             values=values,
+            require_continuity=True,
         )
 
     async def latest_session_continuity(self, *, session_id: str) -> tuple[str | None, str | None] | None:
@@ -1372,7 +1403,11 @@ class DurableBridgeRepository:
         """
 
         async with sqlite_writer_section():
-            values: dict[str, object] = {"account_id": account_id}
+            values: dict[str, object] = {
+                "account_id": account_id,
+                "continuity_abandoned_at": None,
+                "continuity_abandonment_scope": None,
+            }
             conditions = [
                 HttpBridgeSessionRecord.id == session_id,
                 HttpBridgeSessionRecord.owner_instance_id == instance_id,
@@ -1774,30 +1809,51 @@ class DurableBridgeRepository:
         recovery_attempt_consumed: bool = False,
     ) -> DurableBridgeOperationSnapshot | None:
         """Create a fenced operation identity, or return the existing one."""
-        async with sqlite_writer_section():
-            owner_exists = await self._session.scalar(
-                select(HttpBridgeSessionRecord.id)
-                .where(
-                    HttpBridgeSessionRecord.id == session_id,
-                    HttpBridgeSessionRecord.api_key_scope == api_key_scope,
-                    HttpBridgeSessionRecord.owner_instance_id == instance_id,
-                    HttpBridgeSessionRecord.owner_epoch == owner_epoch,
-                )
-                .with_for_update()
+        async with self._locked_write():
+            scoped_session_ids = select(HttpBridgeSessionRecord.id).where(
+                HttpBridgeSessionRecord.api_key_scope == api_key_scope
             )
-            if owner_exists is None:
-                await self._session.rollback()
+            candidate_filter = and_(
+                HttpBridgeOperationRecord.session_id.in_(scoped_session_ids),
+                or_(
+                    HttpBridgeOperationRecord.operation_id == operation_id,
+                    HttpBridgeOperationRecord.request_fingerprint == request_fingerprint,
+                ),
+            )
+            candidate_sessions = select(HttpBridgeOperationRecord.session_id).where(candidate_filter)
+            locked_sessions = {
+                row.id: row
+                for row in await self._session.scalars(
+                    select(HttpBridgeSessionRecord)
+                    .where(
+                        HttpBridgeSessionRecord.api_key_scope == api_key_scope,
+                        or_(
+                            HttpBridgeSessionRecord.id == session_id,
+                            HttpBridgeSessionRecord.id.in_(candidate_sessions),
+                        ),
+                    )
+                    .order_by(HttpBridgeSessionRecord.id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            }
+            owner = locked_sessions.get(session_id)
+            if owner is None or owner.owner_instance_id != instance_id or owner.owner_epoch != owner_epoch:
                 return None
             operation = await self._session.scalar(
-                self._scoped_operations(api_key_scope)
-                .where(HttpBridgeOperationRecord.operation_id == operation_id)
-                .with_for_update(of=HttpBridgeOperationRecord)
-            )
-            if operation is None:
-                fingerprint_statement = self._scoped_operations(api_key_scope).where(
-                    HttpBridgeOperationRecord.request_fingerprint == request_fingerprint
+                select(HttpBridgeOperationRecord)
+                .where(candidate_filter)
+                .order_by(
+                    (HttpBridgeOperationRecord.operation_id == operation_id).desc(),
+                    HttpBridgeOperationRecord.operation_id,
                 )
-                operation = await self._session.scalar(fingerprint_statement.with_for_update())
+                .limit(1)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if operation is not None and operation.session_id not in locked_sessions:
+                # Another owner rebound the operation after candidate selection.
+                return _to_operation_snapshot(operation)
             if operation is not None:
                 rebound_from_session_id = operation.session_id if operation.state == "failed" else None
                 rebound_from_account_id = operation.account_id if operation.state == "failed" else None
@@ -1825,11 +1881,7 @@ class DurableBridgeRepository:
                     # a still-live owner: its stream may still be dispatching
                     # the turn, and rebinding would fence its writes while a
                     # second owner sends a duplicate upstream request.
-                    previous_session = await self._session.scalar(
-                        select(HttpBridgeSessionRecord)
-                        .where(HttpBridgeSessionRecord.id == operation.session_id)
-                        .with_for_update()
-                    )
+                    previous_session = locked_sessions.get(operation.session_id)
                     now = utcnow()
                     recovery_handoff_allowed = False
                     if (
@@ -2014,7 +2066,7 @@ class DurableBridgeRepository:
 
         abandoned: list[DurableBridgeOperationAbandonment] = []
         next_cursor: DurableBridgeOperationAbandonmentScanCursor | None = None
-        async with sqlite_writer_section():
+        async with self._locked_write():
             candidates = []
             cursor = scan_cursor if use_bounded_protection else None
             scanned_rows = 0
@@ -2063,7 +2115,6 @@ class DurableBridgeRepository:
                     )
                     .limit(page_size)
                 )
-                statement = statement.with_for_update()
                 selected = await self._session.execute(statement)
                 page = list(selected.all())
                 if not page:
@@ -2091,6 +2142,7 @@ class DurableBridgeRepository:
                 else:
                     candidates = page
                     break
+            await self._lock_session_ids([row[0].session_id for row in candidates])
             for operation, owner_instance_id, owner_epoch, candidate_event_bytes in candidates:
                 source_state = str(operation.state)
                 candidate_updated_at = operation.updated_at
@@ -2135,6 +2187,7 @@ class DurableBridgeRepository:
                     .where(
                         HttpBridgeOperationRecord.operation_id == operation.operation_id,
                         HttpBridgeOperationRecord.state == source_state,
+                        HttpBridgeOperationRecord.session_id == operation.session_id,
                         HttpBridgeOperationRecord.updated_at < cutoff,
                         HttpBridgeOperationRecord.event_bytes == candidate_event_bytes,
                         exists(select(HttpBridgeSessionRecord.id).where(*owner_predicates)),
@@ -2549,22 +2602,17 @@ class DurableBridgeRepository:
             ),
         )
         purgeable = or_(HttpBridgeOperationRecord.state.in_(terminal_states), stale_nonterminal)
-        async with sqlite_writer_section():
+        async with self._locked_write():
             selected = await self._session.execute(
-                select(HttpBridgeOperationRecord)
-                .join(
-                    HttpBridgeSessionRecord,
-                    HttpBridgeSessionRecord.id == HttpBridgeOperationRecord.session_id,
-                )
+                select(HttpBridgeOperationRecord.operation_id, HttpBridgeOperationRecord.session_id)
                 .where(HttpBridgeOperationRecord.updated_at < cutoff, purgeable)
-                .order_by(HttpBridgeOperationRecord.updated_at.asc())
+                .order_by(HttpBridgeOperationRecord.updated_at, HttpBridgeOperationRecord.operation_id)
                 .limit(batch_size)
-                .with_for_update()
             )
-            # The joined FOR UPDATE locks both the operation and owning
-            # session on PostgreSQL, serializing retention deletion with
-            # claim_session() on the same continuity row.
-            operation_ids = [str(operation.operation_id) for operation in selected.scalars().all()]
+            candidates = selected.all()
+            session_ids = [row.session_id for row in candidates]
+            await self._lock_session_ids(session_ids)
+            operation_ids = [row.operation_id for row in candidates]
             if not operation_ids:
                 await self._session.commit()
                 return DurableBridgeOperationPurgeBatchResult(
@@ -2574,6 +2622,7 @@ class DurableBridgeRepository:
             deleted = await self._session.execute(
                 delete(HttpBridgeOperationRecord)
                 .where(
+                    HttpBridgeOperationRecord.session_id.in_(session_ids),
                     HttpBridgeOperationRecord.operation_id.in_(operation_ids),
                     HttpBridgeOperationRecord.updated_at < cutoff,
                     purgeable,
@@ -2635,7 +2684,7 @@ class DurableBridgeRepository:
             encoded = await asyncio.to_thread(encode_durable_bridge_transcript_chunk, event_texts)
         except ValueError:
             return False
-        async with sqlite_writer_section():
+        async with self._locked_write():
             locked_operation = await self._lock_operation_for_chunk_append(
                 operation_id=first.operation_id,
                 session_id=first.session_id,
@@ -2706,7 +2755,7 @@ class DurableBridgeRepository:
             )
         except ValueError:
             encoded = None
-        async with sqlite_writer_section():
+        async with self._locked_write():
             locked_operation = await self._lock_operation_for_chunk_append(
                 operation_id=operation_id,
                 session_id=session_id,
@@ -3227,6 +3276,7 @@ class DurableBridgeRepository:
         instance_id: str,
         owner_epoch: int,
         values: dict[str, object],
+        require_continuity: bool = False,
     ) -> DurableBridgeSessionSnapshot | None:
         async with sqlite_writer_section():
             result = await self._session.execute(
@@ -3235,6 +3285,16 @@ class DurableBridgeRepository:
                     HttpBridgeSessionRecord.id == session_id,
                     HttpBridgeSessionRecord.owner_instance_id == instance_id,
                     HttpBridgeSessionRecord.owner_epoch == owner_epoch,
+                )
+                .where(
+                    *(
+                        [
+                            HttpBridgeSessionRecord.continuity_abandoned_at.is_(None),
+                            HttpBridgeSessionRecord.continuity_abandonment_scope.is_(None),
+                        ]
+                        if require_continuity
+                        else []
+                    )
                 )
                 .values(**values)
                 .returning(*_SNAPSHOT_COLUMNS)
@@ -3265,19 +3325,19 @@ class DurableBridgeRepository:
         return snapshots
 
     async def mark_owner_draining(self, *, instance_id: str) -> int:
-        result = await self._session.execute(
-            select(HttpBridgeSessionRecord).where(
-                HttpBridgeSessionRecord.owner_instance_id == instance_id,
-                HttpBridgeSessionRecord.state == HttpBridgeSessionState.ACTIVE,
+        async with sqlite_writer_section():
+            result = await self._session.execute(
+                update(HttpBridgeSessionRecord)
+                .where(
+                    HttpBridgeSessionRecord.owner_instance_id == instance_id,
+                    HttpBridgeSessionRecord.state == HttpBridgeSessionState.ACTIVE,
+                )
+                .values(state=HttpBridgeSessionState.DRAINING, last_seen_at=utcnow())
+                .returning(HttpBridgeSessionRecord.id)
             )
-        )
-        rows = list(result.scalars().all())
-        now = utcnow()
-        for row in rows:
-            row.state = HttpBridgeSessionState.DRAINING
-            row.last_seen_at = now
-        await self._commit_writer_section()
-        return len(rows)
+            count = len(result.all())
+            await self._session.commit()
+            return count
 
     async def purge_owned_sessions_on_startup(
         self,
@@ -3325,52 +3385,53 @@ class DurableBridgeRepository:
                     )
                 )
             startup_purge_filter = or_(*purge_predicates)
-            result = await self._session.execute(
-                select(
-                    HttpBridgeSessionRecord.id,
-                    HttpBridgeSessionRecord.session_key_kind,
-                    HttpBridgeSessionRecord.session_key_value,
-                    HttpBridgeSessionRecord.owner_instance_id,
-                    HttpBridgeSessionRecord.owner_process_epoch,
-                    HttpBridgeSessionRecord.last_seen_at,
+            async with self._locked_write():
+                result = await self._session.execute(
+                    select(
+                        HttpBridgeSessionRecord.id,
+                        HttpBridgeSessionRecord.session_key_kind,
+                        HttpBridgeSessionRecord.session_key_value,
+                        HttpBridgeSessionRecord.owner_instance_id,
+                        HttpBridgeSessionRecord.owner_process_epoch,
+                        HttpBridgeSessionRecord.last_seen_at,
+                    )
+                    .where(startup_purge_filter)
+                    .order_by(HttpBridgeSessionRecord.id)
+                    .limit(batch_size)
+                    .with_for_update()
                 )
-                .where(startup_purge_filter)
-                .order_by(HttpBridgeSessionRecord.last_seen_at.asc())
-                .limit(batch_size)
-            )
-            candidates = list(result.all())
-            session_ids = [candidate.id for candidate in candidates]
-            if not session_ids:
-                return deleted_count
-            # Operation rows are the durable recovery ledger. Never cascade
-            # delete a session that still owns a retained operation, including
-            # completed replayable transcripts; detach it so the next instance
-            # can inspect and take over without losing continuity history.
-            operation_session_ids = set(
-                await self._session.scalars(
-                    select(HttpBridgeOperationRecord.session_id).where(
-                        HttpBridgeOperationRecord.session_id.in_(session_ids),
+                candidates = list(result.all())
+                session_ids = [candidate.id for candidate in candidates]
+                if not session_ids:
+                    return deleted_count
+                # Operation rows are the durable recovery ledger. Never cascade
+                # delete a session that still owns a retained operation, including
+                # completed replayable transcripts; detach it so the next instance
+                # can inspect and take over without losing continuity history.
+                operation_session_ids = set(
+                    await self._session.scalars(
+                        select(HttpBridgeOperationRecord.session_id).where(
+                            HttpBridgeOperationRecord.session_id.in_(session_ids),
+                        )
                     )
                 )
-            )
-            retained_recovery_ids = {
-                candidate.id
-                for candidate in candidates
-                if candidate.id in operation_session_ids
-                or (
-                    candidate.owner_instance_id == instance_id
-                    and getattr(candidate, "owner_process_epoch", None) == owner_process_epoch
-                    and (
-                        ownerless_cutoff is None
-                        or to_utc_naive(candidate.last_seen_at) >= to_utc_naive(ownerless_cutoff)
+                retained_recovery_ids = {
+                    candidate.id
+                    for candidate in candidates
+                    if candidate.id in operation_session_ids
+                    or (
+                        candidate.owner_instance_id == instance_id
+                        and getattr(candidate, "owner_process_epoch", None) == owner_process_epoch
+                        and (
+                            ownerless_cutoff is None
+                            or to_utc_naive(candidate.last_seen_at) >= to_utc_naive(ownerless_cutoff)
+                        )
+                        and is_http_bridge_account_neutral_replay(
+                            kind=candidate.session_key_kind,
+                            key=candidate.session_key_value,
+                        )
                     )
-                    and is_http_bridge_account_neutral_replay(
-                        kind=candidate.session_key_kind,
-                        key=candidate.session_key_value,
-                    )
-                )
-            }
-            async with sqlite_writer_section():
+                }
                 ownerless_operation_ids = {
                     candidate.id
                     for candidate in candidates
@@ -3529,25 +3590,10 @@ class DurableBridgeRepository:
                 .limit(batch_size)
             )
             session_ids = list(result.scalars().all())
+            await self._session.rollback()
             if not session_ids:
                 return deleted_count
             async with sqlite_writer_section():
-                await self._session.execute(
-                    delete(HttpBridgeSessionAlias).where(
-                        HttpBridgeSessionAlias.session_id.in_(
-                            select(HttpBridgeSessionRecord.id).where(
-                                HttpBridgeSessionRecord.id.in_(session_ids),
-                                HttpBridgeSessionRecord.state == HttpBridgeSessionState.CLOSED,
-                                HttpBridgeSessionRecord.last_seen_at < cutoff,
-                                ~exists(
-                                    select(HttpBridgeOperationRecord.operation_id).where(
-                                        HttpBridgeOperationRecord.session_id == HttpBridgeSessionRecord.id,
-                                    )
-                                ),
-                            )
-                        )
-                    )
-                )
                 deleted = await self._session.execute(
                     delete(HttpBridgeSessionRecord)
                     .where(HttpBridgeSessionRecord.id.in_(session_ids))
@@ -3562,8 +3608,13 @@ class DurableBridgeRepository:
                     )
                     .returning(HttpBridgeSessionRecord.id)
                 )
+                deleted_ids = list(deleted.scalars())
+                if deleted_ids:
+                    await self._session.execute(
+                        delete(HttpBridgeSessionAlias).where(HttpBridgeSessionAlias.session_id.in_(deleted_ids))
+                    )
                 await self._session.commit()
-            deleted_count += len(deleted.scalars().all())
+            deleted_count += len(deleted_ids)
 
     async def retire_continuity_owner_if_unavailable(
         self,
@@ -3720,27 +3771,22 @@ class DurableBridgeRepository:
         )
         async with sqlite_writer_section():
             tombstoned = len((await self._session.execute(tombstone_stmt)).scalars().all())
-            # Aliases first, matching ``purge_closed_before``: the FK cascade
-            # would cover it, but SQLite builds without foreign-key enforcement
-            # would leave orphans that later resolve to a deleted session.
-            await self._session.execute(
-                delete(HttpBridgeSessionAlias).where(
-                    HttpBridgeSessionAlias.session_id.in_(
-                        select(HttpBridgeSessionRecord.id).where(*expired_tombstone_filter)
-                    )
+            deleted_ids = list(
+                await self._session.scalars(
+                    delete(HttpBridgeSessionRecord)
+                    .where(*expired_tombstone_filter)
+                    .returning(HttpBridgeSessionRecord.id)
                 )
             )
-            deleted = len(
-                (
-                    await self._session.execute(
-                        delete(HttpBridgeSessionRecord)
-                        .where(*expired_tombstone_filter)
-                        .returning(HttpBridgeSessionRecord.id)
+            for start in range(0, len(deleted_ids), _SESSION_ID_LOOKUP_CHUNK_SIZE):
+                await self._session.execute(
+                    delete(HttpBridgeSessionAlias).where(
+                        HttpBridgeSessionAlias.session_id.in_(
+                            deleted_ids[start : start + _SESSION_ID_LOOKUP_CHUNK_SIZE]
+                        )
                     )
                 )
-                .scalars()
-                .all()
-            )
+            deleted = len(deleted_ids)
             await self._session.commit()
         return tombstoned + deleted
 
@@ -3770,27 +3816,23 @@ class DurableBridgeRepository:
                 .limit(batch_size)
             )
             session_ids = list(result.scalars().all())
+            await self._session.rollback()
             if not session_ids:
                 return deleted_count
             async with sqlite_writer_section():
-                await self._session.execute(
-                    delete(HttpBridgeSessionAlias).where(
-                        HttpBridgeSessionAlias.session_id.in_(
-                            select(HttpBridgeSessionRecord.id).where(
-                                HttpBridgeSessionRecord.id.in_(session_ids),
-                                *abandoned_filter,
-                            )
-                        )
-                    )
-                )
                 deleted = await self._session.execute(
                     delete(HttpBridgeSessionRecord)
                     .where(HttpBridgeSessionRecord.id.in_(session_ids))
                     .where(*abandoned_filter)
                     .returning(HttpBridgeSessionRecord.id)
                 )
+                deleted_ids = list(deleted.scalars())
+                if deleted_ids:
+                    await self._session.execute(
+                        delete(HttpBridgeSessionAlias).where(HttpBridgeSessionAlias.session_id.in_(deleted_ids))
+                    )
                 await self._session.commit()
-            deleted_count += len(deleted.scalars().all())
+            deleted_count += len(deleted_ids)
 
     async def purge_retry_circuits_before(
         self,
@@ -3879,6 +3921,7 @@ class DurableBridgeRepository:
                 .limit(batch_size)
             )
             keys = [tuple(row) for row in result.fetchall()]
+            await self._session.rollback()
             if not keys:
                 return deleted_count
             batch_deleted_count = 0
@@ -3947,7 +3990,7 @@ class DurableBridgeRepository:
     ) -> DurableBridgeAliasRegistration:
         """Register continuity only while the caller still owns the durable row."""
 
-        async with sqlite_writer_section():
+        async with self._locked_write():
             now = utcnow()
             session_values: dict[str, object] = {
                 "lease_expires_at": now + timedelta(seconds=max(1.0, lease_ttl_seconds)),
@@ -3974,6 +4017,8 @@ class DurableBridgeRepository:
                     HttpBridgeSessionRecord.api_key_scope == api_key_scope,
                     HttpBridgeSessionRecord.owner_instance_id == instance_id,
                     HttpBridgeSessionRecord.owner_epoch == owner_epoch,
+                    HttpBridgeSessionRecord.continuity_abandoned_at.is_(None),
+                    HttpBridgeSessionRecord.continuity_abandonment_scope.is_(None),
                 )
                 .values(**session_values)
                 .returning(

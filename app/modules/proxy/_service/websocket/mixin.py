@@ -94,6 +94,7 @@ from app.core.resilience.toggles import bind_resilience_toggles
 from app.core.types import JsonValue
 from app.core.upstream_proxy import UpstreamProxyRouteError
 from app.core.utils.request_id import get_request_id, reset_request_id, set_request_id
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.core.utils.sse import CODEX_KEEPALIVE_FRAME as CODEX_KEEPALIVE_FRAME  # noqa: F401
 from app.core.utils.sse import format_sse_event
 from app.core.utils.time import utcnow as utcnow
@@ -488,6 +489,7 @@ from app.modules.proxy.capability_routing import (
     strip_capability_metadata,
 )
 from app.modules.proxy.continuity import resolve_required_account_id
+from app.modules.proxy.deferred_health import bind_account_health, record_permanent_failure
 from app.modules.proxy.durable_bridge_coordinator import (
     DurableBridgeLookup as DurableBridgeLookup,
 )
@@ -1530,6 +1532,8 @@ class _WebSocketMixin:
         account_lease_release_task: asyncio.Task[None] | None = None
         retired_create_lease_release_task: asyncio.Task[None] | None = None
         upstream_reader_cancel_requested = False
+        request_state: _WebSocketRequestState | None = None
+        request_state_registered = False
         scope_cancelled = False
 
         async def release_current_account_lease() -> None:
@@ -1672,7 +1676,7 @@ class _WebSocketMixin:
 
                 text_data: str | None = None
                 bytes_data: bytes | None = None
-                request_state: _WebSocketRequestState | None = None
+                request_state = None
                 request_state_registered = False
                 request_affinity = _AffinityPolicy()
                 payload: dict[str, JsonValue] | None = None
@@ -2216,6 +2220,14 @@ class _WebSocketMixin:
                         error_message = error.message if error and error.message else "Upstream error"
                         error_type = error.type if error and error.type else "server_error"
                         error_param = error.param_state if error else None
+                        if request_state_registered:
+                            async with pending_lock:
+                                if request_state in pending_requests:
+                                    pending_requests.remove(request_state)
+                            request_state_registered = False
+                            await _release_websocket_response_create_gate(
+                                request_state, response_create_gate, scheduler=scheduler_for(proxy)
+                            )
                         await proxy._release_websocket_request_state_reservation(request_state)
                         await proxy._write_websocket_connect_failure(
                             account_id=None,
@@ -2250,6 +2262,14 @@ class _WebSocketMixin:
                         request_state.request_log_id or request_state.request_id,
                         request_state.input_item_count,
                     )
+                    if request_state_registered:
+                        async with pending_lock:
+                            if request_state in pending_requests:
+                                pending_requests.remove(request_state)
+                        request_state_registered = False
+                        await _release_websocket_response_create_gate(
+                            request_state, response_create_gate, scheduler=scheduler_for(proxy)
+                        )
                     await proxy._release_websocket_request_state_reservation(request_state)
                     await proxy._emit_websocket_terminal_error(
                         websocket,
@@ -3110,6 +3130,17 @@ class _WebSocketMixin:
                 if replay_request_state is None and upstream_control is not None:
                     replay_request_state = upstream_control.replay_request_state
                     upstream_control.replay_request_state = None
+                if (
+                    request_state is not None
+                    and not request_state_registered
+                    and request_state is not replay_request_state
+                    and request_state is not request_state_to_fail
+                    and request_state.api_key_reservation is not None
+                ):
+                    await proxy._release_websocket_request_state_reservation(request_state)
+                    await _release_websocket_response_create_gate(
+                        request_state, response_create_gate, scheduler=scheduler_for(proxy)
+                    )
                 if request_state_to_fail is not None:
                     cleanup_phase = "unsent_request"
                     await proxy._fail_pending_websocket_requests(
@@ -3449,170 +3480,174 @@ class _WebSocketMixin:
                     headers=headers,
                     session_id=session_id,
                 )
-        except (ProxyResponseError, asyncio.CancelledError):
-            await proxy._release_websocket_reservation(reservation)
-            raise
-        request_state.useragent = useragent
-        request_state.useragent_group = useragent_group
-        request_state.conversation_id = conversation_id
-        request_state.client_ip = client_ip
-        request_state.raw_source_model = raw_source_model
-        request_state.source_route_excluded = source_route_excluded
-        request_state.responses_lite_model = next_responses_lite_model
-        request_state.expose_stale_previous_response_classifier = codex_session_affinity
-        request_state.require_security_work_authorized = capability_route.require_security_work_authorized
-        request_state.durable_capability_lineage_required = capability_route.require_security_work_authorized
-        original_full_resend_input: JsonValue | None = None
-        if session_anchor is not None:
-            request_state.proxy_injected_previous_response_id = True
-            request_state.input_item_count = original_input_item_count or request_state.input_item_count
-            request_state.input_full_fingerprint = original_input_fingerprint
-            if original_full_resend_payload is not None:
+            request_state.useragent = useragent
+            request_state.useragent_group = useragent_group
+            request_state.conversation_id = conversation_id
+            request_state.client_ip = client_ip
+            request_state.raw_source_model = raw_source_model
+            request_state.source_route_excluded = source_route_excluded
+            request_state.responses_lite_model = next_responses_lite_model
+            request_state.expose_stale_previous_response_classifier = codex_session_affinity
+            request_state.require_security_work_authorized = capability_route.require_security_work_authorized
+            request_state.durable_capability_lineage_required = capability_route.require_security_work_authorized
+            original_full_resend_input: JsonValue | None = None
+            if session_anchor is not None:
+                request_state.proxy_injected_previous_response_id = True
+                request_state.input_item_count = original_input_item_count or request_state.input_item_count
+                request_state.input_full_fingerprint = original_input_fingerprint
+                if original_full_resend_payload is not None:
+                    request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
+                        original_full_resend_payload,
+                        include_type_field=True,
+                        client_metadata=client_metadata,
+                        request_state=request_state,
+                        transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                    )
+                    original_full_resend_input = (
+                        original_full_resend_payload.get("input")
+                        if isinstance(original_full_resend_payload, dict)
+                        else original_full_resend_payload.input
+                    )
+                request_state.fresh_upstream_request_is_retry_safe = bool(
+                    request_state.fresh_upstream_request_text is not None
+                    and isinstance(original_full_resend_input, list)
+                    and _websocket_input_items_are_self_contained_fresh_replay(
+                        cast(list[JsonValue], original_full_resend_input)
+                    )
+                )
+                if not request_state.fresh_upstream_request_is_retry_safe:
+                    request_state.fresh_upstream_request_text = None
+                request_state.fresh_upstream_request_responses_lite_model = (
+                    responses_payload.model if body_uses_responses_lite else None
+                )
+                _facade().logger.info(
+                    "websocket_session_anchor_injected request_id=%s response_id=%s original_items=%s trimmed_to=%s",
+                    request_state.request_id,
+                    session_anchor.previous_response_id,
+                    original_input_item_count,
+                    len(cast(list[JsonValue], responses_payload.input))
+                    if isinstance(responses_payload.input, list)
+                    else None,
+                )
+            if previous_response_trimmed_input_count is not None:
+                request_state.input_item_count = previous_response_trimmed_input_count
+                request_state.input_full_fingerprint = previous_response_trimmed_input_fingerprint
+                trimmed_to = (
+                    len(cast(list[JsonValue], responses_payload.input))
+                    if isinstance(responses_payload.input, list)
+                    else None
+                )
+                if trimmed_to != previous_response_trimmed_input_count:
+                    # Stripping replayed tool-search ids keeps the item count; only a
+                    # real prefix trim is worth an operator-visible log line.
+                    _facade().logger.info(
+                        "websocket_previous_response_input_trimmed request_id=%s original_items=%s trimmed_to=%s "
+                        "previous_response_id=%s",
+                        request_state.request_id,
+                        previous_response_trimmed_input_count,
+                        trimmed_to,
+                        responses_payload.previous_response_id,
+                    )
+            if client_full_resend_payload is not None and not request_state.proxy_injected_previous_response_id:
                 request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
-                    original_full_resend_payload,
+                    client_full_resend_payload,
                     include_type_field=True,
-                    client_metadata=client_metadata,
+                    client_metadata=full_resend_client_metadata,
                     request_state=request_state,
                     transport=_REQUEST_TRANSPORT_WEBSOCKET,
                 )
-                original_full_resend_input = (
-                    original_full_resend_payload.get("input")
-                    if isinstance(original_full_resend_payload, dict)
-                    else original_full_resend_payload.input
+                request_state.fresh_upstream_request_is_retry_safe = (
+                    request_state.fresh_upstream_request_text is not None
                 )
-            request_state.fresh_upstream_request_is_retry_safe = bool(
-                request_state.fresh_upstream_request_text is not None
-                and isinstance(original_full_resend_input, list)
-                and _websocket_input_items_are_self_contained_fresh_replay(
-                    cast(list[JsonValue], original_full_resend_input)
+                # A marker-only trusted incremental frame yields a fresh body with
+                # the reserved marker stripped, so the replay must not be treated
+                # as a Lite request when it is accepted upstream.
+                request_state.fresh_upstream_request_responses_lite_model = (
+                    responses_payload.model if body_uses_responses_lite else None
                 )
+                if request_state.fresh_upstream_request_is_retry_safe:
+                    _facade().logger.info(
+                        (
+                            "websocket_client_previous_response_full_resend_retry_prepared request_id=%s "
+                            "previous_response_id=%s input_items=%s"
+                        ),
+                        request_state.request_id,
+                        responses_payload.previous_response_id,
+                        request_state.input_item_count,
+                    )
+            affinity_policy = _sticky_key_for_responses_request(
+                # Only the proven restart uses the pre-injection body. Ordinary
+                # full resends must be classified after anchor injection so they
+                # cannot accidentally gain soft-session mobility.
+                restart_affinity_payload if goal_restart_full_resend else responses_payload,
+                headers,
+                codex_session_affinity=codex_session_affinity,
+                openai_cache_affinity=openai_cache_affinity,
+                openai_cache_affinity_max_age_seconds=openai_cache_affinity_max_age_seconds,
+                sticky_threads_enabled=sticky_threads_enabled,
+                api_key=refreshed_api_key,
+                synthesized_turn_state=synthesized_turn_state,
             )
-            if not request_state.fresh_upstream_request_is_retry_safe:
-                request_state.fresh_upstream_request_text = None
-            request_state.fresh_upstream_request_responses_lite_model = (
-                responses_payload.model if body_uses_responses_lite else None
+            affinity_observation = AffinityObservation.from_policy(
+                affinity_policy,
+                synthesized_turn_state=synthesized_turn_state,
             )
-            _facade().logger.info(
-                "websocket_session_anchor_injected request_id=%s response_id=%s original_items=%s trimmed_to=%s",
-                request_state.request_id,
-                session_anchor.previous_response_id,
-                original_input_item_count,
-                len(cast(list[JsonValue], responses_payload.input))
-                if isinstance(responses_payload.input, list)
-                else None,
+            _maybe_log_proxy_request_shape(
+                "websocket",
+                responses_payload,
+                headers,
+                sticky_kind=affinity_observation.kind,
+                sticky_key_source=affinity_observation.source,
+                derivation_outcome=affinity_policy.prompt_cache_derivation_outcome,
+                prompt_cache_key_set=_prompt_cache_key_from_request_model(responses_payload) is not None,
             )
-        if previous_response_trimmed_input_count is not None:
-            request_state.input_item_count = previous_response_trimmed_input_count
-            request_state.input_full_fingerprint = previous_response_trimmed_input_fingerprint
-            trimmed_to = (
-                len(cast(list[JsonValue], responses_payload.input))
-                if isinstance(responses_payload.input, list)
-                else None
+            request_state.affinity_policy = affinity_policy
+            request_state.affinity_observation = affinity_observation
+
+            # First-turn ``input_file.file_id`` references must land on the
+            # account that registered the upload (chatgpt-account-id-scoped).
+            # Codex CLI's typical flow is upload-then-converse, so a fresh
+            # turn often references a file_id alongside process-session locality.
+            # The file pin is a hard owner and overrides session/cache hints; only
+            # resolved turn-state or previous-response ownership may take
+            # precedence, with conflicting hard signals failing closed.
+            request_state.preferred_account_id = resolve_required_account_id(
+                ("previous response or bridge", request_state.preferred_account_id),
+                ("input file", rewritten_file_account_id),
             )
-            if trimmed_to != previous_response_trimmed_input_count:
-                # Stripping replayed tool-search ids keeps the item count; only a
-                # real prefix trim is worth an operator-visible log line.
-                _facade().logger.info(
-                    "websocket_previous_response_input_trimmed request_id=%s original_items=%s trimmed_to=%s "
-                    "previous_response_id=%s",
-                    request_state.request_id,
-                    previous_response_trimmed_input_count,
-                    trimmed_to,
-                    responses_payload.previous_response_id,
-                )
-        if client_full_resend_payload is not None and not request_state.proxy_injected_previous_response_id:
-            request_state.fresh_upstream_request_text = _facade()._response_create_text_with_size_guard(
-                client_full_resend_payload,
-                include_type_field=True,
-                client_metadata=full_resend_client_metadata,
+            request_state.file_required_preferred_account = rewritten_file_account_id is not None
+
+            # Direct WebSocket retry-safety classification.
+            #
+            # The single-previous-response-miss masking path in
+            # ``_process_upstream_websocket_text`` only attempts a transparent
+            # reconnect-and-replay for a turn marked
+            # ``fresh_upstream_request_is_retry_safe`` with a captured
+            # ``fresh_upstream_request_text``. Without these flags, even a
+            # full-resend turn whose semantic payload does not depend on the
+            # upstream anchor (no client-supplied ``previous_response_id`` and no
+            # proxy-injected anchor) would fall through to ``stream_incomplete``
+            # instead of being recovered. That regresses the recovery behavior
+            # this PR is explicitly trying to preserve for full-resend variants.
+            #
+            # The HTTP-bridge path sets these flags at request prep time; mirror
+            # the same classification here for the direct WebSocket path so the
+            # mask in the reception path treats both variants identically.
+            if responses_payload.previous_response_id is None and not request_state.proxy_injected_previous_response_id:
+                request_state.fresh_upstream_request_text = text_data
+                request_state.fresh_upstream_request_is_retry_safe = True
+                request_state.fresh_upstream_request_responses_lite_model = next_responses_lite_model
+
+            return _PreparedWebSocketRequest(
+                text_data=text_data,
                 request_state=request_state,
-                transport=_REQUEST_TRANSPORT_WEBSOCKET,
+                affinity_policy=affinity_policy,
             )
-            request_state.fresh_upstream_request_is_retry_safe = request_state.fresh_upstream_request_text is not None
-            # A marker-only trusted incremental frame yields a fresh body with
-            # the reserved marker stripped, so the replay must not be treated
-            # as a Lite request when it is accepted upstream.
-            request_state.fresh_upstream_request_responses_lite_model = (
-                responses_payload.model if body_uses_responses_lite else None
+        except BaseException:
+            await _await_cleanup_deferring_cancellation(
+                proxy._release_websocket_reservation(reservation), scheduler=scheduler_for(proxy)
             )
-            if request_state.fresh_upstream_request_is_retry_safe:
-                _facade().logger.info(
-                    (
-                        "websocket_client_previous_response_full_resend_retry_prepared request_id=%s "
-                        "previous_response_id=%s input_items=%s"
-                    ),
-                    request_state.request_id,
-                    responses_payload.previous_response_id,
-                    request_state.input_item_count,
-                )
-        affinity_policy = _sticky_key_for_responses_request(
-            # Only the proven restart uses the pre-injection body. Ordinary
-            # full resends must be classified after anchor injection so they
-            # cannot accidentally gain soft-session mobility.
-            restart_affinity_payload if goal_restart_full_resend else responses_payload,
-            headers,
-            codex_session_affinity=codex_session_affinity,
-            openai_cache_affinity=openai_cache_affinity,
-            openai_cache_affinity_max_age_seconds=openai_cache_affinity_max_age_seconds,
-            sticky_threads_enabled=sticky_threads_enabled,
-            api_key=refreshed_api_key,
-            synthesized_turn_state=synthesized_turn_state,
-        )
-        affinity_observation = AffinityObservation.from_policy(
-            affinity_policy,
-            synthesized_turn_state=synthesized_turn_state,
-        )
-        _maybe_log_proxy_request_shape(
-            "websocket",
-            responses_payload,
-            headers,
-            sticky_kind=affinity_observation.kind,
-            sticky_key_source=affinity_observation.source,
-            derivation_outcome=affinity_policy.prompt_cache_derivation_outcome,
-            prompt_cache_key_set=_prompt_cache_key_from_request_model(responses_payload) is not None,
-        )
-        request_state.affinity_policy = affinity_policy
-        request_state.affinity_observation = affinity_observation
-
-        # First-turn ``input_file.file_id`` references must land on the
-        # account that registered the upload (chatgpt-account-id-scoped).
-        # Codex CLI's typical flow is upload-then-converse, so a fresh
-        # turn often references a file_id alongside process-session locality.
-        # The file pin is a hard owner and overrides session/cache hints; only
-        # resolved turn-state or previous-response ownership may take
-        # precedence, with conflicting hard signals failing closed.
-        request_state.preferred_account_id = resolve_required_account_id(
-            ("previous response or bridge", request_state.preferred_account_id),
-            ("input file", rewritten_file_account_id),
-        )
-        request_state.file_required_preferred_account = rewritten_file_account_id is not None
-
-        # Direct WebSocket retry-safety classification.
-        #
-        # The single-previous-response-miss masking path in
-        # ``_process_upstream_websocket_text`` only attempts a transparent
-        # reconnect-and-replay for a turn marked
-        # ``fresh_upstream_request_is_retry_safe`` with a captured
-        # ``fresh_upstream_request_text``. Without these flags, even a
-        # full-resend turn whose semantic payload does not depend on the
-        # upstream anchor (no client-supplied ``previous_response_id`` and no
-        # proxy-injected anchor) would fall through to ``stream_incomplete``
-        # instead of being recovered. That regresses the recovery behavior
-        # this PR is explicitly trying to preserve for full-resend variants.
-        #
-        # The HTTP-bridge path sets these flags at request prep time; mirror
-        # the same classification here for the direct WebSocket path so the
-        # mask in the reception path treats both variants identically.
-        if responses_payload.previous_response_id is None and not request_state.proxy_injected_previous_response_id:
-            request_state.fresh_upstream_request_text = text_data
-            request_state.fresh_upstream_request_is_retry_safe = True
-            request_state.fresh_upstream_request_responses_lite_model = next_responses_lite_model
-
-        return _PreparedWebSocketRequest(
-            text_data=text_data,
-            request_state=request_state,
-            affinity_policy=affinity_policy,
-        )
+            raise
 
     async def _revalidate_open_websocket_account(
         self,
@@ -4431,7 +4466,12 @@ class _WebSocketMixin:
             )
         except RefreshError as exc:
             if exc.is_permanent:
-                await proxy._load_balancer.mark_permanent_failure(account, exc.code)
+                await record_permanent_failure(
+                    proxy._load_balancer,
+                    account,
+                    exc.code,
+                    request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+                )
             elif can_transient_failover and is_transient_refresh_contention(exc):
                 # Transient CROSS-REPLICA refresh contention on the proactive
                 # freshness check: benign claim contention (the account's refresh
@@ -4555,7 +4595,12 @@ class _WebSocketMixin:
             )
         except RefreshError as refresh_exc:
             if refresh_exc.is_permanent:
-                await proxy._load_balancer.mark_permanent_failure(account, refresh_exc.code)
+                await record_permanent_failure(
+                    proxy._load_balancer,
+                    account,
+                    refresh_exc.code,
+                    request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+                )
             elif can_transient_failover and is_transient_refresh_contention(refresh_exc):
                 # Transient CROSS-REPLICA refresh contention on the post-401 forced
                 # refresh: benign claim contention (the account's refresh claim is
@@ -4713,7 +4758,10 @@ class _WebSocketMixin:
             # ownership fails closed on the original sanitized failure.
             failure_class = "retryable_transient"
         else:
-            classified = await proxy._handle_websocket_connect_error(account, exc)
+            with bind_account_health(
+                request_state.deferred_account_health if request_state.api_key_reservation is not None else None
+            ):
+                classified = await proxy._handle_websocket_connect_error(account, exc)
             failure_class = classified["failure_class"] if isinstance(classified, dict) else "non_retryable"
         candidates_remaining = max_attempts - attempt
         if confirmed_pre_dispatch:
@@ -5659,7 +5707,7 @@ class _WebSocketMixin:
                     upstream_control.suppress_downstream_event = True
                 if payload is not None:
                     rewritten_payload = _rewrite_websocket_downstream_response_id(payload, request_state)
-                    if rewritten_payload is not payload:
+                    if rewritten_payload is not payload or event_type == "response.output_item.done":
                         payload = rewritten_payload
                         text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
                     sequence_number = parsed_frame.sequence_number
@@ -5995,7 +6043,8 @@ class _WebSocketMixin:
             and not retry_safe_previous_response_not_found
             and not retry_safe_owner_replay
         ):
-            await proxy._handle_stream_error(
+            await proxy._handle_or_defer_precreated_stream_health(
+                request_state,
                 account,
                 {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
                 retry_error_code,
@@ -6007,7 +6056,8 @@ class _WebSocketMixin:
         if retry_safe_owner_replay and not retry_safe_previous_response_not_found:
             safe_request_text = _prepare_websocket_request_state_for_account_switch(request_state)
             if safe_request_text is None:
-                await proxy._handle_stream_error(
+                await proxy._handle_or_defer_precreated_stream_health(
+                    request_state,
                     account,
                     {"message": _websocket_event_error_message(event_type, payload) or "Upstream error"},
                     retry_error_code,
@@ -6299,7 +6349,12 @@ class _WebSocketMixin:
                 if requires_reauth
                 else _facade()._WEBSOCKET_AUTH_INVALIDATED_FAILURE_CODE
             )
-            await proxy._load_balancer.mark_permanent_failure(account, failure_code)
+            await record_permanent_failure(
+                proxy._load_balancer,
+                account,
+                failure_code,
+                request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+            )
             request_state.force_refresh_account_id = None
             request_state.preferred_account_id = None
             request_state.excluded_account_ids.add(account.id)
@@ -6326,7 +6381,12 @@ class _WebSocketMixin:
         else:
             failure_code = _facade()._WEBSOCKET_AUTH_INVALIDATED_FAILURE_CODE
 
-        await proxy._load_balancer.mark_permanent_failure(account, failure_code)
+        await record_permanent_failure(
+            proxy._load_balancer,
+            account,
+            failure_code,
+            request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+        )
         request_state.force_refresh_account_id = None
         request_state.preferred_account_id = None
         request_state.excluded_account_ids.add(account.id)
@@ -6636,6 +6696,7 @@ class _WebSocketMixin:
                 or settlement.account_health_error
                 or settlement.record_success
                 or bool(request_state.deferred_account_error_backoffs)
+                or bool(request_state.deferred_account_health.writes)
                 or bool(request_state.deferred_keyed_stream_health)
             ),
         )
@@ -6646,6 +6707,7 @@ class _WebSocketMixin:
         request_state.terminal_settlement_phase = None
         if settlement_committed:
             request_state.api_key_reservation = None
+            await request_state.deferred_account_health.flush()
             if lifecycle is not None:
                 lifecycle.settlement_confirmed = True
             pending_backoffs = (

@@ -134,6 +134,8 @@ class DurableBridgeSessionCoordinator:
                 )
                 if snapshot is not None and not durable_bridge_snapshot_is_detached(snapshot):
                     resolved_aliases.append((alias_kind, snapshot))
+            live_aliases = [entry for entry in resolved_aliases if not entry[1].continuity_abandoned]
+            resolved_aliases = live_aliases or resolved_aliases[:1]
             resolved_identities = {(snapshot.id, snapshot.account_id) for _alias_kind, snapshot in resolved_aliases}
             resolved_account_ids = {
                 snapshot.account_id for _alias_kind, snapshot in resolved_aliases if snapshot.account_id is not None
@@ -411,6 +413,7 @@ class DurableBridgeSessionCoordinator:
         latest_turn_state: str | None,
         latest_response_id: str | None,
         allow_takeover: bool,
+        takeover_owner: tuple[str, int] | None = None,
         owner_process_epoch: str,
         force_owner_epoch_advance: bool = False,
     ) -> DurableBridgeLookup:
@@ -428,6 +431,7 @@ class DurableBridgeSessionCoordinator:
                 latest_turn_state=latest_turn_state,
                 latest_response_id=latest_response_id,
                 allow_takeover=allow_takeover,
+                takeover_owner=takeover_owner,
                 owner_process_epoch=owner_process_epoch,
                 force_owner_epoch_advance=force_owner_epoch_advance,
             )
@@ -1156,10 +1160,16 @@ class DurableBridgeSessionCoordinator:
         session_id: str,
         api_key_id: str | None,
         session_header: str,
+        instance_id: str,
+        owner_epoch: int,
+        lease_ttl_seconds: float,
     ) -> None:
         api_key_scope = durable_bridge_api_key_scope(api_key_id)
         async with self._session() as session:
-            await DurableBridgeRepository(session).upsert_alias(
+            await DurableBridgeRepository(session).register_owned_alias(
+                instance_id=instance_id,
+                owner_epoch=owner_epoch,
+                lease_ttl_seconds=lease_ttl_seconds,
                 session_id=session_id,
                 alias_kind=_DURABLE_SESSION_HEADER_ALIAS,
                 alias_value=session_header,

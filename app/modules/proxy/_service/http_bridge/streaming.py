@@ -1252,9 +1252,12 @@ class _HTTPBridgeStreamingMixin:
                         if lifecycle is not None:
                             pending_backoffs = lifecycle.pending_backoffs
                             if lifecycle.settlement_confirmed:
+                                await lifecycle.health.flush()
                                 await self._drain_deferred_account_error_backoffs(pending_backoffs)
                             elif not lifecycle.settlement_owned and (
-                                pending_backoffs or lifecycle.reservation != api_key_reservation
+                                pending_backoffs
+                                or lifecycle.health.writes
+                                or lifecycle.reservation != api_key_reservation
                             ):
                                 # Session creation can fail before the request is
                                 # submitted. Until submit returns, this wrapper owns
@@ -1270,6 +1273,7 @@ class _HTTPBridgeStreamingMixin:
                                     )
                                 else:
                                     lifecycle.settlement_confirmed = True
+                                    await lifecycle.health.flush()
                                     await self._drain_deferred_account_error_backoffs(pending_backoffs)
                     finally:
                         await _release_http_bridge_unanchored_handoffs_for_request(
@@ -1389,6 +1393,11 @@ class _HTTPBridgeStreamingMixin:
             lifecycle = _DeferredAccountBackoffLifecycle(
                 reservation=reservation,
                 pending_backoffs=pending_backoffs,
+                **(
+                    {"health": previous_lifecycle.health}
+                    if previous_lifecycle is not None and same_reservation and not previous_lifecycle.settlement_owned
+                    else {}
+                ),
             )
             deferred_account_backoff_tracker.current_lifecycle = lifecycle
             return lifecycle
@@ -1412,6 +1421,7 @@ class _HTTPBridgeStreamingMixin:
             request_state.capacity_startup_wait_event = capacity_startup_wait_event
             request_state.capacity_startup_ready_event = capacity_startup_ready_event
             lifecycle = begin_bridge_lifecycle(request_state.api_key_reservation)
+            request_state.deferred_account_health = lifecycle.health
             request_state.deferred_account_error_backoffs = lifecycle.pending_backoffs
             request_state.deferred_account_backoff_tracker = deferred_account_backoff_tracker
             request_state.deferred_account_backoff_lifecycle = lifecycle
@@ -1429,6 +1439,7 @@ class _HTTPBridgeStreamingMixin:
                 return
             await self._release_websocket_reservation(lifecycle.reservation)
             lifecycle.settlement_confirmed = True
+            await lifecycle.health.flush()
             await self._drain_deferred_account_error_backoffs(lifecycle.pending_backoffs)
 
         incoming_turn_state_header = _sticky_key_from_turn_state_header(headers) if not forwarded_request else None
@@ -3659,6 +3670,8 @@ class _HTTPBridgeStreamingMixin:
                     default_message="Upstream error",
                 )
                 return
+            if exc.failure_phase == "local_continuity_refusal":
+                raise
             async with session.pending_lock:
                 request_was_enqueued = request_state in session.pending_requests
             if _http_bridge_can_replace_retired_gate_session(
@@ -4167,79 +4180,76 @@ class _HTTPBridgeStreamingMixin:
                 retry_preferred_account_id = request_state.preferred_account_id
                 allow_previous_response_recovery_rebind = True
 
-            try:
-                while True:
-                    try:
-                        session = await self._get_or_create_http_bridge_session(
-                            bridge_session_key,
-                            headers=dict(session_creation_headers),
+            while True:
+                try:
+                    session = await self._get_or_create_http_bridge_session(
+                        bridge_session_key,
+                        headers=dict(session_creation_headers),
+                        affinity=affinity,
+                        api_key=api_key,
+                        request_model=retry_payload.model,
+                        request_service_tier=request_state.requested_service_tier,
+                        idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
                             affinity=affinity,
-                            api_key=api_key,
-                            request_model=retry_payload.model,
-                            request_service_tier=request_state.requested_service_tier,
-                            idle_ttl_seconds=_effective_http_bridge_idle_ttl_seconds(
-                                affinity=affinity,
-                                idle_ttl_seconds=idle_ttl_seconds,
-                                codex_idle_ttl_seconds=codex_idle_ttl_seconds,
-                                prompt_cache_idle_ttl_seconds=prompt_cache_idle_ttl_seconds,
-                            ),
-                            max_sessions=max_sessions,
-                            previous_response_id=retry_previous_response_id,
-                            gateway_safe_mode=runtime_config.gateway_safe_mode,
-                            allow_forward_to_owner=False,
-                            forwarded_request=False,
-                            allow_previous_response_recovery_rebind=allow_previous_response_recovery_rebind,
-                            session_header_fallback_key=session_header_fallback_key,
-                            durable_lookup=durable_lookup,
-                            request_stage=retry_request_stage,
-                            preferred_account_id=retry_preferred_account_id,
-                            preferred_account_has_continuity_provenance=preferred_account_has_continuity_provenance,
-                            fallback_on_preferred_account_unavailable=not (
-                                file_required_preferred_account
-                                or (
-                                    recovery_path == "local_previous_response_same_owner_fresh_replay"
-                                    and retry_preferred_account_id is not None
-                                )
-                            ),
-                            request_usage_budget=estimate_api_key_request_usage(retry_payload),
-                            request_deadline=request_deadline,
-                            exclude_account_ids=request_state.excluded_account_ids or None,
-                            deferred_account_backoff_lifecycle=request_state.deferred_account_backoff_lifecycle,
-                            defer_account_health_writes=request_state.api_key_reservation is not None,
-                        )
-                    except ProxyResponseError as capacity_exc:
-                        wait_plan = _http_bridge_capacity_wait_plan(
-                            capacity_exc, request_deadline=request_deadline, now=clock.monotonic()
-                        )
-                        if wait_plan is None:
-                            raise
-                        bounded_wait_seconds, account_capacity_wait_seconds, message = wait_plan
-                        logger.info(
-                            "Waiting for an account to recover before retrying HTTP bridge local recovery session "
-                            "request_id=%s model=%s sleep_seconds=%.1f recovery_hint_seconds=%.1f path=%s error=%s",
-                            request_id,
-                            retry_payload.model,
-                            bounded_wait_seconds,
-                            account_capacity_wait_seconds,
-                            recovery_path,
-                            message,
-                        )
-                        async for line in _iter_account_capacity_wait_sse(
-                            request_id=request_id,
-                            reason=message,
-                            sleep_seconds=bounded_wait_seconds,
-                            emit_keepalives=not propagate_http_errors,
-                            request_state=request_state,
-                            scheduler=scheduler,
-                            clock=clock,
-                        ):
-                            yield line
-                        if clock.monotonic() >= request_deadline:
-                            raise
-                        continue
-                    break
-            except BaseException:
-                raise
+                            idle_ttl_seconds=idle_ttl_seconds,
+                            codex_idle_ttl_seconds=codex_idle_ttl_seconds,
+                            prompt_cache_idle_ttl_seconds=prompt_cache_idle_ttl_seconds,
+                        ),
+                        max_sessions=max_sessions,
+                        previous_response_id=retry_previous_response_id,
+                        gateway_safe_mode=runtime_config.gateway_safe_mode,
+                        allow_forward_to_owner=False,
+                        forwarded_request=False,
+                        allow_previous_response_recovery_rebind=allow_previous_response_recovery_rebind,
+                        session_header_fallback_key=session_header_fallback_key,
+                        durable_lookup=durable_lookup,
+                        request_stage=retry_request_stage,
+                        preferred_account_id=retry_preferred_account_id,
+                        preferred_account_has_continuity_provenance=preferred_account_has_continuity_provenance,
+                        fallback_on_preferred_account_unavailable=not (
+                            file_required_preferred_account
+                            or (
+                                recovery_path == "local_previous_response_same_owner_fresh_replay"
+                                and retry_preferred_account_id is not None
+                            )
+                        ),
+                        request_usage_budget=estimate_api_key_request_usage(retry_payload),
+                        request_deadline=request_deadline,
+                        exclude_account_ids=request_state.excluded_account_ids or None,
+                        deferred_account_backoff_lifecycle=request_state.deferred_account_backoff_lifecycle,
+                        defer_account_health_writes=request_state.api_key_reservation is not None,
+                    )
+                except ProxyResponseError as capacity_exc:
+                    wait_plan = _http_bridge_capacity_wait_plan(
+                        capacity_exc, request_deadline=request_deadline, now=clock.monotonic()
+                    )
+                    if wait_plan is None:
+                        raise
+                    bounded_wait_seconds, account_capacity_wait_seconds, message = wait_plan
+                    logger.info(
+                        "Waiting for an account to recover before retrying HTTP bridge local recovery session "
+                        "request_id=%s model=%s sleep_seconds=%.1f recovery_hint_seconds=%.1f path=%s error=%s",
+                        request_id,
+                        retry_payload.model,
+                        bounded_wait_seconds,
+                        account_capacity_wait_seconds,
+                        recovery_path,
+                        message,
+                    )
+                    async for line in _iter_account_capacity_wait_sse(
+                        request_id=request_id,
+                        reason=message,
+                        sleep_seconds=bounded_wait_seconds,
+                        emit_keepalives=not propagate_http_errors,
+                        request_state=request_state,
+                        scheduler=scheduler,
+                        clock=clock,
+                    ):
+                        yield line
+                    if clock.monotonic() >= request_deadline:
+                        raise
+                    continue
+                break
             _record_bridge_reattach(path=recovery_path, outcome="success")
 
             local_recovery_scope_id = ensure_request_scope_id() if original_request_unanchored else None
@@ -4250,9 +4260,16 @@ class _HTTPBridgeStreamingMixin:
                 )
             retry_request_state: _WebSocketRequestState | None = None
             retry_unowned_lifecycle: _DeferredAccountBackoffLifecycle | None = None
+            retry_api_key_reservation = api_key_reservation
+            retry_reservation_reacquired = False
             try:
-                retry_api_key_reservation = api_key_reservation
-                retry_reservation_reacquired = False
+                if request_state.api_key_reservation is not None and not (
+                    request_state.deferred_account_backoff_lifecycle
+                    and request_state.deferred_account_backoff_lifecycle.settlement_owned
+                ):
+                    await release_unowned_bridge_lifecycle(
+                        request_state.deferred_account_backoff_lifecycle, request_state
+                    )
                 if api_key is not None and api_key_reservation is not None:
                     retry_api_key_reservation = await self._reserve_websocket_api_key_usage(
                         api_key,
@@ -4817,76 +4834,75 @@ class _HTTPBridgeStreamingMixin:
                 text_data = request_state.request_text or text_data
                 continue
             break
-        event_queue = request_state.event_queue
-        assert event_queue is not None
-        initial_retry_cooldown_seconds = await self._http_bridge_precreated_retry_cooldown_seconds(session)
-        if (
-            initial_retry_cooldown_seconds > 0
-            and session.key.strength == "hard"
-            and continuity_bound_without_safe_replay()
-            and not request_state.verified_stale_anchor_replay
-            and request_state.response_id is None
-            and request_state.response_event_count == 0
-            and event_queue.empty()
-        ):
-            if PROMETHEUS_AVAILABLE and stream_idle_timeout_total is not None:
-                stream_idle_timeout_total.labels(surface="http_bridge_eventless").inc()
-            _record_continuity_fail_closed(
-                surface="http_bridge",
-                reason="retry_circuit_cooldown_continuity_bound",
-                previous_response_id=request_state.previous_response_id,
-                session_id=downstream_turn_state or request_state.session_id,
-            )
-            mark_bridge_eventless_failure()
-            logger.info(
-                "HTTP bridge eventless timeout fail-closed at startup without safe replay "
-                "request_id=%s retry_after_seconds=%.1f",
-                request_state.request_id,
-                initial_retry_cooldown_seconds,
-            )
-            terminal_event = format_sse_event(
-                cast(
-                    Mapping[str, JsonValue],
-                    _http_bridge_dead_owner_previous_response_not_found_terminal(
-                        previous_response_id=_http_bridge_dead_owner_previous_response_id(request_state),
-                        response_id=_websocket_downstream_response_id(request_state),
-                    )
-                    if request_state.durable_owner_dead
-                    else response_failed_event(
-                        _HTTP_BRIDGE_EVENTLESS_TIMEOUT_DETAIL,
-                        _HTTP_BRIDGE_EVENTLESS_COOLDOWN_MESSAGE,
-                        response_id=_websocket_downstream_response_id(request_state),
-                    ),
-                )
-            )
-            # The request was submitted before the durable cooldown refresh,
-            # so detach it before returning. This releases the response-create
-            # gate, reservation, and pending queue entry while marking the
-            # upstream handoff for retirement.
-            await self._detach_http_bridge_request(session, request_state=request_state)
-            if propagate_http_errors:
-                if request_state.durable_owner_dead:
-                    raise _http_bridge_dead_owner_previous_response_not_found_proxy_error(
-                        previous_response_id=_http_bridge_dead_owner_previous_response_id(request_state),
-                    )
-                block_seconds, block_reason = await self._http_bridge_precreated_retry_block(session)
-                suppressed_retry_after = max(1, math.ceil(max(block_seconds, initial_retry_cooldown_seconds)))
-                raise ProxyResponseError(
-                    503,
-                    openai_error(
-                        _HTTP_BRIDGE_EVENTLESS_TIMEOUT_DETAIL,
-                        # Upstream's honest eventless detail, with the
-                        # truthful suppression message naming the timer that
-                        # actually refuses the submission.
-                        _http_bridge_retry_circuit_suppression_message(block_reason, suppressed_retry_after),
-                        error_type="server_error",
-                    ),
-                    retry_after_seconds=suppressed_retry_after,
-                )
-            yield terminal_event
-            return
         idle_settlement_task: asyncio.Task[None] | None = None
         try:
+            event_queue = request_state.event_queue
+            assert event_queue is not None
+            initial_retry_cooldown_seconds = await self._http_bridge_precreated_retry_cooldown_seconds(session)
+            if (
+                initial_retry_cooldown_seconds > 0
+                and session.key.strength == "hard"
+                and continuity_bound_without_safe_replay()
+                and not request_state.verified_stale_anchor_replay
+                and request_state.response_id is None
+                and request_state.response_event_count == 0
+                and event_queue.empty()
+            ):
+                if PROMETHEUS_AVAILABLE and stream_idle_timeout_total is not None:
+                    stream_idle_timeout_total.labels(surface="http_bridge_eventless").inc()
+                _record_continuity_fail_closed(
+                    surface="http_bridge",
+                    reason="retry_circuit_cooldown_continuity_bound",
+                    previous_response_id=request_state.previous_response_id,
+                    session_id=downstream_turn_state or request_state.session_id,
+                )
+                mark_bridge_eventless_failure()
+                logger.info(
+                    "HTTP bridge eventless timeout fail-closed at startup without safe replay "
+                    "request_id=%s retry_after_seconds=%.1f",
+                    request_state.request_id,
+                    initial_retry_cooldown_seconds,
+                )
+                terminal_event = format_sse_event(
+                    cast(
+                        Mapping[str, JsonValue],
+                        _http_bridge_dead_owner_previous_response_not_found_terminal(
+                            previous_response_id=_http_bridge_dead_owner_previous_response_id(request_state),
+                            response_id=_websocket_downstream_response_id(request_state),
+                        )
+                        if request_state.durable_owner_dead
+                        else response_failed_event(
+                            _HTTP_BRIDGE_EVENTLESS_TIMEOUT_DETAIL,
+                            _HTTP_BRIDGE_EVENTLESS_COOLDOWN_MESSAGE,
+                            response_id=_websocket_downstream_response_id(request_state),
+                        ),
+                    )
+                )
+                # The request was submitted before the durable cooldown refresh,
+                # so detach it before returning. This releases the response-create
+                # gate, reservation, and pending queue entry while marking the
+                # upstream handoff for retirement.
+                if propagate_http_errors:
+                    if request_state.durable_owner_dead:
+                        raise _http_bridge_dead_owner_previous_response_not_found_proxy_error(
+                            previous_response_id=_http_bridge_dead_owner_previous_response_id(request_state),
+                        )
+                    block_seconds, block_reason = await self._http_bridge_precreated_retry_block(session)
+                    suppressed_retry_after = max(1, math.ceil(max(block_seconds, initial_retry_cooldown_seconds)))
+                    raise ProxyResponseError(
+                        503,
+                        openai_error(
+                            _HTTP_BRIDGE_EVENTLESS_TIMEOUT_DETAIL,
+                            # Upstream's honest eventless detail, with the
+                            # truthful suppression message naming the timer that
+                            # actually refuses the submission.
+                            _http_bridge_retry_circuit_suppression_message(block_reason, suppressed_retry_after),
+                            error_type="server_error",
+                        ),
+                        retry_after_seconds=suppressed_retry_after,
+                    )
+                yield terminal_event
+                return
             if downstream_turn_state is not None and not account_neutral_recovery:
                 await self._register_http_bridge_turn_state(session, downstream_turn_state)
             _signal_propagated_capacity_startup_ready()

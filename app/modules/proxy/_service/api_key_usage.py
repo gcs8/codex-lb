@@ -168,6 +168,7 @@ class _ApiKeyUsageMixin:
         self._cancel_request_state_api_key_reservation_heartbeat(request_state)
         await self._release_websocket_reservation(request_state.api_key_reservation)
         request_state.api_key_reservation = None
+        await request_state.deferred_account_health.flush()
         lifecycle = request_state.deferred_account_backoff_lifecycle
         if lifecycle is not None:
             lifecycle.settlement_confirmed = True
@@ -455,6 +456,20 @@ class _ApiKeyUsageMixin:
                         get_request_id(),
                         exc_info=True,
                     )
+                    request_id = get_request_id() or reservation_id
+
+                    async def retry_release() -> None:
+                        await self._release_unsettled_stream_api_key_usage(
+                            api_key=api_key,
+                            api_key_reservation=api_key_reservation,
+                            request_id=request_id,
+                            retry_persistence_failures=True,
+                        )
+
+                    self._schedule_cancel_safe_cleanup(
+                        retry_release(), action="release_compact_reservation", request_id=request_id
+                    )
+                    _signal_propagated_responses_service_cleanup_ready()
                 raise ProxyResponseError(
                     502,
                     openai_error(
@@ -468,7 +483,8 @@ class _ApiKeyUsageMixin:
                     reservation_released=reservation_released,
                 ) from exc
             finally:
-                _signal_propagated_responses_service_cleanup_ready()
+                if reservation_released:
+                    _signal_propagated_responses_service_cleanup_ready()
 
     async def settle_image_api_key_usage(
         self,
@@ -480,6 +496,7 @@ class _ApiKeyUsageMixin:
         output_tokens: int | None,
         cached_input_tokens: int | None,
         request_id: str,
+        wait_for_settlement: bool = False,
     ) -> bool:
         """Transfer captured image usage to tracked reservation settlement."""
         has_usage = input_tokens is not None or output_tokens is not None
@@ -496,6 +513,7 @@ class _ApiKeyUsageMixin:
             reservation,
             settlement,
             request_id=request_id,
+            wait_for_settlement=wait_for_settlement,
         )
 
     async def _settle_stream_api_key_usage(

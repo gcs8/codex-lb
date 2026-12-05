@@ -87,6 +87,9 @@ async def test_durable_bridge_lookup_prefers_turn_state_then_previous_response_t
     )
     await coordinator.register_session_header(
         session_id=claimed.session_id,
+        instance_id=claimed.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=claimed.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id="key-1",
         session_header="sid-123",
     )
@@ -288,6 +291,7 @@ async def test_reversible_recovery_rollback_does_not_restore_reclaimed_predecess
         latest_turn_state=None,
         latest_response_id=None,
         allow_takeover=True,
+        takeover_owner=(predecessor.session_id, predecessor.owner_epoch),
         force_owner_epoch_advance=True,
     )
     assert reclaimed.owner_epoch > predecessor.owner_epoch
@@ -426,6 +430,9 @@ async def test_durable_bridge_lookup_prefers_newest_same_account_response_anchor
     )
     await coordinator.register_session_header(
         session_id=session_owner.session_id,
+        instance_id=session_owner.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=session_owner.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id="key-newest-anchor",
         session_header="sid-session-new-anchor",
     )
@@ -696,6 +703,9 @@ async def test_durable_bridge_next_turn_prefers_verified_replay_over_shared_sess
     )
     await coordinator.register_session_header(
         session_id=shared_session.session_id,
+        instance_id=shared_session.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=shared_session.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id="key-replay",
         session_header="sid-shared",
     )
@@ -1270,6 +1280,9 @@ async def test_durable_bridge_ordinary_unanchored_key_does_not_override_shared_s
     )
     await coordinator.register_session_header(
         session_id=shared_session.session_id,
+        instance_id=shared_session.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=shared_session.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id=None,
         session_header="sid-shared-ordinary",
     )
@@ -2678,6 +2691,9 @@ async def test_startup_closes_same_instance_previous_process_epoch_rows(
     )
     await coordinator.register_session_header(
         session_id=previous_process.session_id,
+        instance_id=previous_process.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=previous_process.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id=None,
         session_header="sid-reused-container",
     )
@@ -2755,6 +2771,9 @@ async def test_startup_retirement_reclaim_does_not_resurrect_dead_anchors(
     )
     await coordinator.register_session_header(
         session_id=previous_process.session_id,
+        instance_id=previous_process.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=previous_process.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id=None,
         session_header="sid-stable-reclaim",
     )
@@ -2828,6 +2847,9 @@ async def test_startup_retains_verified_replay_alias_as_ownerless_restart_proof(
     )
     await coordinator.register_session_header(
         session_id=shared.session_id,
+        instance_id=shared.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=shared.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id=None,
         session_header="sid-shared-restart",
     )
@@ -2965,6 +2987,8 @@ async def test_startup_retention_normalizes_aware_postgres_timestamps() -> None:
     selected = SimpleNamespace(all=lambda: [candidate])
     exhausted = SimpleNamespace(all=lambda: [])
     session = SimpleNamespace(
+        in_transaction=lambda: False,
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
         execute=AsyncMock(side_effect=[selected, SimpleNamespace(), exhausted]),
         scalars=AsyncMock(return_value=[]),
         commit=AsyncMock(),
@@ -3129,6 +3153,9 @@ async def test_startup_preserves_recent_ownerless_drain_rows(
     )
     await coordinator.register_session_header(
         session_id=claimed.session_id,
+        instance_id=claimed.owner_instance_id or pytest.fail("missing owner"),
+        owner_epoch=claimed.owner_epoch,
+        lease_ttl_seconds=60.0,
         api_key_id=None,
         session_header="sid-fresh-drain",
     )

@@ -37,7 +37,7 @@ from app.core.balancer import (
     select_account as select_account,
 )
 from app.core.balancer.types import UpstreamError
-from app.core.clock import REAL_CLOCK, Clock
+from app.core.clock import REAL_CLOCK, Clock, scheduler_for
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.config.settings_cache import get_settings_cache
@@ -61,6 +61,7 @@ from app.core.resilience.degradation import set_degraded, set_normal
 from app.core.resilience.toggles import resolve_resilience_toggles
 from app.core.usage.quota import apply_usage_quota, usage_windows_allow_recovery
 from app.core.usage.refresh_policy import usage_freshness_horizon_seconds
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import Account, AccountStatus, AdditionalUsageHistory, StickySessionKind, UsageHistory
 from app.db.snapshot import clone_row
@@ -337,8 +338,17 @@ class LoadBalancer:
     async def release_account_lease(self, lease: AccountLease | None) -> None:
         if lease is None:
             return
-        async with self._runtime_lock:
-            self._release_account_lease_locked(lease, reason="explicit")
+
+        async def release() -> None:
+            async with self._runtime_lock:
+                self._release_account_lease_locked(lease, reason="explicit")
+
+        try:
+            await release()
+        except asyncio.CancelledError:
+            # Cancellation while waiting for the lock leaves the lease owned.
+            await _await_cleanup_deferring_cancellation(release(), scheduler=scheduler_for(self))
+            raise
 
     async def acquire_account_lease(
         self,
@@ -1119,7 +1129,7 @@ class LoadBalancer:
             account_id=result.account.account_id,
             previous_last_selected_at=previous_last_selected_at,
             reserved_at=reserved_at,
-            expected_runtime_version=runtime.version,
+            expected_health_version=runtime.health_version,
         )
 
     def _probe_reservation_current_locked(self, reservation: ProbeReservation | None) -> bool:
@@ -1129,7 +1139,7 @@ class LoadBalancer:
         return bool(
             runtime is not None
             and runtime.last_selected_at == reservation.reserved_at
-            and runtime.version == reservation.expected_runtime_version
+            and runtime.health_version == reservation.expected_health_version
         )
 
     def _release_due_probe_reservation_locked(self, reservation: ProbeReservation | None) -> None:

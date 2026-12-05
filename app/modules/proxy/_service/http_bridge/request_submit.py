@@ -228,6 +228,7 @@ from app.modules.proxy.affinity import (
 from app.modules.proxy.affinity_observation import AffinityObservation
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.continuity import is_http_bridge_account_neutral_replay
+from app.modules.proxy.deferred_health import record_permanent_failure
 from app.modules.proxy.durable_bridge_repository import (
     DurableBridgeAliasRegistration,
     DurableBridgeAliasRegistrationReceipt,
@@ -1215,6 +1216,7 @@ class _HTTPBridgeRequestSubmitMixin:
                     "bridge_previous_response_not_found",
                     "The reattached anchor for this session was proven dead; resend the full conversation.",
                 ),
+                failure_phase="local_continuity_refusal",
             )
         # Persist the recovery checkpoint only after the retry circuit has
         # admitted this request. A client reconnect suppressed by the
@@ -1566,6 +1568,7 @@ class _HTTPBridgeRequestSubmitMixin:
                 raise ProxyResponseError(
                     400,
                     _http_bridge_client_full_history_recovery_error(),
+                    failure_phase="local_continuity_refusal",
                 )
             if not operation.created and not getattr(operation, "rebound", False):
                 if operation.state in {"completed", "incomplete"}:
@@ -2724,7 +2727,7 @@ class _HTTPBridgeRequestSubmitMixin:
             if admission_waiter_registered or request_state.admission_waiter_preregistered:
                 session.admission_waiter_count = max(0, session.admission_waiter_count - 1)
                 request_state.admission_waiter_preregistered = False
-            retire_closed_session = session.closed and session.admission_waiter_count == 0
+            retire_closed_session = session.closed and _http_bridge_session_unowned_locked(session)
         if (
             request_state.recovery_attempt_fingerprint is not None
             and not request_state.recovery_attempt_claimed
@@ -4199,7 +4202,12 @@ class _HTTPBridgeRequestSubmitMixin:
             or request_state.auth_replay_counts_by_account.get(session.account.id, 0) > 0
         ):
             failure_code = permanent_failure_code or _WEBSOCKET_AUTH_INVALIDATED_FAILURE_CODE
-            await self._load_balancer.mark_permanent_failure(session.account, failure_code)
+            await record_permanent_failure(
+                self._load_balancer,
+                session.account,
+                failure_code,
+                request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+            )
             setattr(request_state, "account_health_error_handled", True)
             request_state.force_refresh_account_id = None
             request_state.preferred_account_id = None
@@ -4210,7 +4218,12 @@ class _HTTPBridgeRequestSubmitMixin:
             current_account_id=session.account.id,
         )
         if request_text is None:
-            await self._load_balancer.mark_permanent_failure(session.account, permanent_failure_code)
+            await record_permanent_failure(
+                self._load_balancer,
+                session.account,
+                permanent_failure_code,
+                request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+            )
             setattr(request_state, "account_health_error_handled", True)
             request_state.force_refresh_account_id = None
             request_state.preferred_account_id = None
@@ -4228,7 +4241,12 @@ class _HTTPBridgeRequestSubmitMixin:
             failure_code = _WEBSOCKET_AUTH_INVALIDATED_FAILURE_CODE
 
         if failure_code is not None:
-            await self._load_balancer.mark_permanent_failure(session.account, failure_code)
+            await record_permanent_failure(
+                self._load_balancer,
+                session.account,
+                failure_code,
+                request_state.deferred_account_health if request_state.api_key_reservation is not None else None,
+            )
             request_state.force_refresh_account_id = None
             request_state.preferred_account_id = None
             request_state.excluded_account_ids.add(session.account.id)
@@ -4590,6 +4608,7 @@ class _HTTPBridgeRequestSubmitMixin:
                     self._claim_durable_http_bridge_session,
                     session,
                     optional_kwargs={
+                        "takeover_owner": (session.durable_session_id, session.durable_owner_epoch),
                         "claim_account_id": account_id,
                         "clear_latest_turn_state": True,
                     },

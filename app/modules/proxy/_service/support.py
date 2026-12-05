@@ -42,6 +42,7 @@ from app.modules.api_keys.service import (
 )
 from app.modules.proxy.affinity import _AffinityPolicy
 from app.modules.proxy.affinity_observation import AffinityObservation
+from app.modules.proxy.deferred_health import DeferredAccountHealth
 from app.modules.proxy.helpers import _normalize_error_code, _parse_openai_error
 from app.modules.proxy.load_balancer import (
     AccountLease,
@@ -875,6 +876,7 @@ class _StreamSettlement:
     error_code: str | None = None
     error_message: str | None = None
     error: UpstreamError | None = None
+    dispatched: bool | None = None
     account_health_error: bool = False
     settlement_order_required: bool = False
     record_success: bool = True
@@ -933,6 +935,7 @@ class _HTTPBridgeCompletedDeliveryScope:
 @dataclass(slots=True)
 class _DeferredAccountBackoffLifecycle:
     reservation: ApiKeyUsageReservationData | None
+    health: DeferredAccountHealth = field(default_factory=DeferredAccountHealth)
     pending_backoffs: dict[str, Account] = field(default_factory=dict)
     settlement_owned: bool = False
     settlement_confirmed: bool = False
@@ -1284,6 +1287,7 @@ class _WebSocketRequestState:
     # request's API-key reservation settles or its fallback release commits
     # (settlement-ordering invariant). Entries drop unapplied when neither
     # confirms.
+    deferred_account_health: DeferredAccountHealth = field(default_factory=DeferredAccountHealth)
     deferred_keyed_stream_health: list[_DeferredKeyedStreamHealthPenalty] = field(default_factory=list)
     deferred_reasoning_downstream_texts: list[str] = field(default_factory=list)
     suppress_next_created_downstream: bool = False

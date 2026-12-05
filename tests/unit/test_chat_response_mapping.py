@@ -12,6 +12,7 @@ from app.core.openai.chat_responses import (
     stream_chat_chunks,
 )
 from app.core.openai.models import OpenAIErrorEnvelope
+from app.core.utils.sse import closing_stream
 
 
 def _tool_call_args(tool_call: ChatMessageToolCall) -> str:
@@ -975,3 +976,20 @@ async def test_collect_completion_registers_call_id_when_output_index_already_ma
     assert len(tool_calls) == 1
     assert _tool_call_name(tool_calls[0]) == "get_weather"
     assert json.loads(_tool_call_args(tool_calls[0])) == {"city": "Paris"}
+
+
+@pytest.mark.asyncio
+async def test_chat_disconnect_closes_upstream_after_first_delta():
+    closed = False
+
+    async def upstream():
+        nonlocal closed
+        try:
+            yield 'data: {"type":"response.output_text.delta","delta":"hello"}\n\n'
+        finally:
+            closed = True
+
+    async with closing_stream(stream_chat_chunks(upstream(), model="sample")) as translated:
+        assert "chat.completion.chunk" in await anext(translated)
+        assert not closed
+    assert closed

@@ -29,6 +29,7 @@ from app.core.utils.request_id import ensure_request_id, get_request_id
 from app.db.models import Account
 from app.modules.api_keys.service import ApiKeyData
 from app.modules.proxy._service.support import _request_log_client_fields, _RequestLogFailureMetadata
+from app.modules.proxy.deferred_health import record_permanent_failure
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
 from app.modules.proxy.load_balancer import AccountSelection
 from app.modules.proxy.selection_errors import selection_failure_response
@@ -285,7 +286,7 @@ class _TranscribeMixin:
                 if refresh_exc.is_permanent:
                     failed_account = _refresh_error_failed_account(refresh_exc, account)
                     account_id_value = failed_account.id
-                    await proxy._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                    await record_permanent_failure(proxy._load_balancer, failed_account, refresh_exc.code)
                 raise ProxyResponseError(
                     401,
                     openai_error(
@@ -341,7 +342,7 @@ class _TranscribeMixin:
                     if refresh_exc.is_permanent:
                         failed_account = _refresh_error_failed_account(refresh_exc, account)
                         account_id_value = failed_account.id
-                        await proxy._load_balancer.mark_permanent_failure(failed_account, refresh_exc.code)
+                        await record_permanent_failure(proxy._load_balancer, failed_account, refresh_exc.code)
                     raise exc
                 except (aiohttp.ClientError, asyncio.TimeoutError) as timeout_exc:
                     logger.warning(

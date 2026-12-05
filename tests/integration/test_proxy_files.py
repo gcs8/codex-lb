@@ -19,6 +19,7 @@ from typing import cast
 import pytest
 from sqlalchemy import func, select, text
 
+import app.modules.proxy.api as proxy_api
 import app.modules.proxy.file_pin_repository as file_pin_repository_module
 import app.modules.proxy.service as proxy_module
 from app.core.auth.refresh import RefreshError
@@ -28,6 +29,7 @@ from app.db.models import FileAccountPin, StickySessionKind
 from app.db.session import SessionLocal
 from app.modules.proxy.affinity import _codex_backend_identity, _codex_session_selection_key
 from app.modules.proxy.file_pin_repository import FileAccountPinRepository
+from app.modules.proxy.load_balancer import LoadBalancer
 from app.modules.proxy.sticky_repository import StickySessionsRepository
 
 pytestmark = pytest.mark.integration
@@ -193,6 +195,23 @@ async def test_backend_files_create_repeated_401_after_refresh_fails_over(async_
     monkeypatch.setattr(proxy_module, "core_create_file", fake_create_file)
     monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fake_ensure_fresh)
 
+    order: list[str] = []
+    reservation = proxy_module.ApiKeyUsageReservationData(reservation_id="file-usage", key_id="file-key", model="files")
+
+    async def reserve(*args, **kwargs):
+        return reservation
+
+    async def release(owned):
+        assert owned is reservation
+        order.append("release")
+
+    async def penalty(self, account):
+        order.append("health")
+
+    monkeypatch.setattr(proxy_api, "_enforce_request_limits", reserve)
+    monkeypatch.setattr(proxy_api, "_release_reservation", release)
+    monkeypatch.setattr(LoadBalancer, "record_error", penalty)
+
     response = await async_client.post(
         "/backend-api/files",
         json={"file_name": "x.png", "file_size": 1},
@@ -202,6 +221,7 @@ async def test_backend_files_create_repeated_401_after_refresh_fails_over(async_
     assert response.json()["file_id"] == "file_recovered"
     assert captured_account_ids[:2] == [invalidated_account_id, invalidated_account_id]
     assert captured_account_ids[2] != invalidated_account_id
+    assert order == ["release", "health"]
 
 
 @pytest.mark.asyncio

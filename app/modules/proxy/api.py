@@ -198,6 +198,7 @@ from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.sse import (
     CODEX_KEEPALIVE_FRAME,
     SSE_KEEPALIVE_FRAME,
+    closing_stream,
     format_sse_event,
     inject_sse_keepalives,
     parse_sse_data_json,
@@ -288,6 +289,7 @@ from app.modules.proxy._service.support import (
 from app.modules.proxy.account_cache import get_account_selection_cache
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.capability_routing import required_capability_metadata_values
+from app.modules.proxy.deferred_health import DeferredAccountHealth, bind_account_health
 from app.modules.proxy.downstream_delivery import DeliveryTracedStreamingResponse, PreparedStreamingResponse
 from app.modules.proxy.helpers import _openai_error_param, _parse_openai_error, _rate_limit_details
 from app.modules.proxy.http_bridge_forwarding import (
@@ -2454,22 +2456,28 @@ async def _rate_limit_headers_for_request(
 
 
 async def _release_reservation_deferring_cancellation(
-    reservation: ApiKeyUsageReservationData,
+    reservation: ApiKeyUsageReservationData | None,
 ) -> None:
-    await _await_cleanup_deferring_cancellation(_release_reservation(reservation))
+    if reservation is None:
+        return
+    await _await_cleanup_deferring_cancellation(_release_reservation(reservation), scheduler=REAL_SCHEDULER)
 
 
-async def _await_result_deferring_cancellation(awaitable: Awaitable[_T]) -> tuple[_T, bool]:
+async def _await_result_deferring_cancellation(
+    awaitable: Awaitable[_T], *, scheduler: Scheduler = REAL_SCHEDULER
+) -> tuple[_T, bool]:
     """Finish an owned awaitable despite repeated cancellation and report whether cancellation arrived."""
 
-    result, cancellation = await _shared_await_result_deferring_cancellation(awaitable)
+    result, cancellation = await _shared_await_result_deferring_cancellation(awaitable, scheduler=scheduler)
     return result, cancellation is not None
 
 
-async def _await_cleanup_deferring_cancellation(awaitable: Awaitable[object]) -> None:
+async def _await_cleanup_deferring_cancellation(
+    awaitable: Awaitable[object], *, scheduler: Scheduler = REAL_SCHEDULER
+) -> None:
     """Finish a required cleanup operation despite repeated cancellation delivery."""
 
-    await _shared_await_cleanup_deferring_cancellation(awaitable)
+    await _shared_await_cleanup_deferring_cancellation(awaitable, scheduler=scheduler)
 
 
 async def _rate_limit_headers_with_reservation_cleanup(
@@ -2781,12 +2789,14 @@ async def backend_files_create(
         request_model=_FILES_CREATE_LIMIT_MODEL,
         request_service_tier=None,
     )
+    health = DeferredAccountHealth(scheduler_for(context.service)) if reservation is not None else None
     try:
-        result = await context.service.create_file(
-            payload.model_dump(mode="json", exclude_none=True),
-            request.headers,
-            api_key=api_key,
-        )
+        with bind_account_health(health):
+            result = await context.service.create_file(
+                payload.model_dump(mode="json", exclude_none=True),
+                request.headers,
+                api_key=api_key,
+            )
     except FileProxyError as exc:
         error = _parse_error_envelope(exc.payload)
         return _logged_error_json_response(
@@ -2802,7 +2812,11 @@ async def backend_files_create(
             error.model_dump(mode="json", exclude_none=True),
         )
     finally:
-        await _release_reservation(reservation)
+        await _await_cleanup_deferring_cancellation(
+            _release_reservation(reservation), scheduler=scheduler_for(context.service)
+        )
+        if health is not None:
+            await health.flush()
     return JSONResponse(content=result)
 
 
@@ -2832,12 +2846,14 @@ async def backend_files_finalize(
         request_model=_FILES_FINALIZE_LIMIT_MODEL,
         request_service_tier=None,
     )
+    health = DeferredAccountHealth(scheduler_for(context.service)) if reservation is not None else None
     try:
-        result = await context.service.finalize_file(
-            file_id,
-            request.headers,
-            api_key=api_key,
-        )
+        with bind_account_health(health):
+            result = await context.service.finalize_file(
+                file_id,
+                request.headers,
+                api_key=api_key,
+            )
     except FileProxyError as exc:
         error = _parse_error_envelope(exc.payload)
         return _logged_error_json_response(
@@ -2853,7 +2869,11 @@ async def backend_files_finalize(
             error.model_dump(mode="json", exclude_none=True),
         )
     finally:
-        await _release_reservation(reservation)
+        await _await_cleanup_deferring_cancellation(
+            _release_reservation(reservation), scheduler=scheduler_for(context.service)
+        )
+        if health is not None:
+            await health.flush()
     return JSONResponse(content=result)
 
 
@@ -3430,38 +3450,28 @@ async def _prime_upstream_stream(
         first_chunk = await iterator.__anext__()
     except StopAsyncIteration:
         first_chunk = None
-    except asyncio.CancelledError:
+    except BaseException as exc:
         try:
-            await _await_cleanup_deferring_cancellation(_aclose_stream(iterator))
-        except BaseException as exc:
-            logger.warning(
-                "Failed to close Images upstream stream after first-frame termination",
-                exc_info=exc,
-            )
+            await _await_cleanup_deferring_cancellation(_aclose_stream(iterator), scheduler=REAL_SCHEDULER)
+        except BaseException:
+            logger.warning("Failed to close Images upstream stream after first-frame termination", exc_info=True)
         if on_error is not None:
             try:
-                await _await_cleanup_deferring_cancellation(on_error())
-            except BaseException as exc:
-                logger.warning(
-                    "Failed to run Images first-frame termination cleanup",
-                    exc_info=exc,
-                )
+                await _await_cleanup_deferring_cancellation(on_error(), scheduler=REAL_SCHEDULER)
+            except BaseException:
+                logger.warning("Failed to run Images first-frame termination cleanup", exc_info=True)
+        if isinstance(exc, ProxyResponseError):
+            return None, _logged_error_json_response(
+                request, exc.status_code, exc.payload, headers=dict(rate_limit_headers)
+            )
         raise
-    except ProxyResponseError as exc:
-        if on_error is not None:
-            await on_error()
-        return None, _logged_error_json_response(
-            request,
-            exc.status_code,
-            exc.payload,
-            headers=dict(rate_limit_headers),
-        )
 
     async def _replay() -> AsyncIterator[str]:
-        if first_chunk is not None:
-            yield first_chunk
-        async for chunk in iterator:
-            yield chunk
+        async with closing_stream(iterator):
+            if first_chunk is not None:
+                yield first_chunk
+            async for chunk in iterator:
+                yield chunk
 
     return _replay(), None
 
@@ -3612,16 +3622,20 @@ async def _proxy_images_generation_request(
     # which avoids the double-billing scenario where standard settlement
     # would charge ``response.usage`` and we would also charge the image
     # tokens.
-    upstream = context.service.stream_responses(
-        responses_payload,
-        request.headers,
-        codex_session_affinity=False,
-        propagate_http_errors=True,
-        openai_cache_affinity=True,
-        api_key=api_key,
-        api_key_reservation=None,
-        client_ip=resolve_request_client_host(request),
-    )
+    try:
+        upstream = context.service.stream_responses(
+            responses_payload,
+            request.headers,
+            codex_session_affinity=False,
+            propagate_http_errors=True,
+            openai_cache_affinity=True,
+            api_key=api_key,
+            api_key_reservation=None,
+            client_ip=resolve_request_client_host(request),
+        )
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
 
     # ``images_service`` populates ``response_id`` once the upstream stream
     # surfaces the Responses id, so we can rewrite the request log's model
@@ -3635,11 +3649,20 @@ async def _proxy_images_generation_request(
     # truncated SSE streams. ``_prime_upstream_stream`` returns either
     # ``(primed_iterator, None)`` on success or ``(None, error_response)``
     # when the upstream raised before yielding anything.
+    health = DeferredAccountHealth(scheduler_for(context.service)) if reservation is not None else None
+    if health is not None:
+        upstream = health.stream(upstream)
+
+    async def release_images() -> None:
+        await _release_reservation(reservation)
+        if health is not None:
+            await health.flush()
+
     primed_upstream, prime_error = await _prime_upstream_stream(
         request,
         upstream,
         rate_limit_headers,
-        on_error=lambda: _release_reservation(reservation),
+        on_error=release_images,
     )
     if prime_error is not None:
         record_images_route_observability(
@@ -3652,6 +3675,11 @@ async def _proxy_images_generation_request(
         )
         return prime_error
     assert primed_upstream is not None
+
+    async def finish_images() -> None:
+        await _finish_image_request(
+            context.service, api_key, reservation, captured=captured, public_model=public_model, health=health
+        )
 
     if payload.stream:
         translated = images_service_module.translate_responses_stream_to_images_stream(
@@ -3666,31 +3694,14 @@ async def _proxy_images_generation_request(
                 captured["image_stream_outcome"] = "upstream_error"
                 raise
             finally:
-                # Run the request-log model rewrite even when the stream
-                # is cancelled mid-flight (e.g. client disconnect). Without
-                # this, an interrupted SSE response would leave the
-                # request_logs row pinned to the internal host model.
-                response_id = captured.get("response_id")
-                if response_id and isinstance(response_id, str):
-                    await context.service.rewrite_request_log_model(response_id, public_model)
-                # Finalize the reservation from the captured
-                # ``tool_usage.image_gen`` tokens (or release if
-                # upstream never produced a usable image). This is the
-                # single point where the image API charges API-key
-                # limits; standard stream settlement is bypassed via
-                # ``api_key_reservation=None`` above.
-                _input = captured.get("image_input_tokens")
-                _output = captured.get("image_output_tokens")
-                _cached = captured.get("image_cached_input_tokens")
-                await _finalize_image_reservation(
-                    context.service,
-                    api_key,
-                    reservation,
-                    model=public_model,
-                    input_tokens=_input if isinstance(_input, int) else None,
-                    output_tokens=_output if isinstance(_output, int) else None,
-                    cached_input_tokens=_cached if isinstance(_cached, int) else None,
-                )
+
+                async def finish() -> None:
+                    try:
+                        await _aclose_stream(translated)
+                    finally:
+                        await finish_images()
+
+                await _await_cleanup_deferring_cancellation(finish(), scheduler=scheduler_for(context.service))
                 stream_outcome = captured.get("image_stream_outcome")
                 if not isinstance(stream_outcome, str):
                     stream_outcome = "stream_closed"
@@ -3716,7 +3727,7 @@ async def _proxy_images_generation_request(
             captured=captured,
         )
     except ProxyResponseError as exc:
-        await _release_reservation(reservation)
+        await _await_cleanup_deferring_cancellation(release_images(), scheduler=scheduler_for(context.service))
         record_images_route_observability(
             route=route,
             model=public_model,
@@ -3732,21 +3743,10 @@ async def _proxy_images_generation_request(
             headers=rate_limit_headers,
         )
 
-    response_id = captured.get("response_id")
-    if response_id and isinstance(response_id, str):
-        await context.service.rewrite_request_log_model(response_id, public_model)
-    _input = captured.get("image_input_tokens")
-    _output = captured.get("image_output_tokens")
-    _cached = captured.get("image_cached_input_tokens")
-    await _finalize_image_reservation(
-        context.service,
-        api_key,
-        reservation,
-        model=public_model,
-        input_tokens=_input if isinstance(_input, int) else None,
-        output_tokens=_output if isinstance(_output, int) else None,
-        cached_input_tokens=_cached if isinstance(_cached, int) else None,
-    )
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(release_images(), scheduler=scheduler_for(context.service))
+        raise
+    await _await_cleanup_deferring_cancellation(finish_images(), scheduler=scheduler_for(context.service))
 
     if error_envelope is not None:
         error_status = _status_for_image_error_envelope(error_envelope)
@@ -3934,24 +3934,37 @@ async def _proxy_images_edit_request(
     # See ``_proxy_images_generation_request`` for why we pass
     # ``api_key_reservation=None`` and finalize via
     # ``_finalize_image_reservation`` instead.
-    upstream = context.service.stream_responses(
-        responses_payload,
-        request.headers,
-        codex_session_affinity=False,
-        propagate_http_errors=True,
-        openai_cache_affinity=True,
-        api_key=api_key,
-        api_key_reservation=None,
-        client_ip=resolve_request_client_host(request),
-    )
+    try:
+        upstream = context.service.stream_responses(
+            responses_payload,
+            request.headers,
+            codex_session_affinity=False,
+            propagate_http_errors=True,
+            openai_cache_affinity=True,
+            api_key=api_key,
+            api_key_reservation=None,
+            client_ip=resolve_request_client_host(request),
+        )
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
 
     captured: dict[str, object] = {}
+
+    health = DeferredAccountHealth(scheduler_for(context.service)) if reservation is not None else None
+    if health is not None:
+        upstream = health.stream(upstream)
+
+    async def release_images() -> None:
+        await _release_reservation(reservation)
+        if health is not None:
+            await health.flush()
 
     primed_upstream, prime_error = await _prime_upstream_stream(
         request,
         upstream,
         rate_limit_headers,
-        on_error=lambda: _release_reservation(reservation),
+        on_error=release_images,
     )
     if prime_error is not None:
         record_images_route_observability(
@@ -3964,6 +3977,11 @@ async def _proxy_images_edit_request(
         )
         return prime_error
     assert primed_upstream is not None
+
+    async def finish_images() -> None:
+        await _finish_image_request(
+            context.service, api_key, reservation, captured=captured, public_model=public_model, health=health
+        )
 
     if payload.stream:
         translated = images_service_module.translate_responses_stream_to_images_stream(
@@ -3978,31 +3996,14 @@ async def _proxy_images_edit_request(
                 captured["image_stream_outcome"] = "upstream_error"
                 raise
             finally:
-                # Run the request-log model rewrite even when the stream
-                # is cancelled mid-flight (e.g. client disconnect). Without
-                # this, an interrupted SSE response would leave the
-                # request_logs row pinned to the internal host model.
-                response_id = captured.get("response_id")
-                if response_id and isinstance(response_id, str):
-                    await context.service.rewrite_request_log_model(response_id, public_model)
-                # Finalize the reservation from the captured
-                # ``tool_usage.image_gen`` tokens (or release if
-                # upstream never produced a usable image). This is the
-                # single point where the image API charges API-key
-                # limits; standard stream settlement is bypassed via
-                # ``api_key_reservation=None`` above.
-                _input = captured.get("image_input_tokens")
-                _output = captured.get("image_output_tokens")
-                _cached = captured.get("image_cached_input_tokens")
-                await _finalize_image_reservation(
-                    context.service,
-                    api_key,
-                    reservation,
-                    model=public_model,
-                    input_tokens=_input if isinstance(_input, int) else None,
-                    output_tokens=_output if isinstance(_output, int) else None,
-                    cached_input_tokens=_cached if isinstance(_cached, int) else None,
-                )
+
+                async def finish() -> None:
+                    try:
+                        await _aclose_stream(translated)
+                    finally:
+                        await finish_images()
+
+                await _await_cleanup_deferring_cancellation(finish(), scheduler=scheduler_for(context.service))
                 stream_outcome = captured.get("image_stream_outcome")
                 if not isinstance(stream_outcome, str):
                     stream_outcome = "stream_closed"
@@ -4028,7 +4029,7 @@ async def _proxy_images_edit_request(
             captured=captured,
         )
     except ProxyResponseError as exc:
-        await _release_reservation(reservation)
+        await _await_cleanup_deferring_cancellation(release_images(), scheduler=scheduler_for(context.service))
         record_images_route_observability(
             route=route,
             model=public_model,
@@ -4044,21 +4045,10 @@ async def _proxy_images_edit_request(
             headers=rate_limit_headers,
         )
 
-    response_id = captured.get("response_id")
-    if response_id and isinstance(response_id, str):
-        await context.service.rewrite_request_log_model(response_id, public_model)
-    _input = captured.get("image_input_tokens")
-    _output = captured.get("image_output_tokens")
-    _cached = captured.get("image_cached_input_tokens")
-    await _finalize_image_reservation(
-        context.service,
-        api_key,
-        reservation,
-        model=public_model,
-        input_tokens=_input if isinstance(_input, int) else None,
-        output_tokens=_output if isinstance(_output, int) else None,
-        cached_input_tokens=_cached if isinstance(_cached, int) else None,
-    )
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(release_images(), scheduler=scheduler_for(context.service))
+        raise
+    await _await_cleanup_deferring_cancellation(finish_images(), scheduler=scheduler_for(context.service))
 
     if error_envelope is not None:
         error_status = _status_for_image_error_envelope(error_envelope)
@@ -4830,40 +4820,45 @@ async def v1_chat_completions(
             rate_limit_headers=rate_limit_headers,
             prohibit_fast_mode=prohibit_fast_mode,
         )
-    responses_payload.stream = True
-    if bridge_active:
-        downstream_turn_state = proxy_affinity_module.ensure_http_downstream_turn_state(request.headers)
-        rate_limit_headers = {
-            **rate_limit_headers,
-            **proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state),
-        }
-        stream = context.service.stream_http_responses(
-            responses_payload,
-            request.headers,
-            codex_session_affinity=False,
-            propagate_http_errors=True,
-            openai_cache_affinity=True,
-            api_key=api_key,
-            api_key_reservation=reservation,
-            suppress_text_done_events=True,
-            client_ip=resolve_request_client_host(request),
-            downstream_turn_state=downstream_turn_state,
-            http_bridge_active=True,
-        )
-    else:
-        stream = context.service.stream_responses(
-            responses_payload,
-            request.headers,
-            codex_session_affinity=False,
-            propagate_http_errors=True,
-            openai_cache_affinity=True,
-            api_key=api_key,
-            api_key_reservation=reservation,
-            suppress_text_done_events=True,
-            client_ip=resolve_request_client_host(request),
-        )
-    if bridge_active or payload.stream:
+    try:
+        responses_payload.stream = True
+        if bridge_active:
+            downstream_turn_state = proxy_affinity_module.ensure_http_downstream_turn_state(request.headers)
+            rate_limit_headers = {
+                **rate_limit_headers,
+                **proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state),
+            }
+            stream = context.service.stream_http_responses(
+                responses_payload,
+                request.headers,
+                codex_session_affinity=False,
+                propagate_http_errors=True,
+                openai_cache_affinity=True,
+                api_key=api_key,
+                api_key_reservation=reservation,
+                suppress_text_done_events=True,
+                client_ip=resolve_request_client_host(request),
+                downstream_turn_state=downstream_turn_state,
+                http_bridge_active=True,
+            )
+        else:
+            stream = context.service.stream_responses(
+                responses_payload,
+                request.headers,
+                codex_session_affinity=False,
+                propagate_http_errors=True,
+                openai_cache_affinity=True,
+                api_key=api_key,
+                api_key_reservation=reservation,
+                suppress_text_done_events=True,
+                client_ip=resolve_request_client_host(request),
+            )
         stream = _guard_chat_bridge_reservation(stream, reservation=reservation, service=context.service)
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(
+            _release_reservation(reservation), scheduler=scheduler_for(context.service)
+        )
+        raise
     original_stream = stream
     startup_handoff_tasks: list[asyncio.Task[str]] = []
     startup_probe_timeout = (
@@ -4877,6 +4872,7 @@ async def v1_chat_completions(
     capacity_ready_event = _CapacityStartupReadyEvent(clock=turn_clock)
     capacity_wait_token = _bind_propagated_capacity_startup_wait(capacity_wait_event)
     capacity_ready_token = _bind_propagated_capacity_startup_ready(capacity_ready_event)
+    guarded_stream = stream
     try:
         stream, startup_error = await _probe_chat_stream_startup_error(
             stream,
@@ -4887,13 +4883,14 @@ async def v1_chat_completions(
             scheduler=turn_scheduler,
             clock=turn_clock,
         )
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(_aclose_stream(guarded_stream), scheduler=turn_scheduler)
+        raise
     finally:
         _reset_propagated_capacity_startup_ready(capacity_ready_token)
         _reset_propagated_capacity_startup_wait(capacity_wait_token)
     if startup_error is not None:
         if cursor_compat_client and _is_context_length_startup_error(startup_error):
-            if not (bridge_active or payload.stream):
-                await _release_reservation(reservation)
             if payload.stream:
                 return _cursor_context_limit_usage_stream(
                     payload,
@@ -4946,7 +4943,7 @@ async def v1_chat_completions(
             model=responses_payload.model,
         )
     finally:
-        await _aclose_stream(stream)
+        await _await_cleanup_deferring_cancellation(_aclose_stream(stream), scheduler=turn_scheduler)
     if isinstance(result, OpenAIErrorEnvelopeModel):
         status_code, envelope = _mask_previous_response_not_found_error(result)
         return _logged_error_json_response(
@@ -5208,27 +5205,12 @@ async def _source_embeddings_response(
         request_model=model,
         request_service_tier=None,
     )
-    outbound = payload.model_dump(exclude_unset=True)
-    outbound["model"] = model
     try:
+        outbound = payload.model_dump(exclude_unset=True)
+        outbound["model"] = model
         result = await forward_source_embeddings(source, outbound)
-    except asyncio.CancelledError:
-        release_exc: BaseException | None = None
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release source embeddings reservation after request cancellation source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
-        raise
     except ModelSourceForwardingError as exc:
-        await _release_reservation(reservation)
+        await _release_reservation_deferring_cancellation(reservation)
         await _log_source_chat_completion(
             request,
             source=source,
@@ -5242,8 +5224,12 @@ async def _source_embeddings_response(
         return _logged_error_json_response(
             request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
         )
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
+
     if result.usage is None and _reservation_requires_usage(reservation):
-        await _release_reservation(reservation)
+        await _release_reservation_deferring_cancellation(reservation)
         error = openai_error(
             "usage_unavailable",
             "OpenAI-compatible model source embeddings response did not include token usage for a limited API key",
@@ -5260,12 +5246,16 @@ async def _source_embeddings_response(
             upstream_status_code=result.upstream_status_code,
         )
         return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
-    settled = await _settle_source_reservation(
-        reservation,
-        source=source,
-        model=model,
-        usage=result.usage,
+    settled, cancellation = await _await_result_deferring_cancellation(
+        _settle_source_reservation(
+            reservation,
+            source=source,
+            model=model,
+            usage=result.usage,
+        )
     )
+    if cancellation:
+        raise asyncio.CancelledError
     if not settled:
         await _log_source_chat_completion(
             request,
@@ -5317,24 +5307,8 @@ async def _source_audio_transcription_response(
             content_type=multipart.content_type,
             fields=[(name, model if name == "model" else value) for name, value in multipart.ordered_text_fields],
         )
-    except asyncio.CancelledError:
-        release_exc: BaseException | None = None
-        if reservation is not None:
-            try:
-                await _release_reservation_deferring_cancellation(reservation)
-            except BaseException as exc:
-                release_exc = exc
-        if release_exc is not None:
-            logger.warning(
-                "Failed to release source audio transcription reservation after request cancellation "
-                "source_id=%s model=%s",
-                source.id,
-                model,
-                exc_info=release_exc,
-            )
-        raise
     except ModelSourceForwardingError as exc:
-        await _release_reservation(reservation)
+        await _release_reservation_deferring_cancellation(reservation)
         await _log_source_chat_completion(
             request,
             source=source,
@@ -5348,15 +5322,24 @@ async def _source_audio_transcription_response(
         return _logged_error_json_response(
             request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
         )
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
 
     # ASR billing prefers audio duration: when the source model has a
     # per-minute rate and the response carries a duration, settle cost from
     # the duration with zero tokens. Only when there is no usable duration
     # cost do we fall back to token usage (and fail closed for limited keys
     # if neither is available).
-    audio_cost_usd = (
-        source_model_audio_cost_usd(source, model, result.audio_seconds) if result.audio_seconds is not None else None
-    )
+    try:
+        audio_cost_usd = (
+            source_model_audio_cost_usd(source, model, result.audio_seconds)
+            if result.audio_seconds is not None
+            else None
+        )
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
     if audio_cost_usd is not None:
         settle_usage: SourceUsage | None = SourceUsage(input_tokens=0, output_tokens=0)
         cost_override: float | None = audio_cost_usd
@@ -5364,7 +5347,7 @@ async def _source_audio_transcription_response(
         settle_usage = result.usage
         cost_override = None
         if result.usage is None and _reservation_requires_usage(reservation):
-            await _release_reservation(reservation)
+            await _release_reservation_deferring_cancellation(reservation)
             error = openai_error(
                 "usage_unavailable",
                 "OpenAI-compatible model source transcription response did not include token usage "
@@ -5383,13 +5366,17 @@ async def _source_audio_transcription_response(
             )
             return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
 
-    settled = await _settle_source_reservation(
-        reservation,
-        source=source,
-        model=model,
-        usage=settle_usage,
-        cost_usd_override=cost_override,
+    settled, cancellation = await _await_result_deferring_cancellation(
+        _settle_source_reservation(
+            reservation,
+            source=source,
+            model=model,
+            usage=settle_usage,
+            cost_usd_override=cost_override,
+        )
     )
+    if cancellation:
+        raise asyncio.CancelledError
     if not settled:
         await _log_source_chat_completion(
             request,
@@ -5853,20 +5840,25 @@ async def _source_chat_completion_response(
     rate_limit_headers: Mapping[str, str],
     prohibit_fast_mode: bool = False,
 ) -> Response:
-    source_payload = payload.model_dump(mode="json", exclude_none=True)
-    source_payload["model"] = model
-    source_payload["stream"] = bool(payload.stream)
-    apply_api_key_enforcement_to_chat_payload(
-        source_payload,
-        api_key,
-        allowed_reasoning_effort=allowed_reasoning_effort,
-        materialize_allowed_reasoning_effort=allowed_reasoning_effort is not None,
-    )
-    apply_prohibit_fast_mode(source_payload, prohibit_fast_mode=prohibit_fast_mode)
-    sanitize_source_chat_payload(
-        source_payload,
-        allow_reasoning=source_model_supports_reasoning(source, model),
-    )
+    try:
+        source_payload = payload.model_dump(mode="json", exclude_none=True)
+        source_payload["model"] = model
+        source_payload["stream"] = bool(payload.stream)
+        apply_api_key_enforcement_to_chat_payload(
+            source_payload,
+            api_key,
+            allowed_reasoning_effort=allowed_reasoning_effort,
+            materialize_allowed_reasoning_effort=allowed_reasoning_effort is not None,
+        )
+        apply_prohibit_fast_mode(source_payload, prohibit_fast_mode=prohibit_fast_mode)
+        sanitize_source_chat_payload(
+            source_payload,
+            allow_reasoning=source_model_supports_reasoning(source, model),
+        )
+
+    except BaseException:
+        await _release_reservation_deferring_cancellation(reservation)
+        raise
 
     if payload.stream:
         stream_options = source_payload.get("stream_options")
@@ -6727,28 +6719,34 @@ async def _stream_responses(
         if include_rate_limit_headers
         else {}
     )
-    effective_headers = forwarded_headers or request.headers
-    preserve_native_failure_lifecycle = not enforce_openai_sdk_contract and _is_native_codex_request(effective_headers)
-    bridge_active = await _http_bridge_active_for_request(
-        payload,
-        effective_headers,
-        api_key,
-        preferred=prefer_http_bridge,
-        policy_already_applied=forwarded_request,
-    )
-    client_ip = forwarded_client_ip if forwarded_request else resolve_request_client_host(request)
-    downstream_turn_state = (
-        forwarded_downstream_turn_state
-        if bridge_active and forwarded_downstream_turn_state is not None
-        else proxy_affinity_module.ensure_http_downstream_turn_state(effective_headers)
-        if bridge_active
-        else None
-    )
-    turn_state_headers = (
-        proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state)
-        if downstream_turn_state is not None
-        else {}
-    )
+    try:
+        effective_headers = forwarded_headers or request.headers
+        preserve_native_failure_lifecycle = not enforce_openai_sdk_contract and _is_native_codex_request(
+            effective_headers
+        )
+        bridge_active = await _http_bridge_active_for_request(
+            payload,
+            effective_headers,
+            api_key,
+            preferred=prefer_http_bridge,
+            policy_already_applied=forwarded_request,
+        )
+        client_ip = forwarded_client_ip if forwarded_request else resolve_request_client_host(request)
+        downstream_turn_state = (
+            forwarded_downstream_turn_state
+            if bridge_active and forwarded_downstream_turn_state is not None
+            else proxy_affinity_module.ensure_http_downstream_turn_state(effective_headers)
+            if bridge_active
+            else None
+        )
+        turn_state_headers = (
+            proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state)
+            if downstream_turn_state is not None
+            else {}
+        )
+    except BaseException:
+        await reservation_cleanup.release(action="responses routing preparation")
+        raise
     if compact_payload is not None:
         responses_cleanup_ready_token = _bind_propagated_responses_service_cleanup_ready(
             responses_service_cleanup_ready_event
@@ -6887,7 +6885,11 @@ async def _stream_responses(
             enforce_openai_sdk_contract=enforce_openai_sdk_contract,
         )
 
-    original_stream = build_response_stream()
+    try:
+        original_stream = build_response_stream()
+    except BaseException:
+        await reservation_cleanup.release(action="responses stream preparation")
+        raise
     stream = original_stream
     startup_handoff_tasks: list[asyncio.Task[str]] = []
     capacity_wait_token = _bind_propagated_capacity_startup_wait(capacity_wait_event)
@@ -7137,50 +7139,54 @@ async def _collect_responses(
         reservation,
         reservation_cleanup=reservation_cleanup,
     )
-    bridge_active = await _http_bridge_active_for_request(
-        payload,
-        request.headers,
-        api_key,
-        preferred=prefer_http_bridge,
-    )
-    downstream_turn_state = (
-        proxy_affinity_module.ensure_http_downstream_turn_state(request.headers) if bridge_active else None
-    )
-    client_ip = resolve_request_client_host(request)
-    turn_state_headers = (
-        proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state)
-        if downstream_turn_state is not None
-        else {}
-    )
-    upstream_stream_false = preserve_upstream_stream_mode and payload.stream is False
-    if not preserve_upstream_stream_mode:
-        payload.stream = True
-    if prefer_http_bridge:
-        stream = context.service.stream_http_responses(
+    try:
+        bridge_active = await _http_bridge_active_for_request(
             payload,
             request.headers,
-            codex_session_affinity=codex_session_affinity,
-            propagate_http_errors=True,
-            openai_cache_affinity=openai_cache_affinity,
-            api_key=api_key,
-            api_key_reservation=reservation,
-            suppress_text_done_events=suppress_text_done_events,
-            downstream_turn_state=downstream_turn_state,
-            client_ip=client_ip,
-            http_bridge_active=bridge_active,
+            api_key,
+            preferred=prefer_http_bridge,
         )
-    else:
-        stream = context.service.stream_responses(
-            payload,
-            request.headers,
-            codex_session_affinity=codex_session_affinity,
-            propagate_http_errors=True,
-            openai_cache_affinity=openai_cache_affinity,
-            api_key=api_key,
-            api_key_reservation=reservation,
-            suppress_text_done_events=suppress_text_done_events,
-            client_ip=client_ip,
+        downstream_turn_state = (
+            proxy_affinity_module.ensure_http_downstream_turn_state(request.headers) if bridge_active else None
         )
+        client_ip = resolve_request_client_host(request)
+        turn_state_headers = (
+            proxy_affinity_module.build_downstream_turn_state_response_headers(downstream_turn_state)
+            if downstream_turn_state is not None
+            else {}
+        )
+        upstream_stream_false = preserve_upstream_stream_mode and payload.stream is False
+        if not preserve_upstream_stream_mode:
+            payload.stream = True
+        if prefer_http_bridge:
+            stream = context.service.stream_http_responses(
+                payload,
+                request.headers,
+                codex_session_affinity=codex_session_affinity,
+                propagate_http_errors=True,
+                openai_cache_affinity=openai_cache_affinity,
+                api_key=api_key,
+                api_key_reservation=reservation,
+                suppress_text_done_events=suppress_text_done_events,
+                downstream_turn_state=downstream_turn_state,
+                client_ip=client_ip,
+                http_bridge_active=bridge_active,
+            )
+        else:
+            stream = context.service.stream_responses(
+                payload,
+                request.headers,
+                codex_session_affinity=codex_session_affinity,
+                propagate_http_errors=True,
+                openai_cache_affinity=openai_cache_affinity,
+                api_key=api_key,
+                api_key_reservation=reservation,
+                suppress_text_done_events=suppress_text_done_events,
+                client_ip=client_ip,
+            )
+    except BaseException:
+        await reservation_cleanup.release(action="responses collection preparation")
+        raise
     captured_turn_state_headers: dict[str, str] = {}
     responses_owner_forward_dispatched_token = _bind_propagated_responses_owner_forward_dispatched(
         responses_owner_forward_dispatched_event
@@ -7590,11 +7596,14 @@ async def _transcribe_request(
     )
     rate_limit_headers = await _rate_limit_headers_with_reservation_cleanup(context, api_key, reservation)
     cancellation_handled = False
+    health = DeferredAccountHealth(scheduler_for(context.service)) if reservation is not None else None
 
     async def release_reservation() -> bool:
         async def attempt_release() -> BaseException | None:
             try:
                 await _release_reservation(reservation)
+                if health is not None:
+                    await health.flush()
             except BaseException as exc:
                 return exc
             return None
@@ -7611,20 +7620,23 @@ async def _transcribe_request(
         return cancellation_deferred
 
     try:
-        result = await context.service.transcribe(
-            audio_bytes=multipart.audio_bytes,
-            filename=multipart.filename,
-            content_type=multipart.content_type,
-            prompt=multipart.prompt,
-            headers=request.headers,
-            api_key=api_key,
-        )
+        with bind_account_health(health):
+            result = await context.service.transcribe(
+                audio_bytes=multipart.audio_bytes,
+                filename=multipart.filename,
+                content_type=multipart.content_type,
+                prompt=multipart.prompt,
+                headers=request.headers,
+                api_key=api_key,
+            )
     except asyncio.CancelledError:
         cancellation_handled = True
         release_exc: BaseException | None = None
         if reservation is not None:
             try:
                 await _release_reservation_deferring_cancellation(reservation)
+                if health is not None:
+                    await health.flush()
             except BaseException as exc:
                 release_exc = exc
         if release_exc is not None:
@@ -7643,7 +7655,8 @@ async def _transcribe_request(
             headers=rate_limit_headers,
         )
     finally:
-        if not cancellation_handled and await release_reservation():
+        cancellation_deferred = not cancellation_handled and await release_reservation()
+        if cancellation_deferred:
             raise asyncio.CancelledError
     return JSONResponse(content=result, headers=rate_limit_headers)
 
@@ -8208,28 +8221,29 @@ async def _stream_with_cursor_usage_fallback(
 ) -> AsyncIterator[str]:
     prompt_tokens = _estimate_cursor_prompt_tokens(payload)
     completion_chars = 0
-    async for line in stream:
-        parsed = _parse_chat_completion_sse(line)
-        if parsed is None:
+    async with closing_stream(stream):
+        async for line in stream:
+            parsed = _parse_chat_completion_sse(line)
+            if parsed is None:
+                yield line
+                continue
+            completion_chars += _chat_completion_delta_chars(parsed)
+            if _is_chat_completion_usage_chunk(parsed) and _needs_cursor_usage_fallback(parsed.get("usage")):
+                completion_tokens = max(1, _estimate_tokens_from_chars(completion_chars))
+                parsed["usage"] = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                }
+                logger.info(
+                    "cursor_usage_fallback source=stream model=%s prompt_tokens=%s completion_tokens=%s",
+                    payload.model,
+                    prompt_tokens,
+                    completion_tokens,
+                )
+                yield f"data: {json.dumps(parsed, separators=(',', ':'))}\n\n"
+                continue
             yield line
-            continue
-        completion_chars += _chat_completion_delta_chars(parsed)
-        if _is_chat_completion_usage_chunk(parsed) and _needs_cursor_usage_fallback(parsed.get("usage")):
-            completion_tokens = max(1, _estimate_tokens_from_chars(completion_chars))
-            parsed["usage"] = {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-            }
-            logger.info(
-                "cursor_usage_fallback source=stream model=%s prompt_tokens=%s completion_tokens=%s",
-                payload.model,
-                prompt_tokens,
-                completion_tokens,
-            )
-            yield f"data: {json.dumps(parsed, separators=(',', ':'))}\n\n"
-            continue
-        yield line
 
 
 def _is_chat_completion_usage_chunk(payload: dict[str, JsonValue]) -> bool:
@@ -9048,6 +9062,37 @@ async def _release_reservation_best_effort(
         )
 
 
+async def _finish_image_request(
+    service: proxy_service_module.ProxyService,
+    api_key: ApiKeyData | None,
+    reservation: ApiKeyUsageReservationData | None,
+    *,
+    captured: dict[str, object],
+    public_model: str,
+    health: DeferredAccountHealth | None,
+) -> None:
+    response_id = captured.get("response_id")
+    try:
+        if isinstance(response_id, str) and response_id:
+            await service.rewrite_request_log_model(response_id, public_model)
+    finally:
+        input_tokens = captured.get("image_input_tokens")
+        output_tokens = captured.get("image_output_tokens")
+        cached_tokens = captured.get("image_cached_input_tokens")
+        confirmed = await _finalize_image_reservation(
+            service,
+            api_key,
+            reservation,
+            model=public_model,
+            input_tokens=input_tokens if isinstance(input_tokens, int) else None,
+            output_tokens=output_tokens if isinstance(output_tokens, int) else None,
+            cached_input_tokens=cached_tokens if isinstance(cached_tokens, int) else None,
+            **({"wait_for_settlement": True} if health and health.writes else {}),
+        )
+        if confirmed and health is not None:
+            await health.flush()
+
+
 async def _finalize_image_reservation(
     service: proxy_service_module.ProxyService,
     api_key: ApiKeyData | None,
@@ -9057,17 +9102,19 @@ async def _finalize_image_reservation(
     input_tokens: int | None,
     output_tokens: int | None,
     cached_input_tokens: int | None = None,
-) -> None:
+    wait_for_settlement: bool = False,
+) -> bool:
     """Transfer image-token settlement to tracked persistence ownership."""
     if reservation is None:
-        return
-    await service.settle_image_api_key_usage(
+        return True
+    return await service.settle_image_api_key_usage(
         api_key,
         reservation,
         model=model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_input_tokens=cached_input_tokens,
+        **({"wait_for_settlement": True} if wait_for_settlement else {}),
         request_id=get_request_id() or reservation.reservation_id,
     )
 

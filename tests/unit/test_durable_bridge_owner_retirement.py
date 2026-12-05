@@ -142,6 +142,33 @@ async def test_unroutable_owner_past_the_grace_window_is_retired(
     assert lookup.session_id is not None
 
 
+async def test_retired_owner_cannot_register_an_alias(
+    async_session_factory: Callable[[], AsyncSession],
+    coordinator: DurableBridgeSessionCoordinator,
+) -> None:
+    await _add_account(async_session_factory, "paused", AccountStatus.PAUSED)
+    session_id = await _claim(coordinator, account_id="paused")
+    owner = await _lookup(coordinator)
+    assert owner is not None and owner.owner_instance_id is not None
+    await _age_row(async_session_factory, seconds=_GRACE.total_seconds() + 60)
+    assert await _retire(async_session_factory) == 1
+
+    await coordinator.register_session_header(
+        session_id=session_id,
+        api_key_id="key-1",
+        session_header="retired-header",
+        instance_id=owner.owner_instance_id,
+        owner_epoch=owner.owner_epoch,
+        lease_ttl_seconds=60,
+    )
+
+    async with async_session_factory() as session:
+        alias = await session.scalar(
+            select(HttpBridgeSessionAlias.session_id).where(HttpBridgeSessionAlias.alias_value == "retired-header")
+        )
+        assert alias is None
+
+
 async def test_recent_activity_keeps_an_unroutable_owner(
     async_session_factory: Callable[[], AsyncSession],
     coordinator: DurableBridgeSessionCoordinator,

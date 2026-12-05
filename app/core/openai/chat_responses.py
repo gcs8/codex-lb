@@ -17,7 +17,7 @@ from app.core.openai.models import OpenAIError, OpenAIErrorEnvelope, ResponseUsa
 from app.core.openai.parsing import classify_event_type
 from app.core.types import JsonValue
 from app.core.utils.json_guards import is_json_mapping
-from app.core.utils.sse import format_sse_data, parse_sse_data_json
+from app.core.utils.sse import closing_stream, format_sse_data, parse_sse_data_json
 
 
 class ChatToolCallFunction(BaseModel):
@@ -446,20 +446,21 @@ async def stream_chat_chunks(
     created = int(time.time())
     state = _ChatChunkState()
     terminal_chunk_sent = False
-    async for line in stream:
-        if terminal_chunk_sent:
-            continue
-        for chunk in iter_chat_chunks(
-            [line],
-            model=model,
-            created=created,
-            state=state,
-            include_usage=include_usage,
-        ):
-            yield chunk
-            if chunk.strip() == "data: [DONE]":
-                terminal_chunk_sent = True
-                break
+    async with closing_stream(stream):
+        async for line in stream:
+            if terminal_chunk_sent:
+                continue
+            for chunk in iter_chat_chunks(
+                [line],
+                model=model,
+                created=created,
+                state=state,
+                include_usage=include_usage,
+            ):
+                yield chunk
+                if chunk.strip() == "data: [DONE]":
+                    terminal_chunk_sent = True
+                    break
     if not terminal_chunk_sent:
         yield _dump_sse(_upstream_stream_truncated_error_payload())
         yield "data: [DONE]\n\n"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -12,6 +13,7 @@ from app.core.config.settings import get_settings
 from app.core.utils.time import utcnow
 from app.db.models import HttpBridgeSessionRecord, HttpBridgeSessionState
 from app.db.session import SessionLocal
+from app.modules.proxy.durable_bridge_coordinator import DurableBridgeSessionCoordinator
 
 pytestmark = pytest.mark.integration
 
@@ -144,3 +146,52 @@ async def test_startup_operation_retention_success_logs_aggregate_when_metrics_d
 
     recorded.assert_called_once()
     assert "deleted_operations=0 batches=1 outcome=completed backlog_likely=False" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_concurrent_durable_takeovers_keep_one_owner_and_fence_header_registration(db_setup) -> None:
+    coordinator = DurableBridgeSessionCoordinator(SessionLocal)
+
+    async def claim(instance_id: str, takeover_owner: tuple[str, int] | None = None):
+        return await coordinator.claim_live_session(
+            session_key_kind="session_header",
+            session_key_value="concurrent-claim",
+            api_key_id=None,
+            instance_id=instance_id,
+            owner_process_epoch="process",
+            lease_ttl_seconds=120,
+            account_id=None,
+            model=None,
+            service_tier=None,
+            latest_turn_state=None,
+            latest_response_id=None,
+            allow_takeover=True,
+            takeover_owner=takeover_owner,
+        )
+
+    original = await claim("original")
+    fence = (original.session_id, original.owner_epoch)
+    first, second = await asyncio.gather(claim("first", fence), claim("second", fence))
+    assert first.owner_instance_id == second.owner_instance_id
+    assert first.owner_instance_id in {"first", "second"}
+    assert first.owner_epoch == second.owner_epoch == original.owner_epoch + 1
+
+    await coordinator.register_session_header(
+        session_id=original.session_id,
+        api_key_id=None,
+        session_header="obsolete-header",
+        instance_id="original",
+        owner_epoch=original.owner_epoch,
+        lease_ttl_seconds=120,
+    )
+    assert (
+        await coordinator.lookup_request_targets(
+            session_key_kind="session_header",
+            session_key_value="obsolete-header",
+            api_key_id=None,
+            turn_state=None,
+            session_header="obsolete-header",
+            previous_response_id=None,
+        )
+        is None
+    )

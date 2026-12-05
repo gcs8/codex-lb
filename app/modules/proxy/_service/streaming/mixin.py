@@ -467,6 +467,7 @@ class _StreamingMixin(_StreamingRetryMixin):
         proxy = cast(_StreamingServiceProtocol, self)
         clock = clock_for(proxy)
         preserve_native_failure_lifecycle = not enforce_openai_sdk_contract and _is_native_codex_request(headers)
+        settlement.dispatched = False
         account_id_value = account.id
         access_token = proxy._encryptor.decrypt(account.access_token_encrypted)
         account_id = _header_account_id(account.chatgpt_account_id)
@@ -557,6 +558,7 @@ class _StreamingMixin(_StreamingRetryMixin):
             }
             if upstream_stream_transport is not None:
                 stream_optional_kwargs["upstream_stream_transport_override"] = upstream_stream_transport
+            settlement.dispatched = True
             stream = _facade()._call_stream_with_supported_optional_kwargs(
                 _facade().core_stream_responses,
                 payload,
@@ -1011,7 +1013,10 @@ class _StreamingMixin(_StreamingRetryMixin):
             else:
                 upstream_close_cancellation = None
             response_create_lease.release()
-            await proxy._load_balancer.release_account_lease(account_response_create_lease)
+            lease_cancellation = await _await_cleanup_deferring_cancellation(
+                proxy._load_balancer.release_account_lease(account_response_create_lease),
+                scheduler=scheduler_for(proxy),
+            )
             input_tokens = usage.input_tokens if usage else None
             output_tokens = usage.output_tokens if usage else None
             cached_input_tokens = (
@@ -1033,51 +1038,54 @@ class _StreamingMixin(_StreamingRetryMixin):
             if settlement.error_code is None:
                 settlement.error_code = error_code
             settlement.error_message = error_message
-            await proxy._write_request_log(
-                affinity_observation=affinity_observation,
-                account_id=account_id_value,
-                api_key=api_key,
-                request_id=response_id,
-                archive_request_id=request_id,
-                model=model,
-                latency_ms=int((clock.monotonic() - attempt_started_at) * 1000),
-                status=status,
-                error_code=error_code,
-                error_message=error_message,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_input_tokens=cached_input_tokens,
-                reasoning_tokens=reasoning_tokens,
-                reasoning_effort=reasoning_effort,
-                transport=request_transport,
-                upstream_transport=upstream_stream_transport,
-                service_tier=service_tier,
-                requested_service_tier=requested_service_tier,
-                actual_service_tier=actual_service_tier,
-                **latencies.log_fields(),
-                latency_queue_ms=latency_queue_ms,
-                latency_upstream_send_ms=0,  # attempt_started_at is re-anchored right before the upstream send
-                latency_upstream_terminal_ms=_upstream_terminal_latency_ms(settlement, attempt_started_at),
-                session_id=session_id,
-                failure_phase=failure_metadata.failure_phase,
-                failure_detail=failure_metadata.failure_detail,
-                failure_exception_type=failure_metadata.failure_exception_type,
-                upstream_status_code=failure_metadata.upstream_status_code,
-                upstream_error_code=failure_metadata.upstream_error_code,
-                bridge_stage=failure_metadata.bridge_stage,
-                upstream_proxy_route_mode=route_trace.mode or (route.mode if route is not None else None),
-                upstream_proxy_pool_id=route_trace.pool_id or (route.pool_id if route is not None else None),
-                upstream_proxy_endpoint_id=route_trace.endpoint_id or (route.endpoint_id if route else None),
-                upstream_proxy_fallback_used=(
-                    route_trace.fallback_used
-                    if route_trace.endpoint_id is not None
-                    else (False if route is not None else None)
+            log_cancellation = await _await_cleanup_deferring_cancellation(
+                proxy._write_request_log(
+                    affinity_observation=affinity_observation,
+                    account_id=account_id_value,
+                    api_key=api_key,
+                    request_id=response_id,
+                    archive_request_id=request_id,
+                    model=model,
+                    latency_ms=int((clock.monotonic() - attempt_started_at) * 1000),
+                    status=status,
+                    error_code=error_code,
+                    error_message=error_message,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cached_input_tokens=cached_input_tokens,
+                    reasoning_tokens=reasoning_tokens,
+                    reasoning_effort=reasoning_effort,
+                    transport=request_transport,
+                    upstream_transport=upstream_stream_transport,
+                    service_tier=service_tier,
+                    requested_service_tier=requested_service_tier,
+                    actual_service_tier=actual_service_tier,
+                    **latencies.log_fields(),
+                    latency_queue_ms=latency_queue_ms,
+                    latency_upstream_send_ms=0,  # attempt_started_at is re-anchored right before the upstream send
+                    latency_upstream_terminal_ms=_upstream_terminal_latency_ms(settlement, attempt_started_at),
+                    session_id=session_id,
+                    failure_phase=failure_metadata.failure_phase,
+                    failure_detail=failure_metadata.failure_detail,
+                    failure_exception_type=failure_metadata.failure_exception_type,
+                    upstream_status_code=failure_metadata.upstream_status_code,
+                    upstream_error_code=failure_metadata.upstream_error_code,
+                    bridge_stage=failure_metadata.bridge_stage,
+                    upstream_proxy_route_mode=route_trace.mode or (route.mode if route is not None else None),
+                    upstream_proxy_pool_id=route_trace.pool_id or (route.pool_id if route is not None else None),
+                    upstream_proxy_endpoint_id=route_trace.endpoint_id or (route.endpoint_id if route else None),
+                    upstream_proxy_fallback_used=(
+                        route_trace.fallback_used
+                        if route_trace.endpoint_id is not None
+                        else (False if route is not None else None)
+                    ),
+                    upstream_proxy_fail_closed_reason=route_fail_closed_reason,
+                    useragent=useragent,
+                    useragent_group=useragent_group,
+                    conversation_id=conversation_id,
+                    client_ip=client_ip,
                 ),
-                upstream_proxy_fail_closed_reason=route_fail_closed_reason,
-                useragent=useragent,
-                useragent_group=useragent_group,
-                conversation_id=conversation_id,
-                client_ip=client_ip,
+                scheduler=scheduler_for(proxy),
             )
             _maybe_log_proxy_service_tier_trace(
                 "stream",
@@ -1086,5 +1094,6 @@ class _StreamingMixin(_StreamingRetryMixin):
             )
             # Re-deliver a cancellation deferred while closing the upstream child,
             # only after the lease release and request log above have completed.
-            if upstream_close_cancellation is not None:
-                raise upstream_close_cancellation
+            cancellation = upstream_close_cancellation or lease_cancellation or log_cancellation
+            if cancellation is not None:
+                raise cancellation

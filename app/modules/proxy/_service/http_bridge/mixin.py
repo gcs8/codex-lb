@@ -47,6 +47,7 @@ from app.core.metrics.prometheus import (
 )
 from app.core.utils.locks import fast_lock
 from app.core.utils.request_id import ensure_request_scope_id
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 from app.db.models import (
     DashboardSettings,
     StickySessionKind,
@@ -127,6 +128,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _reserve_http_bridge_unanchored_handoff,
     _settle_failed_http_bridge_creation,
     _turn_keys,
+    serialized_bridge_reconnect,
 )
 from app.modules.proxy._service.http_bridge.helpers import (
     _close_http_bridge_session as _helpers_close_http_bridge_session,
@@ -218,6 +220,7 @@ from app.modules.proxy.continuity import (
     resolve_required_account_id,
     without_http_bridge_session_affinity_headers,
 )
+from app.modules.proxy.deferred_health import bind_account_health, record_permanent_failure
 from app.modules.proxy.durable_bridge_coordinator import DurableBridgeLookup
 from app.modules.proxy.load_balancer import CONTINUITY_OWNER_UNAVAILABLE, AccountLease
 from app.modules.proxy.selection_errors import USAGE_LIMIT_REACHED, selection_failure_response
@@ -1540,6 +1543,8 @@ class _HTTPBridgeMixin(
                     ),
                     "force_owner_epoch_advance": (force_durable_takeover or same_replica_durable_predecessor),
                 }
+                if force_durable_takeover and durable_lookup is not None:
+                    claim_kwargs["takeover_owner"] = (durable_lookup.session_id, durable_lookup.owner_epoch)
                 restart_takeover = durable_lookup is not None and _http_bridge_allow_durable_takeover(durable_lookup)
                 if restart_takeover:
                     # restart_takeover means recovering a row whose previous
@@ -1708,238 +1713,240 @@ class _HTTPBridgeMixin(
             preferred_account_id,
             affinity.reallocate_sticky,
         )
+        health = (
+            deferred_account_backoff_lifecycle.health
+            if defer_account_health_writes
+            and deferred_account_backoff_lifecycle is not None
+            and not deferred_account_backoff_lifecycle.settlement_confirmed
+            else None
+        )
         selected_account_lease: AccountLease | None = None
-        while True:
-            select_kwargs = {
-                "request_id": request_state.request_log_id or request_state.request_id,
-                "kind": "http_bridge",
-                "request_stage": request_stage,
-                "api_key": api_key,
-                "affinity_policy": (
-                    replace(affinity, reallocate_sticky=True)
-                    if proxy_connect_failover.reallocate_sticky and not affinity.reallocate_sticky
-                    else affinity
-                ),
-                "prefer_earlier_reset_accounts": settings.prefer_earlier_reset_accounts,
-                "prefer_earlier_reset_window": _prefer_earlier_reset_window(settings),
-                "routing_strategy": _routing_strategy(settings),
-                "model": request_model,
-                "service_tier": request_service_tier,
-                "exclude_account_ids": excluded_account_ids,
-                "preferred_account_id": proxy_connect_failover.preferred_account_id,
-                "preferred_account_is_continuity_owner": preferred_account_is_continuity_owner,
-                "lease_kind": "stream",
-                "estimated_lease_tokens": _estimated_lease_tokens_from_request_usage_budget(request_usage_budget),
-                "fallback_on_preferred_account_unavailable": fallback_on_preferred_account_unavailable,
-            }
-            selection = await self._select_account_with_budget_for_stream(deadline, **select_kwargs)
-            selected_account_lease = selection.lease
-            account = selection.account
-            if account is None:
-                await self._load_balancer.release_account_lease(selected_account_lease)
-                selected_account_lease = None
-                _record_same_account_takeover(
-                    preferred_account_id=preferred_account_id,
-                    selected_account_id=None,
-                )
-                if proxy_connect_failover.last_error is not None:
-                    # Preserve a confirmed pre-dispatch route failure instead
-                    # of generating ``no_accounts``.
-                    raise proxy_connect_failover.last_error
+        try:
+            while True:
+                select_kwargs = {
+                    "request_id": request_state.request_log_id or request_state.request_id,
+                    "kind": "http_bridge",
+                    "request_stage": request_stage,
+                    "api_key": api_key,
+                    "affinity_policy": (
+                        replace(affinity, reallocate_sticky=True)
+                        if proxy_connect_failover.reallocate_sticky and not affinity.reallocate_sticky
+                        else affinity
+                    ),
+                    "prefer_earlier_reset_accounts": settings.prefer_earlier_reset_accounts,
+                    "prefer_earlier_reset_window": _prefer_earlier_reset_window(settings),
+                    "routing_strategy": _routing_strategy(settings),
+                    "model": request_model,
+                    "service_tier": request_service_tier,
+                    "exclude_account_ids": excluded_account_ids,
+                    "preferred_account_id": proxy_connect_failover.preferred_account_id,
+                    "preferred_account_is_continuity_owner": preferred_account_is_continuity_owner,
+                    "lease_kind": "stream",
+                    "estimated_lease_tokens": _estimated_lease_tokens_from_request_usage_budget(request_usage_budget),
+                    "fallback_on_preferred_account_unavailable": fallback_on_preferred_account_unavailable,
+                }
+                selection = await self._select_account_with_budget_for_stream(deadline, **select_kwargs)
+                selected_account_lease = selection.lease
+                account = selection.account
+                if account is None:
+                    await self._load_balancer.release_account_lease(selected_account_lease)
+                    selected_account_lease = None
+                    _record_same_account_takeover(
+                        preferred_account_id=preferred_account_id,
+                        selected_account_id=None,
+                    )
+                    if proxy_connect_failover.last_error is not None:
+                        # Preserve a confirmed pre-dispatch route failure instead
+                        # of generating ``no_accounts``.
+                        raise proxy_connect_failover.last_error
+                    if (
+                        require_preferred_account
+                        and preferred_account_id is not None
+                        and preferred_account_is_continuity_owner
+                        and selection.error_code in (CONTINUITY_OWNER_UNAVAILABLE, "hard_affinity_saturated")
+                    ):
+                        raise _http_bridge_previous_response_owner_unavailable_error()
+                    status_code, error_payload = selection_failure_response(selection)
+                    raise ProxyResponseError(status_code, error_payload)
                 if (
                     require_preferred_account
                     and preferred_account_id is not None
-                    and preferred_account_is_continuity_owner
-                    and selection.error_code in (CONTINUITY_OWNER_UNAVAILABLE, "hard_affinity_saturated")
+                    and account.id != preferred_account_id
                 ):
-                    raise _http_bridge_previous_response_owner_unavailable_error()
-                status_code, error_payload = selection_failure_response(selection)
-                raise ProxyResponseError(status_code, error_payload)
-            if require_preferred_account and preferred_account_id is not None and account.id != preferred_account_id:
-                await self._load_balancer.release_account_lease(selected_account_lease)
-                selected_account_lease = None
-                _record_same_account_takeover(
-                    preferred_account_id=preferred_account_id,
-                    selected_account_id=account.id,
-                )
-                if preferred_account_is_continuity_owner:
-                    raise _http_bridge_previous_response_owner_unavailable_error()
-                raise ProxyResponseError(
-                    503,
-                    openai_error(
-                        "preferred_account_unavailable",
-                        "Preferred account is unavailable; retry later.",
-                        error_type="server_error",
-                    ),
-                )
-            selected_is_preferred = preferred_account_id is not None and account.id == preferred_account_id
-            try:
-                account = await self._ensure_fresh_with_budget(
-                    account,
-                    timeout_seconds=self._remaining_budget_seconds(deadline),
-                )
-                connect_headers = _websocket_safe_headers_with_turn_state(
-                    headers, _sticky_key_from_turn_state_header(headers)
-                )
-                upstream = await _call_with_supported_optional_kwargs(
-                    self._open_upstream_websocket_with_budget,
-                    account,
-                    connect_headers,
-                    optional_kwargs={"request_state": request_state},
-                    timeout_seconds=self._remaining_budget_seconds(deadline),
-                )
-                _record_same_account_takeover(
-                    preferred_account_id=preferred_account_id,
-                    selected_account_id=account.id,
-                )
-                break
-            except ProxyResponseError as exc:
-                if await proxy_connect_failover.handle(
-                    self,
-                    account,
-                    selected_account_lease,
-                    exc,
-                    required_account=require_preferred_account and selected_is_preferred,
-                    deferred_account_backoff_lifecycle=deferred_account_backoff_lifecycle,
-                    defer_account_health_write=defer_account_health_writes,
-                ):
-                    selected_account_lease = None
-                    continue
-                if exc.status_code != 401 or self._remaining_budget_seconds(deadline) <= 0:
                     await self._load_balancer.release_account_lease(selected_account_lease)
                     selected_account_lease = None
-                    raise
+                    _record_same_account_takeover(
+                        preferred_account_id=preferred_account_id,
+                        selected_account_id=account.id,
+                    )
+                    if preferred_account_is_continuity_owner:
+                        raise _http_bridge_previous_response_owner_unavailable_error()
+                    raise ProxyResponseError(
+                        503,
+                        openai_error(
+                            "preferred_account_unavailable",
+                            "Preferred account is unavailable; retry later.",
+                            error_type="server_error",
+                        ),
+                    )
+                selected_is_preferred = preferred_account_id is not None and account.id == preferred_account_id
                 try:
                     account = await self._ensure_fresh_with_budget(
                         account,
-                        force=True,
                         timeout_seconds=self._remaining_budget_seconds(deadline),
                     )
                     connect_headers = _websocket_safe_headers_with_turn_state(
                         headers, _sticky_key_from_turn_state_header(headers)
                     )
-                    upstream = await self._open_upstream_websocket_with_budget(
+                    upstream = await _call_with_supported_optional_kwargs(
+                        self._open_upstream_websocket_with_budget,
                         account,
                         connect_headers,
+                        optional_kwargs={"request_state": request_state},
                         timeout_seconds=self._remaining_budget_seconds(deadline),
-                        request_state=request_state,
                     )
                     _record_same_account_takeover(
                         preferred_account_id=preferred_account_id,
                         selected_account_id=account.id,
                     )
                     break
-                except ProxyResponseError as retry_exc:
+                except ProxyResponseError as exc:
                     if await proxy_connect_failover.handle(
                         self,
                         account,
                         selected_account_lease,
-                        retry_exc,
+                        exc,
                         required_account=require_preferred_account and selected_is_preferred,
                         deferred_account_backoff_lifecycle=deferred_account_backoff_lifecycle,
                         defer_account_health_write=defer_account_health_writes,
                     ):
                         selected_account_lease = None
                         continue
-                    if retry_exc.status_code != 401:
-                        await self._load_balancer.release_account_lease(selected_account_lease)
-                        selected_account_lease = None
+                    if exc.status_code != 401 or self._remaining_budget_seconds(deadline) <= 0:
                         raise
-                    await self._handle_proxy_error(account, retry_exc)
-                    if require_preferred_account and selected_is_preferred:
-                        await self._load_balancer.release_account_lease(selected_account_lease)
-                        selected_account_lease = None
-                        raise
-                    excluded_account_ids.add(account.id)
-                    proxy_connect_failover.preferred_account_id = None
-                    await self._load_balancer.release_account_lease(selected_account_lease)
-                    selected_account_lease = None
-                    continue
-                except RefreshError as refresh_exc:
-                    if refresh_exc.is_permanent:
-                        await self._load_balancer.mark_permanent_failure(account, refresh_exc.code)
-                    if require_preferred_account and selected_is_preferred:
-                        await self._load_balancer.release_account_lease(selected_account_lease)
-                        selected_account_lease = None
-                        raise
-                    excluded_account_ids.add(account.id)
-                    proxy_connect_failover.preferred_account_id = None
-                    await self._load_balancer.release_account_lease(selected_account_lease)
-                    selected_account_lease = None
-                    continue
-            except RefreshError as exc:
-                if exc.is_permanent:
-                    await self._load_balancer.mark_permanent_failure(account, exc.code)
-                if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
-                    if retry_same_account_once and not exc.is_permanent:
-                        retry_same_account_once = False
+                    try:
+                        account = await self._ensure_fresh_with_budget(
+                            account,
+                            force=True,
+                            timeout_seconds=self._remaining_budget_seconds(deadline),
+                        )
+                        connect_headers = _websocket_safe_headers_with_turn_state(
+                            headers, _sticky_key_from_turn_state_header(headers)
+                        )
+                        upstream = await self._open_upstream_websocket_with_budget(
+                            account,
+                            connect_headers,
+                            timeout_seconds=self._remaining_budget_seconds(deadline),
+                            request_state=request_state,
+                        )
+                        _record_same_account_takeover(
+                            preferred_account_id=preferred_account_id,
+                            selected_account_id=account.id,
+                        )
+                        break
+                    except ProxyResponseError as retry_exc:
+                        if await proxy_connect_failover.handle(
+                            self,
+                            account,
+                            selected_account_lease,
+                            retry_exc,
+                            required_account=require_preferred_account and selected_is_preferred,
+                            deferred_account_backoff_lifecycle=deferred_account_backoff_lifecycle,
+                            defer_account_health_write=defer_account_health_writes,
+                        ):
+                            selected_account_lease = None
+                            continue
+                        if retry_exc.status_code != 401:
+                            raise
+                        with bind_account_health(health):
+                            await self._handle_proxy_error(account, retry_exc)
+                        if require_preferred_account and selected_is_preferred:
+                            raise
+                        excluded_account_ids.add(account.id)
+                        proxy_connect_failover.preferred_account_id = None
                         await self._load_balancer.release_account_lease(selected_account_lease)
                         selected_account_lease = None
                         continue
-                    if require_preferred_account:
-                        await self._load_balancer.release_account_lease(selected_account_lease)
-                        selected_account_lease = None
-                        raise ProxyResponseError(
-                            503,
-                            openai_error(
-                                "no_accounts",
-                                "Preferred account is unavailable; retry later.",
-                                error_type="server_error",
-                            ),
-                        ) from exc
-                    excluded_account_ids.add(account.id)
-                    proxy_connect_failover.preferred_account_id = None
-                    await self._load_balancer.release_account_lease(selected_account_lease)
-                    selected_account_lease = None
-                    continue
-                if exc.is_permanent:
-                    await self._load_balancer.release_account_lease(selected_account_lease)
-                    selected_account_lease = None
-                    raise ProxyResponseError(
-                        401,
-                        openai_error(
-                            "invalid_api_key",
-                            exc.message,
-                            error_type="authentication_error",
-                        ),
-                    ) from exc
-                if request_stage == "first_turn":
-                    _record_bridge_first_turn_timeout()
-                await self._load_balancer.release_account_lease(selected_account_lease)
-                selected_account_lease = None
-                _raise_proxy_unavailable(exc.message or "Temporary upstream refresh failure")
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
-                    if retry_same_account_once:
-                        retry_same_account_once = False
+                    except RefreshError as refresh_exc:
+                        if refresh_exc.is_permanent:
+                            await record_permanent_failure(self._load_balancer, account, refresh_exc.code, health)
+                        if require_preferred_account and selected_is_preferred:
+                            raise ProxyResponseError(
+                                401, openai_error(refresh_exc.code, refresh_exc.message)
+                            ) from refresh_exc
+                        excluded_account_ids.add(account.id)
+                        proxy_connect_failover.preferred_account_id = None
                         await self._load_balancer.release_account_lease(selected_account_lease)
                         selected_account_lease = None
                         continue
-                    if require_preferred_account:
+                except RefreshError as exc:
+                    if exc.is_permanent:
+                        await record_permanent_failure(self._load_balancer, account, exc.code, health)
+                    if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
+                        if retry_same_account_once and not exc.is_permanent:
+                            retry_same_account_once = False
+                            await self._load_balancer.release_account_lease(selected_account_lease)
+                            selected_account_lease = None
+                            continue
+                        if require_preferred_account:
+                            raise ProxyResponseError(
+                                503,
+                                openai_error(
+                                    "no_accounts",
+                                    "Preferred account is unavailable; retry later.",
+                                    error_type="server_error",
+                                ),
+                            ) from exc
+                        excluded_account_ids.add(account.id)
+                        proxy_connect_failover.preferred_account_id = None
                         await self._load_balancer.release_account_lease(selected_account_lease)
                         selected_account_lease = None
+                        continue
+                    if exc.is_permanent:
                         raise ProxyResponseError(
-                            503,
+                            401,
                             openai_error(
-                                "no_accounts",
-                                "Preferred account is unavailable; retry later.",
-                                error_type="server_error",
+                                "invalid_api_key",
+                                exc.message,
+                                error_type="authentication_error",
                             ),
                         ) from exc
-                    excluded_account_ids.add(account.id)
-                    proxy_connect_failover.preferred_account_id = None
+                    if request_stage == "first_turn":
+                        _record_bridge_first_turn_timeout()
                     await self._load_balancer.release_account_lease(selected_account_lease)
                     selected_account_lease = None
-                    continue
-                if request_stage == "first_turn":
-                    _record_bridge_first_turn_timeout()
+                    _raise_proxy_unavailable(exc.message or "Temporary upstream refresh failure")
+                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                    if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
+                        if retry_same_account_once:
+                            retry_same_account_once = False
+                            await self._load_balancer.release_account_lease(selected_account_lease)
+                            selected_account_lease = None
+                            continue
+                        if require_preferred_account:
+                            raise ProxyResponseError(
+                                503,
+                                openai_error(
+                                    "no_accounts",
+                                    "Preferred account is unavailable; retry later.",
+                                    error_type="server_error",
+                                ),
+                            ) from exc
+                        excluded_account_ids.add(account.id)
+                        proxy_connect_failover.preferred_account_id = None
+                        await self._load_balancer.release_account_lease(selected_account_lease)
+                        selected_account_lease = None
+                        continue
+                    if request_stage == "first_turn":
+                        _record_bridge_first_turn_timeout()
+                    await self._load_balancer.release_account_lease(selected_account_lease)
+                    selected_account_lease = None
+                    _raise_proxy_unavailable(str(exc) or "Request to upstream timed out")
+        except BaseException:
+            if selected_account_lease is not None:
                 await self._load_balancer.release_account_lease(selected_account_lease)
-                selected_account_lease = None
-                _raise_proxy_unavailable(str(exc) or "Request to upstream timed out")
-            except BaseException:
-                await self._load_balancer.release_account_lease(selected_account_lease)
-                selected_account_lease = None
-                raise
+            raise
+
         session = _HTTPBridgeSession(
             key=key,
             headers=connect_headers,
@@ -1969,6 +1976,7 @@ class _HTTPBridgeMixin(
         session.upstream_reader = self._spawn_http_bridge_upstream_reader(session)
         return session
 
+    @serialized_bridge_reconnect
     async def _reconnect_http_bridge_session(
         self,
         session: "_HTTPBridgeSession",
@@ -1982,6 +1990,7 @@ class _HTTPBridgeMixin(
         selection_affinity: _AffinityPolicy | None = None,
         dashboard_settings: DashboardSettings | None = None,
     ) -> None:
+        health = request_state.deferred_account_health if request_state.api_key_reservation is not None else None
         request_state.response_create_sent_at = None
         goal_restart = request_state.affinity_policy.abandon_unavailable_legacy_owner
         if selection_affinity is None and goal_restart:
@@ -1992,12 +2001,14 @@ class _HTTPBridgeMixin(
         require_same_account = account_neutral_recovery or (require_same_account and not goal_restart)
         old_upstream = session.upstream
         old_reader = session.upstream_reader if restart_reader else None
-        session.handoff_in_progress = True
-        inflight_sessions = self._http_bridge_inflight_sessions
-        handoff_future = inflight_sessions.get(session.key) or asyncio.get_running_loop().create_future()
-        inflight_sessions.setdefault(session.key, handoff_future)
-        setattr(handoff_future, "_http_bridge_handoff", True)
-        session.handoff_future = handoff_future
+        async with self._http_bridge_lock:
+            session.handoff_in_progress = True
+            if self._http_bridge_sessions.get(session.key) is session:
+                inflight_sessions = self._http_bridge_inflight_sessions
+                handoff_future = inflight_sessions.get(session.key) or asyncio.get_running_loop().create_future()
+                inflight_sessions.setdefault(session.key, handoff_future)
+                setattr(handoff_future, "_http_bridge_handoff", True)
+                session.handoff_future = handoff_future
         session.closed = True
         if old_reader is not None:
             if old_reader is not asyncio.current_task():
@@ -2137,9 +2148,11 @@ class _HTTPBridgeMixin(
                 complete_failed_handoff()
                 raise
 
-        while True:
-            reuse_current_account_lease = preferred_candidate_id == session.account.id and bool(session.account_lease)
-            try:
+        try:
+            while True:
+                reuse_current_account_lease = preferred_candidate_id == session.account.id and bool(
+                    session.account_lease
+                )
                 selection = await self._select_account_with_budget_for_stream(
                     deadline,
                     request_id=request_state.request_log_id or request_state.request_id,
@@ -2167,38 +2180,27 @@ class _HTTPBridgeMixin(
                         and required_preferred_account_id is None
                     ),
                 )
-            except BaseException:
-                complete_failed_handoff()
-                raise
-            account = selection.account
-            if account is None:
-                try:
+                account = selection.account
+                if account is None:
                     await release_selected_account_lease()
-                except BaseException:
-                    complete_failed_handoff()
-                    raise
-                if required_preferred_account_id is not None and selection.continuity_owner_no_longer_exists:
-                    complete_failed_handoff()
-                    raise _http_bridge_previous_response_owner_unavailable_error()
-                if (
-                    reuse_current_account_lease
-                    and not hard_close_account_bound
-                    and required_preferred_account_id is None
-                    and self._remaining_budget_seconds(deadline) > 0
-                ):
-                    preferred_candidate_id = None
-                    continue
-                if selection.error_code == USAGE_LIMIT_REACHED and (
-                    required_preferred_account_id is not None or hard_close_account_bound
-                ):
-                    complete_failed_handoff()
-                    raise _http_bridge_previous_response_owner_unavailable_error()
-                if selection.error_code == USAGE_LIMIT_REACHED:
-                    record_selected_account_takeover(None)
-                    status_code, error_payload = selection_failure_response(selection)
-                    complete_failed_handoff()
-                    raise ProxyResponseError(status_code, error_payload)
-                try:
+                    if required_preferred_account_id is not None and selection.continuity_owner_no_longer_exists:
+                        raise _http_bridge_previous_response_owner_unavailable_error()
+                    if (
+                        reuse_current_account_lease
+                        and not hard_close_account_bound
+                        and required_preferred_account_id is None
+                        and self._remaining_budget_seconds(deadline) > 0
+                    ):
+                        preferred_candidate_id = None
+                        continue
+                    if selection.error_code == USAGE_LIMIT_REACHED and (
+                        required_preferred_account_id is not None or hard_close_account_bound
+                    ):
+                        raise _http_bridge_previous_response_owner_unavailable_error()
+                    if selection.error_code == USAGE_LIMIT_REACHED:
+                        record_selected_account_takeover(None)
+                        status_code, error_payload = selection_failure_response(selection)
+                        raise ProxyResponseError(status_code, error_payload)
                     should_retry_selection = await _sleep_for_account_selection_recovery(
                         selection,
                         request_id=request_state.request_log_id or request_state.request_id,
@@ -2210,86 +2212,64 @@ class _HTTPBridgeMixin(
                         scheduler=scheduler_for(self),
                         clock=clock_for(self),
                     )
-                except BaseException:
-                    complete_failed_handoff()
-                    raise
-                if should_retry_selection:
-                    excluded_account_ids.update(request_state.excluded_account_ids)
-                    if required_preferred_account_id in excluded_account_ids:
-                        complete_failed_handoff()
-                        raise _http_bridge_previous_response_owner_unavailable_error()
-                    if skip_same_account:
-                        excluded_account_ids.add(session.account.id)
-                    require_bound_account()
-                    retry_same_account_once = not skip_same_account and session.account.id not in excluded_account_ids
-                    if skip_same_account:
-                        preferred_candidate_id = None
-                    elif hard_close_account_bound and session.account.id not in excluded_account_ids:
-                        preferred_candidate_id = session.account.id
-                    elif required_preferred_account_id is not None:
-                        preferred_candidate_id = required_preferred_account_id
-                    elif forced_refresh_account_id is not None:
-                        preferred_candidate_id = forced_refresh_account_id
-                    elif request_state.preferred_account_id is not None:
-                        preferred_candidate_id = request_state.preferred_account_id
-                    elif session.account.id not in excluded_account_ids:
-                        preferred_candidate_id = session.account.id
-                    else:
-                        preferred_candidate_id = None
-                    continue
-                record_selected_account_takeover(None)
-                complete_failed_handoff()
-                raise _http_bridge_reconnect_selection_failure(selection, required_preferred_account_id)
-            if required_preferred_account_id is not None and account.id != required_preferred_account_id:
-                if selection.lease is not None:
-                    selected_account_lease = selection.lease
-                    await release_selected_account_lease()
-                record_selected_account_takeover(account.id, required_preferred_account_id)
-                complete_failed_handoff()
-                raise _http_bridge_previous_response_owner_unavailable_error()
-            selected_account_lease = (
-                session.account_lease
-                if reuse_current_account_lease and account.id == session.account.id
-                else selection.lease
-            )
-            selected_account_model_replacement = (
-                request_state.precreated_replay_reason == _ACCOUNT_MODEL_UNSUPPORTED_ERROR_CODE
-                and account.id != request_state.precreated_replay_account_id
-            )
-            if selected_account_model_replacement:
-                _clear_websocket_precreated_replay_fallback(request_state)
-            selected_is_preferred = account.id == session.account.id
-            force_refresh = forced_refresh_account_id == account.id
-            if forced_refresh_account_id is not None and account.id != forced_refresh_account_id:
-                request_state.force_refresh_account_id = None
-                if request_state.preferred_account_id == forced_refresh_account_id:
-                    request_state.preferred_account_id = None
-            try:
-                account = await self._ensure_fresh_with_budget(
-                    account,
-                    force=force_refresh,
-                    timeout_seconds=self._remaining_budget_seconds(deadline),
+                    if should_retry_selection:
+                        excluded_account_ids.update(request_state.excluded_account_ids)
+                        if required_preferred_account_id in excluded_account_ids:
+                            raise _http_bridge_previous_response_owner_unavailable_error()
+                        if skip_same_account:
+                            excluded_account_ids.add(session.account.id)
+                        require_bound_account()
+                        retry_same_account_once = (
+                            not skip_same_account and session.account.id not in excluded_account_ids
+                        )
+                        if skip_same_account:
+                            preferred_candidate_id = None
+                        elif hard_close_account_bound and session.account.id not in excluded_account_ids:
+                            preferred_candidate_id = session.account.id
+                        elif required_preferred_account_id is not None:
+                            preferred_candidate_id = required_preferred_account_id
+                        elif forced_refresh_account_id is not None:
+                            preferred_candidate_id = forced_refresh_account_id
+                        elif request_state.preferred_account_id is not None:
+                            preferred_candidate_id = request_state.preferred_account_id
+                        elif session.account.id not in excluded_account_ids:
+                            preferred_candidate_id = session.account.id
+                        else:
+                            preferred_candidate_id = None
+                        continue
+                    record_selected_account_takeover(None)
+                    raise _http_bridge_reconnect_selection_failure(selection, required_preferred_account_id)
+                if required_preferred_account_id is not None and account.id != required_preferred_account_id:
+                    if selection.lease is not None:
+                        selected_account_lease = selection.lease
+                        await release_selected_account_lease()
+                    record_selected_account_takeover(account.id, required_preferred_account_id)
+                    raise _http_bridge_previous_response_owner_unavailable_error()
+                selected_account_lease = (
+                    session.account_lease
+                    if reuse_current_account_lease and account.id == session.account.id
+                    else selection.lease
                 )
-                if force_refresh and request_state.force_refresh_account_id == account.id:
+                selected_account_model_replacement = (
+                    request_state.precreated_replay_reason == _ACCOUNT_MODEL_UNSUPPORTED_ERROR_CODE
+                    and account.id != request_state.precreated_replay_account_id
+                )
+                if selected_account_model_replacement:
+                    _clear_websocket_precreated_replay_fallback(request_state)
+                selected_is_preferred = account.id == session.account.id
+                force_refresh = forced_refresh_account_id == account.id
+                if forced_refresh_account_id is not None and account.id != forced_refresh_account_id:
                     request_state.force_refresh_account_id = None
-                connect_headers = _websocket_safe_headers_with_turn_state(
-                    session.headers, _http_bridge_reconnect_turn_state(session, account.id, owner_rebind_affinity)
-                )
-                upstream = await open_replacement_upstream(account, connect_headers)
-                _copy_websocket_route_metadata_to_session(session, request_state)
-                record_selected_account_takeover(account.id)
-                break
-            except ProxyResponseError as exc:
-                if exc.status_code != 401 or self._remaining_budget_seconds(deadline) <= 0:
-                    await release_selected_account_lease()
-                    complete_failed_handoff()
-                    raise _http_bridge_reconnect_connect_failure(exc, required_preferred_account_id) from exc
+                    if request_state.preferred_account_id == forced_refresh_account_id:
+                        request_state.preferred_account_id = None
                 try:
                     account = await self._ensure_fresh_with_budget(
                         account,
-                        force=True,
+                        force=force_refresh,
                         timeout_seconds=self._remaining_budget_seconds(deadline),
                     )
+                    if force_refresh and request_state.force_refresh_account_id == account.id:
+                        request_state.force_refresh_account_id = None
                     connect_headers = _websocket_safe_headers_with_turn_state(
                         session.headers, _http_bridge_reconnect_turn_state(session, account.id, owner_rebind_affinity)
                     )
@@ -2297,52 +2277,63 @@ class _HTTPBridgeMixin(
                     _copy_websocket_route_metadata_to_session(session, request_state)
                     record_selected_account_takeover(account.id)
                     break
-                except ProxyResponseError as retry_exc:
-                    if retry_exc.status_code != 401:
-                        await release_selected_account_lease()
-                        complete_failed_handoff()
-                        raise _http_bridge_reconnect_connect_failure(retry_exc, required_preferred_account_id)
-                    await self._handle_proxy_error(account, retry_exc)
-                    await abandon_selected_account_retry(account)
-                    continue
-                except RefreshError as refresh_exc:
-                    if refresh_exc.is_permanent:
-                        await self._load_balancer.mark_permanent_failure(account, refresh_exc.code)
-                    await abandon_selected_account_retry(account)
-                    continue
-            except RefreshError as exc:
-                if exc.is_permanent:
-                    await self._load_balancer.mark_permanent_failure(account, exc.code)
-                if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
-                    if retry_same_account_once and not exc.is_permanent:
-                        retry_same_account_once = False
-                        await release_selected_account_lease()
+                except ProxyResponseError as exc:
+                    if exc.status_code != 401 or self._remaining_budget_seconds(deadline) <= 0:
+                        raise _http_bridge_reconnect_connect_failure(exc, required_preferred_account_id) from exc
+                    try:
+                        account = await self._ensure_fresh_with_budget(
+                            account,
+                            force=True,
+                            timeout_seconds=self._remaining_budget_seconds(deadline),
+                        )
+                        connect_headers = _websocket_safe_headers_with_turn_state(
+                            session.headers,
+                            _http_bridge_reconnect_turn_state(session, account.id, owner_rebind_affinity),
+                        )
+                        upstream = await open_replacement_upstream(account, connect_headers)
+                        _copy_websocket_route_metadata_to_session(session, request_state)
+                        record_selected_account_takeover(account.id)
+                        break
+                    except ProxyResponseError as retry_exc:
+                        if retry_exc.status_code != 401:
+                            raise _http_bridge_reconnect_connect_failure(retry_exc, required_preferred_account_id)
+                        with bind_account_health(health):
+                            await self._handle_proxy_error(account, retry_exc)
+                        await abandon_selected_account_retry(account)
                         continue
-                    await abandon_selected_account_retry(account)
-                    continue
-                await release_selected_account_lease()
-                complete_failed_handoff()
-                raise _http_bridge_reconnect_connect_failure(exc, required_preferred_account_id)
-            except (aiohttp.ClientError, asyncio.TimeoutError) as transport_exc:
-                if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
-                    if retry_same_account_once:
-                        retry_same_account_once = False
-                        await release_selected_account_lease()
+                    except RefreshError as refresh_exc:
+                        if refresh_exc.is_permanent:
+                            await record_permanent_failure(self._load_balancer, account, refresh_exc.code, health)
+                        await abandon_selected_account_retry(account)
                         continue
-                    await abandon_selected_account_retry(account)
-                    continue
-                await release_selected_account_lease()
+                except RefreshError as exc:
+                    if exc.is_permanent:
+                        await record_permanent_failure(self._load_balancer, account, exc.code, health)
+                    if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
+                        if retry_same_account_once and not exc.is_permanent:
+                            retry_same_account_once = False
+                            await release_selected_account_lease()
+                            continue
+                        await abandon_selected_account_retry(account)
+                        continue
+                    raise _http_bridge_reconnect_connect_failure(exc, required_preferred_account_id)
+                except (aiohttp.ClientError, asyncio.TimeoutError) as transport_exc:
+                    if selected_is_preferred and self._remaining_budget_seconds(deadline) > 0:
+                        if retry_same_account_once:
+                            retry_same_account_once = False
+                            await release_selected_account_lease()
+                            continue
+                        await abandon_selected_account_retry(account)
+                        continue
+                    raise _http_bridge_reconnect_connect_failure(transport_exc, required_preferred_account_id)
+        except BaseException:
+            try:
+                await _await_cleanup_deferring_cancellation(
+                    release_selected_account_lease(), scheduler=scheduler_for(self)
+                )
+            finally:
                 complete_failed_handoff()
-                raise _http_bridge_reconnect_connect_failure(transport_exc, required_preferred_account_id)
-            except asyncio.CancelledError:
-                session.closed = True
-                await release_selected_account_lease()
-                complete_failed_handoff()
-                raise
-            except BaseException:
-                await release_selected_account_lease()
-                complete_failed_handoff()
-                raise
+            raise
 
         async def abort_selected_handoff() -> None:
             session.closed = True

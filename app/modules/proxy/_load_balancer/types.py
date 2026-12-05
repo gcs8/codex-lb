@@ -74,7 +74,7 @@ class ProbeReservation:
     account_id: str
     previous_last_selected_at: float | None
     reserved_at: float
-    expected_runtime_version: int
+    expected_health_version: int
 
 
 @dataclass(frozen=True, slots=True)
