@@ -3562,3 +3562,72 @@ async def test_missing_cost_migration_keeps_visible_index_with_hidden_invalid_tw
     finally:
         async with SessionLocal.begin() as session:
             await session.execute(text("DROP SCHEMA hidden_cost_fixture CASCADE"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not _is_postgresql_database_url(_DATABASE_URL), reason="requires PostgreSQL dialect execution")
+async def test_useragent_family_backfill_migration_handles_slash_free_rows_postgresql(db_setup):
+    from alembic import command
+
+    from app.db.migrate import _build_alembic_config
+
+    parent = "20260720_000000_add_request_log_conversation_id"
+    target = "20260722_000000_backfill_request_log_useragent_families"
+    await run_startup_migrations(_DATABASE_URL)
+    await to_thread.run_sync(lambda: command.downgrade(_build_alembic_config(_DATABASE_URL), parent))
+    try:
+        async with SessionLocal.begin() as session:
+            await session.execute(
+                text(
+                    "INSERT INTO request_logs (request_id, model, status, useragent, useragent_group) "
+                    "VALUES (:request_id, :model, :status, :useragent, :useragent_group)"
+                ),
+                [
+                    {
+                        "request_id": "pg-slash",
+                        "model": "gpt-5",
+                        "status": "success",
+                        "useragent": "Codex Desktop/0.142.4",
+                        "useragent_group": "Codex",
+                    },
+                    {
+                        "request_id": "pg-null-group",
+                        "model": "gpt-5",
+                        "status": "success",
+                        "useragent": "NewClient/1.0",
+                        "useragent_group": None,
+                    },
+                    {
+                        "request_id": "pg-slash-free",
+                        "model": "gpt-5",
+                        "status": "success",
+                        "useragent": "CodexCLI",
+                        "useragent_group": "sentinel-slash-free",
+                    },
+                    {
+                        "request_id": "pg-null",
+                        "model": "gpt-5",
+                        "status": "success",
+                        "useragent": None,
+                        "useragent_group": "sentinel-null",
+                    },
+                ],
+            )
+        await to_thread.run_sync(lambda: run_upgrade(_DATABASE_URL, target, bootstrap_legacy=False))
+        async with SessionLocal() as session:
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT request_id, useragent_group FROM request_logs "
+                        "WHERE request_id IN ('pg-slash', 'pg-null-group', 'pg-slash-free', 'pg-null')"
+                    )
+                )
+            ).all()
+        assert {row.request_id: row.useragent_group for row in rows} == {
+            "pg-slash": "Codex Desktop",
+            "pg-null-group": "NewClient",
+            "pg-slash-free": "sentinel-slash-free",
+            "pg-null": "sentinel-null",
+        }
+    finally:
+        await to_thread.run_sync(lambda: run_upgrade(_DATABASE_URL, "head", bootstrap_legacy=False))

@@ -23,7 +23,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name == "postgresql":
         slash = "position('/' in useragent)"
-        family = f"substring(useragent from 1 for {slash} - 1)"
+        family = "split_part(useragent, '/', 1)"
         differs = f"useragent_group IS DISTINCT FROM {family}"
     else:
         slash = "instr(useragent, '/')"
@@ -40,7 +40,7 @@ def upgrade() -> None:
                 bind.execute(
                     sa.text(
                         f"UPDATE request_logs SET useragent_group = {family} "
-                        f"WHERE {differs} AND id IN ("
+                        "WHERE id IN ("
                         "SELECT id FROM request_logs "
                         f"WHERE useragent IS NOT NULL AND {slash} > 0 AND {differs} "
                         f"{after} ORDER BY id LIMIT :batch_size) RETURNING id"

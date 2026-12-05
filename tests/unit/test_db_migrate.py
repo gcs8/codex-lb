@@ -682,7 +682,9 @@ def test_request_log_useragent_family_migration_selects_postgresql_expression(mo
 
     assert len(selected_statements) == 1
     sql = str(selected_statements[0])
-    assert "substring(useragent from 1 for position('/' in useragent) - 1)" in sql
+    assert "split_part(useragent, '/', 1)" in sql
+    assert "substring(" not in sql.lower()
+    assert "WHERE id IN (" in sql
     assert "WHERE useragent IS NOT NULL AND position('/' in useragent) > 0" in sql
     assert "trim" not in sql.lower()
 
