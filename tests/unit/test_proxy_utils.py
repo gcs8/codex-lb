@@ -41123,15 +41123,17 @@ def test_sanitize_websocket_connect_failure_rewrites_missing_tool_output():
 
 
 @pytest.mark.asyncio
-async def test_emit_websocket_connect_failure_releases_response_create_gate(monkeypatch):
+@pytest.mark.parametrize("downstream", ["connected", "disconnected", "closed", "asgi_closed", "unexpected_error"])
+async def test_emit_websocket_connect_failure_releases_response_create_gate(monkeypatch, downstream):
     request_logs = _RequestLogsRecorder()
     service = proxy_service.ProxyService(_repo_factory(request_logs))
+    reservation = ApiKeyUsageReservationData(reservation_id="res_connect_failure", key_id="key", model="gpt-5.1")
     request_state = proxy_service._WebSocketRequestState(
         request_id="ws_req_connect_failure_gate",
         model="gpt-5.1",
         service_tier=None,
         reasoning_effort=None,
-        api_key_reservation=None,
+        api_key_reservation=reservation,
         started_at=0.0,
         awaiting_response_created=True,
     )
@@ -41143,10 +41145,31 @@ async def test_emit_websocket_connect_failure_releases_response_create_gate(monk
     release_reservation = AsyncMock()
     monkeypatch.setattr(service, "_release_websocket_reservation", release_reservation)
 
-    websocket_send = AsyncMock()
-    websocket = cast(WebSocket, SimpleNamespace(send_text=websocket_send))
+    transport_send = AsyncMock()
+    websocket = WebSocket(
+        {"type": "websocket"}, receive=AsyncMock(return_value={"type": "websocket.connect"}), send=transport_send
+    )
+    await websocket.accept()
+    if downstream == "closed":
+        await websocket.close()
+    transport_send.reset_mock()
 
-    await service._emit_websocket_connect_failure(
+    async def send(message):
+        release_reservation.assert_awaited_once_with(reservation)
+        assert request_state.api_key_reservation is None
+        assert not response_create_gate.locked()
+        assert [row["error_code"] for row in request_logs.calls] == ["upstream_unavailable"]
+        assert json.loads(message["text"])["error"]["code"] == "upstream_unavailable"
+        if downstream == "disconnected":
+            raise BrokenPipeError
+        if downstream == "asgi_closed":
+            raise RuntimeError("Unexpected ASGI message 'websocket.send', after sending 'websocket.close'.")
+        if downstream == "unexpected_error":
+            raise RuntimeError("unexpected transport error")
+
+    transport_send.side_effect = send
+
+    emit = service._emit_websocket_connect_failure(
         websocket,
         client_send_lock=anyio.Lock(),
         account_id="acc_connect_failure",
@@ -41162,7 +41185,15 @@ async def test_emit_websocket_connect_failure_releases_response_create_gate(monk
         error_message="Previous response owner account is unavailable; retry later.",
     )
 
-    release_reservation.assert_awaited_once_with(None)
+    if downstream == "unexpected_error":
+        with pytest.raises(RuntimeError, match="unexpected transport error"):
+            await emit
+    else:
+        await emit
+
+    assert transport_send.await_count == (0 if downstream == "closed" else 1)
+    release_reservation.assert_awaited_once_with(reservation)
+    assert [row["error_code"] for row in request_logs.calls] == ["upstream_unavailable"]
     assert response_create_gate.locked() is False
     assert request_state.awaiting_response_created is False
     assert request_state.response_create_gate_acquired is False

@@ -751,6 +751,29 @@ async def test_backend_responses_rejects_non_object_reasoning(async_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
+async def test_responses_forwards_output_encrypted_content(async_client, monkeypatch, path):
+    auth = _make_auth_json("acc_encrypted_output", "encrypted-output@example.com")
+    imported = await async_client.post(
+        "/api/accounts/import", files={"auth_json": ("auth.json", json.dumps(auth), "application/json")}
+    )
+    assert imported.status_code == 200
+    include = ["reasoning.encrypted_content", "output.encrypted_content"]
+    forwarded = []
+
+    async def fake_stream(payload, *args, **kwargs):
+        forwarded.append(payload.to_payload()["include"])
+        yield 'data: {"type":"response.completed","response":{"id":"resp_encrypted","status":"completed"}}\n\n'
+
+    monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
+    response = await async_client.post(
+        path, json={"model": "gpt-5.1", "instructions": "hi", "input": "hi", "include": include, "stream": True}
+    )
+    assert response.status_code == 200
+    assert forwarded == [include]
+
+
+@pytest.mark.asyncio
 async def test_backend_responses_forwards_explicit_empty_tools(async_client, monkeypatch):
     # An explicit client-sent ``"tools": []`` is a real request field and must
     # keep reaching upstream as ``[]`` (issue #1184 only suppresses the

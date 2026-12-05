@@ -11207,3 +11207,27 @@ The SSE keepalive injector MUST emit heartbeats only when its own idle interval 
 #### Scenario: Healthy source remains idle
 - **WHEN** the injector's idle interval expires while the source is still pending
 - **THEN** the injector emits a heartbeat and preserves the pending source read
+
+### Requirement: Responses accept encrypted output inclusion
+
+The service MUST accept `output.encrypted_content` in the Responses `include` array and preserve it in the forwarded payload. Existing supported selectors and rejection of unknown selectors MUST remain unchanged.
+
+#### Scenario: Encrypted output requested
+
+- **WHEN** a native or OpenAI-compatible Responses request includes `output.encrypted_content`, alone or alongside `reasoning.encrypted_content`
+- **THEN** validation succeeds and the requested selectors are preserved
+
+#### Scenario: Unknown selector remains invalid
+
+- **WHEN** a request includes an unsupported selector alongside `output.encrypted_content`
+- **THEN** validation rejects the request
+
+### Requirement: WebSocket connect failure survives downstream disconnect
+
+The Responses proxy MUST release the request reservation, record the upstream connect failure when request logging is enabled, and release any held response-create gate before sending the client its error event. If the client has disconnected or the socket has closed, the failure notification MUST finish without propagating the disconnect or retrying the send.
+
+#### Scenario: Client leaves during an upstream connect attempt
+
+- **WHEN** an upstream WebSocket connect fails and the downstream socket closes before the proxy can send the error event
+- **THEN** the request log retains the upstream failure and the request's reservation and response-create gate have been released
+- **AND** the downstream send failure does not escape the notification handler
