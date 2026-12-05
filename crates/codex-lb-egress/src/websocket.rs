@@ -14,7 +14,7 @@ use tokio_tungstenite::Connector;
 use tokio_tungstenite::client_async_tls_with_config;
 use tokio_tungstenite::proxy::connect_via_proxy;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::error::TlsError;
+use tokio_tungstenite::tungstenite::error::{ProtocolError, TlsError};
 use tokio_tungstenite::tungstenite::handshake::client::Response as WebSocketResponse;
 use tokio_tungstenite::tungstenite::http::HeaderName as WebSocketHeaderName;
 use tokio_tungstenite::tungstenite::http::HeaderValue as WebSocketHeaderValue;
@@ -176,6 +176,7 @@ pub(crate) async fn execute_websocket(
                                     request_id,
                                     code: Some(code),
                                     reason: (!reason.is_empty()).then_some(reason),
+                                    close_frame_received: false,
                                 });
                             }
                             Err(error) => {
@@ -243,12 +244,22 @@ pub(crate) async fn execute_websocket(
                                 )
                             })
                             .unwrap_or((None, None));
-                        return Ok(NativeEvent::WebsocketClose { request_id, code, reason });
+                        return Ok(NativeEvent::WebsocketClose {
+                            request_id,
+                            code,
+                            reason,
+                            close_frame_received: true,
+                        });
                     }
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(error)) => return Err(error.into()),
                     None => {
-                        return Ok(NativeEvent::WebsocketClose { request_id, code: None, reason: None });
+                        return Ok(NativeEvent::WebsocketClose {
+                            request_id,
+                            code: None,
+                            reason: None,
+                            close_frame_received: false,
+                        });
                     }
                 }
             }
@@ -466,6 +477,7 @@ pub(crate) fn websocket_error(
             request_id: request_id.to_owned(),
             code: Some(1009),
             reason: Some("websocket event exceeds line limit".to_owned()),
+            close_frame_received: false,
         };
     }
     let (message, phase, retryable, tls_verification, status, headers, body) = match failure {
@@ -522,7 +534,10 @@ pub(crate) fn websocket_error(
                 None,
             )
         }
-        NativeWebSocketFailure::WebSocket(WebSocketError::Io(_)) => (
+        NativeWebSocketFailure::WebSocket(WebSocketError::Io(_))
+        | NativeWebSocketFailure::WebSocket(WebSocketError::Protocol(
+            ProtocolError::ResetWithoutClosingHandshake,
+        )) => (
             "native websocket transport failed",
             "transport",
             false,
