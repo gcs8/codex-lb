@@ -1119,8 +1119,9 @@ async def test_native_sse_close_finishes_in_cancelled_scope(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("websocket", [False, True], ids=["http", "websocket"])
 async def test_native_request_cancelled_before_head_unregisters_stream_in_cancelled_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, websocket: bool
 ) -> None:
     helper = tmp_path / "native-helper"
     _write_helper(
@@ -1138,7 +1139,7 @@ for line in sys.stdin:
 
     async def send(process, generation, command):
         await original_send(process, generation, command)
-        if command.get("type") == "request":
+        if command.get("type") in {"request", "websocket_connect"}:
             sent.set()
 
     monkeypatch.setattr(client, "_send_command", send)
@@ -1147,6 +1148,11 @@ for line in sys.stdin:
     async def request() -> None:
         with anyio.CancelScope() as scope:
             scope_ready.set_result(scope)
+            if websocket:
+                await client.websocket(
+                    NativeWebSocketRequest("wss://upstream.test", {}, connect_timeout_seconds=5, max_message_bytes=1024)
+                )
+                return
             await client.request(NativeEgressRequest("POST", "https://example.test", {}, timeout_seconds=None))
 
     task = asyncio.create_task(request())

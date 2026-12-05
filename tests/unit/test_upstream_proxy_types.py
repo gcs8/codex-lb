@@ -161,3 +161,12 @@ async def test_connect_header_is_byte_identical_and_proxy_error_is_credential_fr
     assert quote(_FIXTURE_PW, safe="") not in message
     assert header.removeprefix("Basic ") not in message
     assert f"http://127.0.0.1:{port}" in message
+
+
+@pytest.mark.parametrize("host", ["2001:db8::1", "[2001:db8::1]"])
+def test_ipv6_proxy_authority_and_unicode_credentials(host: str) -> None:
+    endpoint = ResolvedProxyEndpoint("ep", "https", host, 8443, "雪", "p")
+    assert URL(endpoint.proxy_url).host == "2001:db8::1"
+    kwargs = endpoint.aiohttp_proxy_kwargs()
+    assert kwargs["proxy"] == "https://[2001:db8::1]:8443"
+    assert kwargs["proxy_headers"]["Proxy-Authorization"] == "Basic " + base64.b64encode("雪:p".encode()).decode()

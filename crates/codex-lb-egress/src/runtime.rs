@@ -5,12 +5,12 @@ use base64::Engine as _;
 use codex_lb_protocol::{CAPABILITIES, NativeCommand, NativeEvent, PROTOCOL_VERSION};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{Mutex, mpsc, oneshot};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::http::{ClientKey, ClientPool, classify_error, execute_request};
 use crate::websocket::{
-    WebSocketCommand, emit_websocket_error, emit_websocket_setup_error, execute_websocket,
+    WebSocketCommand, emit_websocket_setup_error, execute_websocket, websocket_error,
 };
 
 pub(crate) use crate::output::{Output, emit};
@@ -18,10 +18,10 @@ type ActiveRequests = Arc<Mutex<HashMap<String, ActiveRequest>>>;
 pub type RequestError = Box<dyn std::error::Error + Send + Sync>;
 
 enum ActiveRequest {
-    Http(oneshot::Sender<()>),
+    Http(Option<oneshot::Sender<()>>),
     WebSocket {
         commands: mpsc::Sender<WebSocketCommand>,
-        abort: AbortHandle,
+        cancel: Option<oneshot::Sender<NativeEvent>>,
     },
 }
 
@@ -32,8 +32,21 @@ pub async fn run_stdio() -> Result<(), RequestError> {
 
     let output = crate::output::stdout();
     let active: ActiveRequests = Arc::new(Mutex::new(HashMap::new()));
-    let mut clients = ClientPool::default();
     let mut tasks = JoinSet::new();
+    let result = read_commands(active.clone(), output.clone(), &mut tasks).await;
+    // Dropping the senders wakes the per-request cancellation branches.
+    active.lock().await.clear();
+    while tasks.join_next().await.is_some() {}
+    output.lock().await.flush().await?;
+    result
+}
+
+async fn read_commands(
+    active: ActiveRequests,
+    output: Output,
+    tasks: &mut JoinSet<()>,
+) -> Result<(), RequestError> {
+    let mut clients = ClientPool::default();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut handshake_complete = false;
 
@@ -131,7 +144,7 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         active
                             .lock()
                             .await
-                            .insert(request_id.clone(), ActiveRequest::Http(cancel_tx));
+                            .insert(request_id.clone(), ActiveRequest::Http(Some(cancel_tx)));
                         let task_output = output.clone();
                         let task_active = active.clone();
                         tasks.spawn(async move {
@@ -188,33 +201,28 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         }
                         let request_id = request.request_id.clone();
                         let (command_tx, command_rx) = mpsc::channel(32);
-                        let (start_tx, start_rx) = oneshot::channel();
-                        let task_output = output.clone();
-                        let task_active = active.clone();
-                        let task_request_id = request_id.clone();
-                        let abort = tasks.spawn(async move {
-                            let _ = start_rx.await;
-                            if let Err(error) =
-                                execute_websocket(request, command_rx, &task_output).await
-                            {
-                                let _ = emit_websocket_error(
-                                    &task_output,
-                                    &task_request_id,
-                                    None,
-                                    &error,
-                                )
-                                .await;
-                            }
-                            task_active.lock().await.remove(&task_request_id);
-                        });
+                        let (cancel_tx, cancel_rx) = oneshot::channel();
                         active.lock().await.insert(
                             request_id.clone(),
                             ActiveRequest::WebSocket {
                                 commands: command_tx,
-                                abort,
+                                cancel: Some(cancel_tx),
                             },
                         );
-                        let _ = start_tx.send(());
+                        let task_output = output.clone();
+                        let task_active = active.clone();
+                        tasks.spawn(async move {
+                            let terminal = tokio::select! {
+                                biased;
+                                cancelled = cancel_rx => cancelled.unwrap_or_else(|_| NativeEvent::Cancelled {
+                                    request_id: request_id.clone()
+                                }),
+                                result = execute_websocket(request, command_rx, &task_output) =>
+                                    result.unwrap_or_else(|error| websocket_error(&request_id, None, &error)),
+                            };
+                            let _ = emit(&task_output, &terminal).await;
+                            task_active.lock().await.remove(&request_id);
+                        });
                     }
                     NativeCommand::WebsocketSendText {
                         request_id,
@@ -283,18 +291,18 @@ pub async fn run_stdio() -> Result<(), RequestError> {
                         .await?;
                     }
                     NativeCommand::Cancel { request_id } => {
-                        let cancellation = active.lock().await.remove(&request_id);
-                        match cancellation {
-                            Some(ActiveRequest::Http(cancellation)) => {
-                                let _ = cancellation.send(());
+                        match active.lock().await.get_mut(&request_id) {
+                            Some(ActiveRequest::Http(cancel)) => {
+                                if let Some(cancel) = cancel.take() {
+                                    let _ = cancel.send(());
+                                }
                             }
-                            Some(ActiveRequest::WebSocket { abort, .. }) => {
-                                abort.abort();
-                                emit(&output, &NativeEvent::Cancelled { request_id }).await?;
+                            Some(ActiveRequest::WebSocket { cancel, .. }) => {
+                                if let Some(cancel) = cancel.take() {
+                                    let _ = cancel.send(NativeEvent::Cancelled { request_id });
+                                }
                             }
-                            None => {
-                                emit(&output, &NativeEvent::Cancelled { request_id }).await?;
-                            }
+                            None => {}
                         }
                     }
                 }
@@ -303,25 +311,6 @@ pub async fn run_stdio() -> Result<(), RequestError> {
         }
     }
 
-    let cancellations = {
-        let mut active = active.lock().await;
-        active
-            .drain()
-            .map(|(_, cancellation)| cancellation)
-            .collect::<Vec<_>>()
-    };
-    for cancellation in cancellations {
-        match cancellation {
-            ActiveRequest::Http(cancellation) => {
-                let _ = cancellation.send(());
-            }
-            ActiveRequest::WebSocket { abort, .. } => {
-                abort.abort();
-            }
-        }
-    }
-    while tasks.join_next().await.is_some() {}
-    output.lock().await.flush().await?;
     Ok(())
 }
 
@@ -332,30 +321,34 @@ async fn dispatch_websocket_command(
     command_id: String,
     command: WebSocketCommand,
 ) -> Result<(), std::io::Error> {
-    let sender = {
-        let active = active.lock().await;
-        match active.get(&request_id) {
-            Some(ActiveRequest::WebSocket { commands, .. }) => Some(commands.clone()),
-            _ => None,
+    {
+        let mut requests = active.lock().await;
+        if let Some(ActiveRequest::WebSocket { commands, cancel }) = requests.get_mut(&request_id) {
+            if let Err(mpsc::error::TrySendError::Full(_)) = commands.try_send(command)
+                && let Some(cancel) = cancel.take()
+            {
+                let _ = cancel.send(NativeEvent::WebsocketError {
+                    request_id,
+                    command_id: Some(command_id),
+                    message: "native websocket command channel is full".to_owned(),
+                    failure_phase: "consumer_backpressure".to_owned(),
+                    retryable_same_contract: false,
+                    is_tls_verification_failure: false,
+                    status: None,
+                    headers: Vec::new(),
+                    body: None,
+                });
+            }
+            return Ok(());
         }
-    };
-    let Some(sender) = sender else {
-        return emit_websocket_setup_error(
-            output,
-            &request_id,
-            Some(command_id),
-            "native websocket is not active",
-        )
-        .await;
-    };
-    if let Err(error) = sender.try_send(command) {
-        let message = match error {
-            mpsc::error::TrySendError::Full(_) => "native websocket command channel is full",
-            mpsc::error::TrySendError::Closed(_) => "native websocket command channel closed",
-        };
-        emit_websocket_setup_error(output, &request_id, Some(command_id), message).await?;
     }
-    Ok(())
+    emit_websocket_setup_error(
+        output,
+        &request_id,
+        Some(command_id),
+        "native websocket is not active",
+    )
+    .await
 }
 
 async fn emit_error(
@@ -407,6 +400,22 @@ mod tests {
                 .install_default()
                 .expect("install test crypto provider");
         });
+    }
+
+    #[test]
+    fn cached_client_count_is_bounded_across_distinct_policies() {
+        install_provider();
+        let mut pool = ClientPool::default();
+        for timeout in 1..=crate::http::MAX_POOLED_CLIENTS + 1 {
+            let key = ClientKey {
+                proxy_url: None,
+                connect_timeout_ms: Some(timeout as u64),
+                decode_response: true,
+            };
+            pool.get(&key).expect("client");
+            assert!(pool.clients.contains_key(&key));
+        }
+        assert_eq!(pool.clients.len(), crate::http::MAX_POOLED_CLIENTS);
     }
 
     #[test]
@@ -535,7 +544,11 @@ mod tests {
         let request = NativeWebSocketRequest {
             request_id: "ws-test".to_owned(),
             url: format!("ws://{address}/v1/responses"),
-            headers: vec![("sec-websocket-protocol".to_owned(), "openai".to_owned())],
+            headers: vec![
+                ("sec-websocket-protocol".to_owned(), "openai".to_owned()),
+                ("Sec-WebSocket-Version".to_owned(), "13".to_owned()),
+                ("Upgrade".to_owned(), "websocket".to_owned()),
+            ],
             connect_timeout_ms: 2_000,
             max_message_bytes: 1024,
             ping_interval_ms: Some(20_000),

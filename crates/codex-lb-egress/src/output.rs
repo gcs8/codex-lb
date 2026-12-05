@@ -58,8 +58,18 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     }
 }
 
-pub(crate) async fn emit(output: &Output, event: &NativeEvent) -> io::Result<()> {
+pub(crate) async fn emit<W: AsyncWrite + Unpin>(
+    output: &Output<W>,
+    event: &NativeEvent,
+) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(event)?;
+    // Python reads one record at a time with a 24 MiB StreamReader limit.
+    if bytes.len() >= 24 * 1024 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "native event exceeds line limit",
+        ));
+    }
     bytes.push(b'\n');
     emit_bytes(output, bytes).await
 }
@@ -134,6 +144,19 @@ mod tests {
         let mut bytes = serde_json::to_vec(event).unwrap();
         bytes.push(b'\n');
         bytes
+    }
+
+    #[tokio::test]
+    async fn encoded_line_limit_preserves_following_record() {
+        let output = Arc::new(Mutex::new(FrameWriter::new(Vec::new())));
+        let event = record("\0".repeat(4 * 1024 * 1024));
+        assert_eq!(
+            emit(&output, &event).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let next = record("ready".to_owned());
+        emit(&output, &next).await.unwrap();
+        assert_eq!(output.lock().await.writer, encoded(&next));
     }
 
     #[tokio::test]

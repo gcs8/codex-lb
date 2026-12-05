@@ -683,7 +683,7 @@ def _native_timeout_parts(value: Any) -> tuple[float | None, float | None, float
         connect = None
         response_head = None
     if any(part is not None and part <= 0 for part in (total, connect, response_head)):
-        return None
+        raise TimeoutError("Upstream request budget expired before dispatch")
     return total, connect, response_head
 
 
@@ -902,6 +902,8 @@ def _transport_error(
     retryable_same_contract: bool,
 ) -> CodexTransportError:
     process_network_failure = is_process_network_failure(exc, include_permanent_dns=False)
+    if operation == "request" and isinstance(exc, aiohttp.SocketTimeoutError):
+        failure_phase = "response_head_timeout"
     return CodexTransportError(
         codex_transport_error_message(operation, endpoint_id, exc),
         status_code=_transport_error_status_code(exc),
@@ -946,12 +948,7 @@ def _native_transport_error(
     exc: NativeEgressError,
 ) -> CodexTransportError:
     if isinstance(exc, NativeEgressTransportError):
-        process_failure = exc.failure_phase in {
-            "helper_exit",
-            "helper_read",
-            "helper_write",
-            "shutdown",
-        }
+        process_failure = exc.is_helper_failure
         return CodexTransportError(
             codex_transport_error_message(operation, endpoint_id, exc),
             status_code=exc.status_code,

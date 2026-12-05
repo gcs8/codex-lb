@@ -68,8 +68,8 @@ class CircuitBreaker:
             return False
 
     async def release_half_open_probe(self) -> None:
-        async with self._lock:
-            self._half_open_probe_in_flight = False
+        # All probe state transitions are synchronous on the owning event loop.
+        self._half_open_probe_in_flight = False
 
     async def call(self, coro: Awaitable[T]) -> T:
         try:

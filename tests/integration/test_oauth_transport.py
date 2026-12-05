@@ -6,6 +6,7 @@ import errno
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import aiohttp
@@ -379,3 +380,22 @@ async def test_public_callback_guards_do_not_open_provider_connection(transport_
     assert h.calls == []
     async with SessionLocal() as session:
         assert await session.scalar(select(func.count()).select_from(Account)) == 0
+
+
+async def test_device_token_uses_custom_session_for_code_exchange(transport_harness):
+    h = transport_harness
+    h.outcome.update(body={"authorization_code": CODE, "code_verifier": VERIFIER})
+    async with aiohttp.ClientSession() as session:
+        with patch.object(client_module, "exchange_authorization_code", autospec=True) as exchange:
+            await client_module.exchange_device_token(
+                device_auth_id="device", user_code="code", session=session, allow_direct_egress=True
+            )
+        assert exchange.await_args is not None
+        assert exchange.await_args.kwargs["session"] is session
+        h.outcome.update(kind="disconnect")
+        with pytest.raises(client_module.OAuthError) as caught:
+            await client_module.exchange_device_token(
+                device_auth_id="device", user_code="code", session=session, allow_direct_egress=True
+            )
+        assert caught.value.code == "transport_error"
+        assert caught.value.status_code == 502

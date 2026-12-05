@@ -48,22 +48,6 @@ USAGE_FETCH_MAX_RETRIES: Final[int] = 2
 logger = logging.getLogger(__name__)
 
 
-class UsageErrorDetail(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    code: str | None = None
-    message: str | None = None
-    error_description: str | None = None
-
-
-class UsageErrorEnvelope(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    error: UsageErrorDetail | str | None = None
-    error_description: str | None = None
-    message: str | None = None
-
-
 class UsageFetchError(Exception):
     def __init__(self, status_code: int, message: str, code: str | None = None) -> None:
         super().__init__(message)
@@ -201,7 +185,7 @@ async def _native_usage_json(response: NativeEgressResponse) -> JsonObject:
     try:
         value = json.loads(body.strip().decode(encoding)) if body.strip() else None
     except ValueError:
-        return {"error": {"message": body.decode(encoding).strip()}}
+        return {"error": {"message": body.decode(encoding, errors="replace").strip()}}
     return cast(JsonObject, value) if isinstance(value, dict) else {"error": {"message": str(value)}}
 
 
@@ -433,22 +417,23 @@ def _usage_headers(access_token: str, account_id: str | None) -> dict[str, str]:
 
 
 def _extract_error_message(payload: JsonObject) -> str | None:
-    envelope = UsageErrorEnvelope.model_validate(payload)
-    error = envelope.error
-    if isinstance(error, UsageErrorDetail):
-        return error.message or error.error_description
-    if isinstance(error, str):
-        return envelope.error_description or error
-    return envelope.message
+    error = payload.get("error")
+    if isinstance(error, dict):
+        for key in ("message", "error_description"):
+            detail = error.get(key)
+            if isinstance(detail, str) and detail:
+                return detail
+    if isinstance(error, str) and error:
+        description = payload.get("error_description")
+        return description if isinstance(description, str) and description else error
+    message = payload.get("message")
+    return message if isinstance(message, str) else None
 
 
 def _extract_error_code(payload: JsonObject) -> str | None:
-    envelope = UsageErrorEnvelope.model_validate(payload)
-    error = envelope.error
-    if isinstance(error, UsageErrorDetail) and isinstance(error.code, str):
-        normalized = error.code.strip().lower()
-        return normalized or None
-    return None
+    error = payload.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    return (code.strip().lower() or None) if isinstance(code, str) else None
 
 
 def _retry_options(attempts: int) -> ExponentialRetry:

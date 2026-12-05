@@ -22,6 +22,8 @@ from app.core.clients.usage import (
     RETRYABLE_STATUS,
     USAGE_FETCH_MAX_RETRIES,
     USAGE_FETCH_TIMEOUT_SECONDS,
+    _extract_error_code,
+    _extract_error_message,
     _retry_delay_seconds,
     _retry_options,
     _safe_codex_json,
@@ -278,40 +280,6 @@ def _success_payload(payload: JsonObject) -> JsonObject:
     if "error" in payload:
         raise ValueError("success response carried error payload")
     return payload
-
-
-class _ErrorEnvelope(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    error: dict[str, str | None] | str | None = None
-    error_description: str | None = None
-    message: str | None = None
-
-
-def _extract_error_message(payload: JsonObject) -> str | None:
-    envelope = _ErrorEnvelope.model_validate(payload)
-    error = envelope.error
-    if isinstance(error, dict):
-        message = error.get("message")
-        if isinstance(message, str) and message:
-            return message
-        description = error.get("error_description")
-        if isinstance(description, str) and description:
-            return description
-    if isinstance(error, str) and error:
-        return envelope.error_description or error
-    return envelope.message
-
-
-def _extract_error_code(payload: JsonObject) -> str | None:
-    envelope = _ErrorEnvelope.model_validate(payload)
-    error = envelope.error
-    if isinstance(error, dict):
-        code = error.get("code")
-        if isinstance(code, str):
-            normalized = code.strip().lower()
-            return normalized or None
-    return None
 
 
 async def _fetch_reset_credits_via_codex(

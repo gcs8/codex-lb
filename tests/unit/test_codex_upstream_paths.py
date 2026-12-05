@@ -31,6 +31,7 @@ from app.core.clients.proxy import (
 )
 from app.core.clients.proxy_websocket import UpstreamWebSocketTransportError, connect_responses_websocket
 from app.core.openai.requests import ResponsesCompactRequest, ResponsesRequest
+from app.core.resilience.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
 from tests.unit._proxy_test_helpers import runtime_basic_auth_url
 
@@ -1018,6 +1019,11 @@ async def test_stream_responses_routed_auto_websocket_426_falls_back_to_http(
     assert events == ['data: {"type":"response.completed","response":{"id":"resp_1"}}\n\n']
     assert [call["transport"] for call in client.calls] == ["websocket", "http"]
     assert client.calls[1]["method"] == "POST"
+    timeout = client.calls[1]["timeout"]
+    assert isinstance(timeout, aiohttp.ClientTimeout)
+    settings = proxy_module.get_settings()
+    assert timeout.sock_connect == settings.upstream_connect_timeout_seconds
+    assert timeout.sock_read == settings.stream_idle_timeout_seconds
 
 
 @pytest.mark.asyncio
@@ -1772,3 +1778,73 @@ async def test_stream_responses_python_http_prepares_only_consumed_json(
     else:
         assert trace_records == []
     assert full_body_dumps == expected_preparation_dumps
+
+
+@pytest.mark.asyncio
+async def test_routed_ws_cancellation_releases_owned_client_and_probe(monkeypatch, route) -> None:
+    breaker = CircuitBreaker(failure_threshold=1, recovery_timeout_seconds=0)
+    await breaker._record_failure(TimeoutError())
+    monkeypatch.setattr(proxy_module, "_account_circuit_breaker", lambda *_: breaker)
+    entered = asyncio.Event()
+
+    async def connect(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    client = MagicMock(open_ws_with_route_metadata=connect, close=AsyncMock())
+    monkeypatch.setattr(proxy_module, "create_codex_session", MagicMock())
+    monkeypatch.setattr(proxy_module, "CodexClient", lambda *_: client)
+    stream = stream_responses(
+        ResponsesRequest(model="gpt-5.2", instructions="Reply.", input="hello", stream=True),
+        {},
+        "access",
+        "account",
+        session=cast(Any, object()),
+        route=route,
+        upstream_stream_transport_override="websocket",
+    )
+    task = asyncio.ensure_future(anext(stream))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        with pytest.raises(CircuitBreakerOpenError):
+            await breaker.pre_call_check()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    client.close.assert_awaited_once()
+    assert await breaker.pre_call_check()
+    await breaker.release_half_open_probe()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "tls", "code", "account_failure"),
+    [("helper_read", False, "proxy_network_unavailable", False), ("connect", True, "upstream_error", True)],
+)
+async def test_direct_native_stream_preserves_failure_scope(monkeypatch, phase, tls, code, account_failure):
+    breaker = AsyncMock()
+    breaker.pre_call_check.return_value = False
+    monkeypatch.setattr(proxy_module, "_account_circuit_breaker", lambda *_: breaker)
+    native = AsyncMock()
+    native.request.side_effect = proxy_module.NativeEgressTransportError(
+        "native transport failed", failure_phase=phase, retryable_same_contract=tls, is_tls_verification_failure=tls
+    )
+    events = [
+        block
+        async for block in stream_responses(
+            ResponsesRequest(model="gpt-5.2", instructions="Reply.", input="hello", stream=True),
+            {},
+            "access",
+            "account",
+            session=cast(Any, object()),
+            native_egress_client=native,
+            upstream_stream_transport_override="http",
+            raise_for_status=True,
+        )
+    ]
+    assert len(events) == 1
+    payload = json.loads(next(line[6:] for line in events[0].splitlines() if line.startswith("data: ")))
+    assert payload["response"]["error"]["code"] == code
+    assert breaker._record_failure.await_count == int(account_failure)
+    native.request.assert_awaited_once()

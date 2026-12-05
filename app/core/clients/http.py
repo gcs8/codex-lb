@@ -20,6 +20,7 @@ from aiohttp_socks import ProxyConnector
 
 from app.core.config.settings import Settings, get_settings
 from app.core.types import JsonObject
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,9 @@ class HttpClientLease:
         if self._closed:
             return
         self._closed = True
-        await _release_http_client(self._managed_client)
+        cancellation = await _await_cleanup_deferring_cancellation(_release_http_client(self._managed_client))
+        if cancellation is not None:
+            raise cancellation
 
 
 def _build_pooled_connector(
@@ -506,6 +509,9 @@ async def _safe_json(resp: aiohttp.ClientResponse) -> JsonObject:
     try:
         data = await resp.json(content_type=None)
     except Exception:
-        text = await resp.text()
+        try:
+            text = await resp.text()
+        except UnicodeDecodeError:
+            text = await resp.text(errors="replace")
         return {"error": {"message": text.strip()}}
     return data if isinstance(data, dict) else {"error": {"message": str(data)}}
