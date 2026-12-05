@@ -152,6 +152,7 @@ The allowlist change does not alter encrypted item handling or account routing.
 
 ## Failure Modes
 
+- If a client leaves during an upstream WebSocket handshake, the proxy records the original connect failure and releases the request resources before attempting the final error send. A closed downstream socket ends that notification attempt.
 - **Stream ends without terminal event:** Emit `response.failed` with `stream_incomplete`.
 - **Upstream error / no accounts:** Non-streaming responses return an OpenAI error envelope with 5xx status.
 - **Compact upstream transport/client failure:** Retry only inside `/codex/responses/compact` when the failure is safely retryable; otherwise return an explicit upstream error without surrogate fallback.

@@ -14,6 +14,7 @@ import aiohttp
 import anyio
 from fastapi import WebSocket
 from pydantic import ValidationError
+from starlette.websockets import WebSocketDisconnect
 
 from app.core import shutdown as shutdown_state
 from app.core.auth.refresh import (
@@ -6996,18 +6997,28 @@ class _WebSocketMixin:
                 response_create_gate,
                 scheduler=scheduler_for(proxy),
             )
-        async with client_send_lock:
-            await websocket.send_text(
-                _serialize_websocket_error_event(
-                    _wrapped_websocket_error_event(
-                        status_code,
-                        payload,
-                        expose_stale_previous_response_classifier=(
-                            request_state.expose_stale_previous_response_classifier
-                        ),
-                    )
-                )
+        error_event = _serialize_websocket_error_event(
+            _wrapped_websocket_error_event(
+                status_code,
+                payload,
+                expose_stale_previous_response_classifier=request_state.expose_stale_previous_response_classifier,
             )
+        )
+        async with client_send_lock:
+            try:
+                await websocket.send_text(error_event)
+            except (WebSocketDisconnect, RuntimeError) as exc:
+                # Starlette and Uvicorn can report a send after close as a RuntimeError.
+                if isinstance(exc, RuntimeError) and not (
+                    str(exc) == 'Cannot call "send" once a close message has been sent.'
+                    or str(exc).startswith("Unexpected ASGI message 'websocket.send', after sending 'websocket.close'")
+                ):
+                    raise
+                logger.info(
+                    "websocket_connect_failure_client_gone request_id=%s error_code=%s",
+                    request_state.request_log_id or request_state.request_id,
+                    error_code,
+                )
 
     async def _emit_websocket_proxy_request_timeout(
         self,
