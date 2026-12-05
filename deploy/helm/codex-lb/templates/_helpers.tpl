@@ -112,6 +112,24 @@ Database URL secret name — may differ from the app secret when using a dedicat
 {{- end }}
 
 {{/*
+Whether the migration hook stages candidate database credentials in a dedicated hook Secret
+so pre-upgrade migrations run against the updated database URL before secret.yaml is replaced.
+*/}}
+{{- define "codex-lb.migrationStagesDatabaseUrlSecret" -}}
+{{- if and .Values.migration.enabled (not .Values.auth.existingSecret) (not .Values.externalSecrets.enabled) (or .Values.postgresql.enabled (not .Values.externalDatabase.existingSecret)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "codex-lb.migrationDatabaseUrlSecretName" -}}
+{{- if include "codex-lb.migrationStagesDatabaseUrlSecret" . -}}
+{{- printf "%s-migrate-db" (include "codex-lb.fullname" . | trunc 52 | trimSuffix "-") }}
+{{- else -}}
+{{- include "codex-lb.databaseUrlSecretName" . }}
+{{- end -}}
+{{- end }}
+
+{{/*
 Database URL — TWO code paths:
   1. postgresql.enabled: synthesize URL from sub-chart values
   2. external: use externalDatabase.url or synthesize from discrete fields

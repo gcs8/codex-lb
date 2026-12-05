@@ -919,7 +919,11 @@ def test_network_policy_uses_external_database_port() -> None:
     )
 
     documents = _helm_documents(rendered)
-    (secret,) = [document for document in documents if document.get("kind") == "Secret"]
+    (secret,) = [
+        document
+        for document in documents
+        if document.get("kind") == "Secret" and document.get("metadata", {}).get("name") == "codex-lb"
+    ]
     (network_policy,) = [
         document
         for document in documents
@@ -941,7 +945,11 @@ def test_network_policy_uses_port_from_external_database_url() -> None:
     )
 
     documents = _helm_documents(rendered)
-    (secret,) = [document for document in documents if document.get("kind") == "Secret"]
+    (secret,) = [
+        document
+        for document in documents
+        if document.get("kind") == "Secret" and document.get("metadata", {}).get("name") == "codex-lb"
+    ]
     (network_policy,) = [
         document
         for document in documents
@@ -965,7 +973,11 @@ def test_network_policy_uses_default_port_for_external_database_url_without_port
     )
 
     documents = _helm_documents(rendered)
-    (secret,) = [document for document in documents if document.get("kind") == "Secret"]
+    (secret,) = [
+        document
+        for document in documents
+        if document.get("kind") == "Secret" and document.get("metadata", {}).get("name") == "codex-lb"
+    ]
     (network_policy,) = [
         document
         for document in documents
@@ -1048,7 +1060,11 @@ def test_network_policy_uses_effective_port_from_external_database_url(
     )
 
     documents = _helm_documents(rendered)
-    (secret,) = [document for document in documents if document.get("kind") == "Secret"]
+    (secret,) = [
+        document
+        for document in documents
+        if document.get("kind") == "Secret" and document.get("metadata", {}).get("name") == "codex-lb"
+    ]
     (network_policy,) = [
         document
         for document in documents
@@ -1133,7 +1149,11 @@ def test_network_policy_uses_default_external_database_port() -> None:
     )
 
     documents = _helm_documents(rendered)
-    (secret,) = [document for document in documents if document.get("kind") == "Secret"]
+    (secret,) = [
+        document
+        for document in documents
+        if document.get("kind") == "Secret" and document.get("metadata", {}).get("name") == "codex-lb"
+    ]
     (network_policy,) = [
         document
         for document in documents
@@ -1210,7 +1230,9 @@ def test_managed_secret_requires_a_stable_key_source() -> None:
 def test_managed_secret_and_rollout_checksum_are_stable() -> None:
     args = ("--set", "postgresql.enabled=false", "--set", "externalDatabase.host=db.example.test")
     first, second = (_helm_template(*args) for _ in range(2))
-    (secret,) = [doc for doc in _helm_documents(first) if doc["kind"] == "Secret"]
+    (secret,) = [
+        doc for doc in _helm_documents(first) if doc["kind"] == "Secret" and doc["metadata"]["name"] == "codex-lb"
+    ]
     secret_yaml = first.split("# Source: codex-lb/templates/secret.yaml\n", 1)[1].split("---\n", 1)[0]
     # The CLI adds document separators after rendering individual templates.
     secret_yaml = secret_yaml.rstrip("\n") + "\n"
@@ -1242,13 +1264,80 @@ def test_hook_credentials_and_mounts_match_release_secrets() -> None:
         assert int(annotations["helm.sh/hook-weight"]) < int(init["metadata"]["annotations"]["helm.sh/hook-weight"])
     migration = jobs["codex-lb-migrate"]
     assert migration["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation,hook-succeeded"
+    migrate_secret = secrets["codex-lb-migrate-db"]
+    migrate_secret_annotations = migrate_secret["metadata"]["annotations"]
+    assert migrate_secret_annotations["helm.sh/hook"] == migration["metadata"]["annotations"]["helm.sh/hook"]
+    assert int(migrate_secret_annotations["helm.sh/hook-weight"]) < int(
+        migration["metadata"]["annotations"]["helm.sh/hook-weight"]
+    )
+    assert migrate_secret_annotations["helm.sh/hook-delete-policy"] == "before-hook-creation,hook-succeeded"
+    assert migrate_secret["stringData"]["database-url"] == secrets["codex-lb"]["stringData"]["database-url"]
+    migration_pod = migration["spec"]["template"]["spec"]
+    migration_env = next(
+        item for item in migration_pod["containers"][0]["env"] if item["name"] == "CODEX_LB_DATABASE_URL"
+    )
+    assert migration_env["valueFrom"]["secretKeyRef"] == {"name": "codex-lb-migrate-db", "key": "database-url"}
     sts = next(doc for doc in docs if doc["kind"] == "StatefulSet")
+    sts_pod = sts["spec"]["template"]["spec"]
+    sts_env = next(item for item in sts_pod["containers"][0]["env"] if item["name"] == "CODEX_LB_DATABASE_URL")
+    assert sts_env["valueFrom"]["secretKeyRef"] == {"name": "codex-lb", "key": "database-url"}
     for workload in (migration, sts):
         pod = workload["spec"]["template"]["spec"]
-        env = next(item for item in pod["containers"][0]["env"] if item["name"] == "CODEX_LB_DATABASE_URL")
-        assert env["valueFrom"]["secretKeyRef"] == {"name": "codex-lb", "key": "database-url"}
         volume = next(volume for volume in pod["volumes"] if volume["name"] == "encryption-key")
         assert volume["secret"]["defaultMode"] == 0o400
+
+
+def test_migration_hook_stages_candidate_database_url_for_pre_upgrade() -> None:
+    new_url = "postgresql+asyncpg://user:pass@new-db.example.test:5432/codexlb"
+    docs = _helm_documents(
+        _helm_template(
+            "--is-upgrade",
+            "--set",
+            "postgresql.enabled=false",
+            "--set-string",
+            f"externalDatabase.url={new_url}",
+            "--set",
+            "migration.enabled=true",
+        )
+    )
+    secrets = {doc["metadata"]["name"]: doc for doc in docs if doc["kind"] == "Secret"}
+    migration = next(doc for doc in docs if doc["kind"] == "Job" and doc["metadata"]["name"] == "codex-lb-migrate")
+    staged = secrets["codex-lb-migrate-db"]
+    assert staged["stringData"]["database-url"] == new_url
+    assert staged["metadata"]["annotations"]["helm.sh/hook"] == "post-install,pre-upgrade"
+    assert int(staged["metadata"]["annotations"]["helm.sh/hook-weight"]) < int(
+        migration["metadata"]["annotations"]["helm.sh/hook-weight"]
+    )
+    env = next(
+        item
+        for item in migration["spec"]["template"]["spec"]["containers"][0]["env"]
+        if item["name"] == "CODEX_LB_DATABASE_URL"
+    )
+    assert env["valueFrom"]["secretKeyRef"] == {"name": "codex-lb-migrate-db", "key": "database-url"}
+
+    external_docs = _helm_documents(
+        _helm_template(
+            "--is-upgrade",
+            "--set",
+            "postgresql.enabled=false",
+            "--set",
+            "externalDatabase.existingSecret=external-db-secret",
+            "--set",
+            "migration.enabled=true",
+        )
+    )
+    assert not any(
+        doc["kind"] == "Secret" and doc["metadata"]["name"] == "codex-lb-migrate-db" for doc in external_docs
+    )
+    external_migration = next(
+        doc for doc in external_docs if doc["kind"] == "Job" and doc["metadata"]["name"] == "codex-lb-migrate"
+    )
+    external_env = next(
+        item
+        for item in external_migration["spec"]["template"]["spec"]["containers"][0]["env"]
+        if item["name"] == "CODEX_LB_DATABASE_URL"
+    )
+    assert external_env["valueFrom"]["secretKeyRef"] == {"name": "external-db-secret", "key": "database-url"}
 
 
 @pytest.mark.parametrize("field", ["name", "user"])
