@@ -1262,3 +1262,102 @@ async def test_warmup_settlement_failure_cancels_queued_submissions(async_client
     assert len(dispatched) == 1
     assert reserve_usage.await_count == 1
     assert settle_usage.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_warmup_sibling_cancellation_preserves_in_progress_settlement(async_client, monkeypatch):
+    from app.modules.proxy._service import warmup as warmup_module
+
+    await _enable_api_key_auth(async_client)
+    first_id = await _import_account(async_client, "acc-warmup-sibling-a", "warmup-sibling-a@example.com")
+    second_id = await _import_account(async_client, "acc-warmup-sibling-b", "warmup-sibling-b@example.com")
+    await _add_primary_usage(first_id, used_percent=0.0, window_minutes=300)
+    await _add_primary_usage(second_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-sibling-settlement")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    async def _fake_compact(payload, headers, access_token, account_id, session=None):
+        del payload, headers, access_token, session
+        return CompactResponsePayload.model_validate(
+            {
+                "object": "response.compact",
+                "id": f"resp-{account_id}",
+                "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        )
+
+    sibling_entered_settlement = asyncio.Event()
+    sibling_settlement_completed = False
+    sibling_settlement_cancelled = False
+    settle_calls = 0
+
+    async def _fake_settle(self, *, api_key, api_key_reservation, response, request_service_tier):
+        nonlocal settle_calls, sibling_settlement_completed, sibling_settlement_cancelled
+        del self, api_key, api_key_reservation, response, request_service_tier
+        settle_calls += 1
+        call_number = settle_calls
+        if call_number == 1:
+            sibling_entered_settlement.set()
+            try:
+                await asyncio.sleep(0.05)
+                sibling_settlement_completed = True
+            except asyncio.CancelledError:
+                sibling_settlement_cancelled = True
+                raise
+            return
+        await sibling_entered_settlement.wait()
+        raise ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+
+    monkeypatch.setattr(warmup_module, "_WARMUP_MAX_CONCURRENT_SUBMISSIONS", 2)
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", _fake_settle)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", _fake_compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+
+    assert response.status_code == 500
+    assert sibling_settlement_cancelled is False
+    assert sibling_settlement_completed is True
+
+
+@pytest.mark.asyncio
+async def test_warmup_settlement_failure_does_not_persist_account_health_penalty(async_client, monkeypatch):
+    await _enable_api_key_auth(async_client)
+    account_id = await _import_account(async_client, "acc-warmup-health-order", "warmup-health-order@example.com")
+    await _add_primary_usage(account_id, used_percent=0.0, window_minutes=300)
+    _, key = await _create_api_key(async_client, name="warmup-health-order")
+
+    async def _fake_ensure_fresh(self, account, *, force=False, timeout_seconds=None):
+        del self, force, timeout_seconds
+        return account
+
+    handle_proxy_error = AsyncMock()
+    compact = AsyncMock(side_effect=ProxyResponseError(429, openai_error("rate_limit_exceeded", "limited")))
+    settle = AsyncMock(
+        side_effect=ProxyResponseError(500, openai_error("usage_settlement_failed", "settlement failed"))
+    )
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", _fake_ensure_fresh)
+    monkeypatch.setattr(proxy_module.ProxyService, "_reserve_websocket_api_key_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(proxy_module.ProxyService, "_settle_compact_api_key_usage", settle)
+    monkeypatch.setattr(proxy_module.ProxyService, "_handle_proxy_error", handle_proxy_error)
+    monkeypatch.setattr(proxy_module, "core_compact_responses", compact)
+
+    response = await async_client.post(
+        "/v1/warmup",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"mode": "force"},
+    )
+
+    assert response.status_code == 500
+    settle.assert_awaited_once()
+    handle_proxy_error.assert_not_awaited()

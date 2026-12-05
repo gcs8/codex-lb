@@ -19,6 +19,7 @@ from app.core.auth.refresh import (
 )
 from app.core.clients.proxy import ProxyResponseError, UpstreamProxyRouteTrace, filter_inbound_headers
 from app.core.clients.proxy import compact_responses as core_compact_responses
+from app.core.clock import scheduler_for
 from app.core.config.dashboard_overrides import dashboard_overrides_bound, with_dashboard_overrides
 from app.core.config.settings import get_settings
 from app.core.config.settings_cache import get_settings_cache
@@ -27,6 +28,7 @@ from app.core.openai.models import CompactResponsePayload
 from app.core.openai.requests import ResponsesCompactRequest
 from app.core.resilience.toggles import bind_resilience_toggles
 from app.core.upstream_proxy import UpstreamProxyRouteError
+from app.core.utils.shared_future import _await_task_deferring_cancellation
 from app.db.models import Account, AccountStatus
 from app.modules.api_keys.service import TRAFFIC_CLASS_OPPORTUNISTIC, ApiKeyData, ApiKeyUsageReservationData
 from app.modules.proxy._service.support import _call_with_supported_optional_kwargs, _request_log_client_fields
@@ -284,7 +286,11 @@ class _WarmupMixin:
                     aborted = True
                     raise
 
-        tasks = [asyncio.create_task(_submit_account_warmup(account)) for account in accounts_to_submit]
+        scheduler = scheduler_for(self)
+        tasks = [
+            scheduler.create_task(_submit_account_warmup(account), name=f"warmup-submit-{account.id}")
+            for account in accounts_to_submit
+        ]
         try:
             submission_results = await asyncio.gather(*tasks)
         except BaseException:
@@ -367,6 +373,9 @@ class _WarmupMixin:
         upstream_proxy_fallback_used: bool | None = None
         upstream_proxy_fail_closed_reason: str | None = None
         proxy = cast(_WarmupServiceProtocol, self)
+        scheduler = scheduler_for(self)
+        pending_permanent_failure_code: str | None = None
+        pending_proxy_error: ProxyResponseError | None = None
 
         response = None
         try:
@@ -433,7 +442,7 @@ class _WarmupMixin:
             )
         except RefreshError as exc:
             if exc.is_permanent:
-                await proxy._load_balancer.mark_permanent_failure(live_account, exc.code)
+                pending_permanent_failure_code = exc.code
                 error_code = "invalid_api_key"
             elif is_transient_refresh_contention(exc):
                 # Transient CROSS-REPLICA refresh contention. This covers BOTH
@@ -468,7 +477,7 @@ class _WarmupMixin:
             error_code = "upstream_proxy_unavailable"
             error_message = str(exc) or "Warmup upstream proxy route is unavailable"
         except ProxyResponseError as exc:
-            await proxy._handle_proxy_error(live_account, exc)
+            pending_proxy_error = exc
             error = _parse_openai_error(exc.payload)
             error_code = _normalize_error_code(
                 error.code if error else None,
@@ -514,9 +523,23 @@ class _WarmupMixin:
                     conversation_id=conversation_id,
                 )
             finally:
-                await proxy._settle_compact_api_key_usage(
-                    api_key=api_key, api_key_reservation=reservation, response=response, request_service_tier=None
+                settlement_task = scheduler.create_task(
+                    proxy._settle_compact_api_key_usage(
+                        api_key=api_key,
+                        api_key_reservation=reservation,
+                        response=response,
+                        request_service_tier=None,
+                    ),
+                    name=f"warmup-settle-{account.id}",
                 )
+                _, settlement_cancellation = await _await_task_deferring_cancellation(settlement_task)
+                if settlement_cancellation is not None:
+                    raise settlement_cancellation
+
+        if pending_permanent_failure_code is not None:
+            await proxy._load_balancer.mark_permanent_failure(live_account, pending_permanent_failure_code)
+        elif pending_proxy_error is not None:
+            await proxy._handle_proxy_error(live_account, pending_proxy_error)
 
         if status == "success":
             return _WarmupSubmitResult(success=True, request_id=request_id)
