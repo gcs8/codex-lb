@@ -1,4 +1,3 @@
-import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
