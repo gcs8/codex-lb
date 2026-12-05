@@ -3205,6 +3205,8 @@ async def test_stream_responses_starts_sse_keepalive_before_first_upstream_event
     monkeypatch.setattr(proxy_api_module, "get_settings", lambda: settings)
     monkeypatch.setattr(proxy_api_module.proxy_service_module, "get_settings", lambda: settings)
 
+    from app.core.socket_peer import _capture_raw_socket_peer
+
     request = Request(
         {
             "type": "http",
@@ -3214,6 +3216,7 @@ async def test_stream_responses_starts_sse_keepalive_before_first_upstream_event
             "client": ("203.0.113.7", 54321),
         }
     )
+    _capture_raw_socket_peer(request.scope)
     payload = proxy_api_module.ResponsesRequest.model_validate(
         {"model": "gpt-5.1", "instructions": "hi", "input": [], "stream": True}
     )
@@ -4209,6 +4212,8 @@ async def test_compact_responses_passes_client_ip_to_service(monkeypatch):
 
     monkeypatch.setattr(proxy_api_module, "_enforce_request_limits", allow_request_limits)
 
+    from app.core.socket_peer import _capture_raw_socket_peer
+
     request = Request(
         {
             "type": "http",
@@ -4218,6 +4223,7 @@ async def test_compact_responses_passes_client_ip_to_service(monkeypatch):
             "client": ("203.0.113.8", 54321),
         }
     )
+    _capture_raw_socket_peer(request.scope)
     payload = proxy_api_module.ResponsesCompactRequest.model_validate(
         {"model": "gpt-5.1", "instructions": "hi", "input": []}
     )
