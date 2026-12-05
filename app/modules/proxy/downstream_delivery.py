@@ -53,7 +53,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 from fastapi.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
@@ -135,7 +135,46 @@ def _find_block_end(window: bytes) -> int:
     return -1
 
 
-class DeliveryTracedStreamingResponse(StreamingResponse):
+class PreparedStreamingResponse(StreamingResponse):
+    """Keep ownership of prepared resources until the body starts iterating."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[str] | AsyncIterator[bytes],
+        *,
+        on_start_failure: Callable[[], Awaitable[None]] | None = None,
+        media_type: str = "text/event-stream",
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._on_start_failure = on_start_failure
+
+    async def _close(self) -> None:
+        try:
+            aclose = getattr(self.body_iterator, "aclose", None)
+            if callable(aclose):
+                await aclose()
+        finally:
+            if self._on_start_failure is not None:
+                await self._on_start_failure()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_start(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.start":
+                self._on_start_failure = None
+
+        try:
+            await super().__call__(scope, receive, send_start if self._on_start_failure else send)
+        finally:
+            # Starlette has drained the body task on both ASGI contracts.
+            # Closing an unstarted generator alone cannot run its finally.
+            cancellation = await _await_cleanup_deferring_cancellation(self._close(), scheduler=REAL_SCHEDULER)
+            if cancellation is not None:
+                raise cancellation
+
+
+class DeliveryTracedStreamingResponse(PreparedStreamingResponse):
     """``StreamingResponse`` that reports whether the SSE terminal frame reached the writer.
 
     ``outcome`` is ``None`` until the response finishes and one of :data:`OUTCOMES`
@@ -148,10 +187,11 @@ class DeliveryTracedStreamingResponse(StreamingResponse):
         content: AsyncIterator[str] | AsyncIterator[bytes],
         *,
         surface: str,
+        on_start_failure: Callable[[], Awaitable[None]] | None = None,
         media_type: str = "text/event-stream",
         headers: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(content, media_type=media_type, headers=headers)
+        super().__init__(content, on_start_failure=on_start_failure, media_type=media_type, headers=headers)
         self.surface = surface
         self.outcome: str | None = None
         self._chunks = 0
@@ -214,17 +254,7 @@ class DeliveryTracedStreamingResponse(StreamingResponse):
         exc_name: str | None = None
         cancelled = False
         try:
-            try:
-                await super().__call__(scope, receive, traced_send)
-            finally:
-                # Starlette has stopped/drained its body task on both ASGI
-                # contracts. Closing the body chain now drains its owned read
-                # before any source close, even when cancellation hit send.
-                aclose = getattr(self.body_iterator, "aclose", None)
-                if callable(aclose):
-                    cancellation = await _await_cleanup_deferring_cancellation(aclose(), scheduler=REAL_SCHEDULER)
-                    if cancellation is not None:
-                        raise cancellation
+            await super().__call__(scope, receive, traced_send)
         except asyncio.CancelledError:
             cancelled = True
             raise
@@ -286,4 +316,5 @@ __all__ = [
     "OUTCOME_TERMINAL_AFTER_DISCONNECT",
     "OUTCOME_TERMINAL_WRITTEN",
     "DeliveryTracedStreamingResponse",
+    "PreparedStreamingResponse",
 ]

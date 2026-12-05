@@ -613,3 +613,35 @@ def test_outcome_label_set_is_closed() -> None:
         "ended_without_terminal",
     }
     assert "stream_terminal_delivery_total" in prometheus.__all__
+
+
+@pytest.mark.parametrize("start_completed", [False, True])
+async def test_response_start_transfers_cleanup_once(start_completed: bool) -> None:
+    closed = []
+    start = asyncio.Event()
+
+    async def close_unstarted() -> None:
+        closed.append("prepared")
+
+    async def body() -> AsyncIterator[str]:
+        try:
+            yield _COMPLETED
+        finally:
+            closed.append("body")
+
+    async def send(message) -> None:
+        if message["type"] == "http.response.start":
+            start.set()
+            if not start_completed:
+                await asyncio.Future()
+
+    async def receive():
+        await start.wait()
+        if start_completed:
+            await asyncio.Future()
+        return {"type": "http.disconnect"}
+
+    response = DeliveryTracedStreamingResponse(body(), surface="responses", on_start_failure=close_unstarted)
+    await response({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+    assert closed == (["body"] if start_completed else ["prepared"])
+    assert response.outcome == (OUTCOME_TERMINAL_WRITTEN if start_completed else OUTCOME_CANCELLED_BEFORE_TERMINAL)

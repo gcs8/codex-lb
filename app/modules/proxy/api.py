@@ -277,7 +277,7 @@ from app.modules.proxy._service.support import (
 from app.modules.proxy.account_cache import get_account_selection_cache
 from app.modules.proxy.api_key_usage import estimate_api_key_request_usage
 from app.modules.proxy.capability_routing import required_capability_metadata_values
-from app.modules.proxy.downstream_delivery import DeliveryTracedStreamingResponse
+from app.modules.proxy.downstream_delivery import DeliveryTracedStreamingResponse, PreparedStreamingResponse
 from app.modules.proxy.helpers import _openai_error_param, _parse_openai_error, _rate_limit_details
 from app.modules.proxy.http_bridge_forwarding import (
     HTTP_BRIDGE_LOCAL_PRE_DISPATCH_REFUSAL_HEADER,
@@ -3386,6 +3386,13 @@ async def _prime_upstream_stream(
     return _replay(), None
 
 
+async def _close_image_startup(upstream: AsyncIterator[str], reservation: ApiKeyUsageReservationData | None) -> None:
+    try:
+        await _aclose_stream(upstream)
+    finally:
+        await _release_reservation(reservation)
+
+
 async def _proxy_images_generation_request(
     *,
     request: Request,
@@ -3603,8 +3610,9 @@ async def _proxy_images_generation_request(
                     started_at=started_at,
                 )
 
-        return StreamingResponse(
+        return PreparedStreamingResponse(
             _stream_with_log_rewrite(),
+            on_start_failure=partial(_close_image_startup, upstream, reservation),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", **rate_limit_headers},
         )
@@ -3901,8 +3909,9 @@ async def _proxy_images_edit_request(
                     started_at=started_at,
                 )
 
-        return StreamingResponse(
+        return PreparedStreamingResponse(
             _stream_with_log_rewrite(),
+            on_start_failure=partial(_close_image_startup, upstream, reservation),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", **rate_limit_headers},
         )
@@ -4735,7 +4744,6 @@ async def v1_chat_completions(
             downstream_turn_state=downstream_turn_state,
             http_bridge_active=True,
         )
-        stream = _guard_chat_bridge_reservation(stream, reservation=reservation, service=context.service)
     else:
         stream = context.service.stream_responses(
             responses_payload,
@@ -4748,6 +4756,10 @@ async def v1_chat_completions(
             suppress_text_done_events=True,
             client_ip=resolve_request_client_host(request),
         )
+    if bridge_active or payload.stream:
+        stream = _guard_chat_bridge_reservation(stream, reservation=reservation, service=context.service)
+    original_stream = stream
+    startup_handoff_tasks: list[asyncio.Task[str]] = []
     startup_probe_timeout = (
         _CURSOR_CHAT_COMPLETIONS_STARTUP_ERROR_PROBE_SECONDS
         if cursor_compat_client
@@ -4763,6 +4775,7 @@ async def v1_chat_completions(
         stream, startup_error = await _probe_chat_stream_startup_error(
             stream,
             timeout_seconds=startup_probe_timeout,
+            handoff_task_sink=startup_handoff_tasks,
             capacity_wait_event=capacity_wait_event,
             capacity_ready_event=capacity_ready_event,
             scheduler=turn_scheduler,
@@ -4773,7 +4786,7 @@ async def v1_chat_completions(
         _reset_propagated_capacity_startup_wait(capacity_wait_token)
     if startup_error is not None:
         if cursor_compat_client and _is_context_length_startup_error(startup_error):
-            if not bridge_active:
+            if not (bridge_active or payload.stream):
                 await _release_reservation(reservation)
             if payload.stream:
                 return _cursor_context_limit_usage_stream(
@@ -4795,12 +4808,21 @@ async def v1_chat_completions(
         )
         if cursor_compat_client:
             chat_stream = _stream_with_cursor_usage_fallback(chat_stream, payload)
-        return StreamingResponse(
+
+        async def close_chat_startup() -> None:
+            await _cancel_startup_read(startup_handoff_tasks[0] if startup_handoff_tasks else None)
+            try:
+                await _aclose_stream(stream)
+            finally:
+                await _aclose_stream(original_stream)
+
+        return PreparedStreamingResponse(
             inject_sse_keepalives(
                 chat_stream,
                 with_dashboard_overrides(get_settings()).sse_keepalive_interval_seconds,
                 on_keepalive=lambda: _record_stream_keepalive("chat_completions"),
             ),
+            on_start_failure=close_chat_startup,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", **rate_limit_headers},
         )
@@ -6880,7 +6902,7 @@ async def _stream_responses(
         )
     # Outermost so a client close after the initial heartbeat still closes
     # the service stream, including when the startup probe already completed.
-    stream = _guard_responses_startup_handoff(
+    handoff = _ResponsesStartupHandoff(
         stream,
         startup_task=startup_handoff_tasks[0] if startup_handoff_tasks else None,
         streams_to_close=(original_stream, service_stream),
@@ -6890,7 +6912,8 @@ async def _stream_responses(
         responses_owner_forward_rejected_event=responses_owner_forward_rejected_event,
     )
     return DeliveryTracedStreamingResponse(
-        stream,
+        handoff.body(),
+        on_start_failure=partial(handoff.close, before_body=True),
         surface="responses",
         media_type="text/event-stream",
         headers={
@@ -8220,6 +8243,7 @@ async def _probe_chat_stream_startup_error(
     *,
     timeout_seconds: float = _CHAT_COMPLETIONS_STARTUP_ERROR_PROBE_SECONDS,
     max_startup_events: int = 8,
+    handoff_task_sink: list[asyncio.Task[str]] | None = None,
     capacity_wait_event: asyncio.Event | None = None,
     capacity_ready_event: asyncio.Event | None = None,
     scheduler: Scheduler = REAL_SCHEDULER,
@@ -8237,6 +8261,8 @@ async def _probe_chat_stream_startup_error(
             clock=clock,
         )
         if not probe_done:
+            if handoff_task_sink is not None:
+                handoff_task_sink.append(first_task)
             return _prepend_items(buffered, _prepend_first_task(first_task, stream)), None
         try:
             first = first_task.result()
@@ -8336,67 +8362,64 @@ def _record_stream_keepalive(surface: str) -> None:
         stream_keepalive_sent_total.labels(surface=surface).inc()
 
 
-async def _guard_responses_startup_handoff(
-    stream: AsyncIterator[str],
-    *,
-    startup_task: asyncio.Task[str] | None,
-    streams_to_close: tuple[AsyncIterator[str], ...],
-    reservation_cleanup: _ResponsesReservationCleanup,
-    responses_service_cleanup_ready_event: asyncio.Event,
-    responses_owner_forward_dispatched_event: asyncio.Event,
-    responses_owner_forward_rejected_event: asyncio.Event,
-) -> AsyncIterator[str]:
-    try:
-        async for line in stream:
-            yield line
-    finally:
+async def _cancel_startup_read(task: asyncio.Task[str] | None) -> None:
+    if task is not None and not task.done():
+        task.cancel()
+        # Both callers run inside cancellation-deferred cleanup. Retrieve the
+        # child's outcome before closing the iterator it was advancing.
+        await asyncio.gather(task, return_exceptions=True)
 
-        async def cleanup() -> None:
-            cancellation: asyncio.CancelledError | None = None
-            release_candidate = startup_task is None
-            if startup_task is not None:
-                if startup_task.done():
-                    release_candidate = startup_task.cancelled() or startup_task.exception() is not None
-                else:
-                    release_candidate = True
-                    startup_task.cancel()
-                    try:
-                        _, cancellation = await _shared_await_task_deferring_cancellation(startup_task)
-                    except asyncio.CancelledError:
-                        # The deliberately cancelled child is not caller cancellation.
-                        if not startup_task.cancelled():
-                            raise
-                    except Exception:
-                        # Match the existing startup-task exception retrieval policy.
-                        pass
-            closed_stream_ids: set[int] = set()
-            for stream_index, stream_to_close in enumerate((stream, *reversed(streams_to_close))):
-                stream_id = id(stream_to_close)
-                if stream_id in closed_stream_ids:
-                    continue
-                closed_stream_ids.add(stream_id)
-                try:
-                    await _close_responses_stream_best_effort(
-                        stream_to_close,
-                        action=f"startup wrapper {stream_index}",
-                    )
-                except asyncio.CancelledError as exc:
-                    cancellation = cancellation or exc
-            if release_candidate and _responses_origin_may_release_reservation(
-                service_cleanup_ready_event=responses_service_cleanup_ready_event,
-                owner_forward_dispatched_event=responses_owner_forward_dispatched_event,
-                owner_forward_rejected_event=responses_owner_forward_rejected_event,
-            ):
-                try:
-                    await reservation_cleanup.release(action="responses startup handoff")
-                except asyncio.CancelledError as exc:
-                    cancellation = cancellation or exc
+
+@dataclass(slots=True)
+class _ResponsesStartupHandoff:
+    stream: AsyncIterator[str]
+    startup_task: asyncio.Task[str] | None
+    streams_to_close: tuple[AsyncIterator[str], ...]
+    reservation_cleanup: _ResponsesReservationCleanup
+    responses_service_cleanup_ready_event: asyncio.Event
+    responses_owner_forward_dispatched_event: asyncio.Event
+    responses_owner_forward_rejected_event: asyncio.Event
+
+    async def body(self) -> AsyncIterator[str]:
+        try:
+            async for line in self.stream:
+                yield line
+        finally:
+            cancellation = await _shared_await_cleanup_deferring_cancellation(self.close(), scheduler=REAL_SCHEDULER)
             if cancellation is not None:
                 raise cancellation
 
-        # Own the entire sequence, not just its first close. Raw task.cancel()
-        # must not skip fallback owners or reservation cleanup.
-        cancellation = await _shared_await_cleanup_deferring_cancellation(cleanup())
+    async def close(self, *, before_body: bool = False) -> None:
+        cancellation: asyncio.CancelledError | None = None
+        release_candidate = (
+            self.startup_task is None
+            or not self.startup_task.done()
+            or self.startup_task.cancelled()
+            or self.startup_task.exception() is not None
+        )
+        await _cancel_startup_read(self.startup_task)
+        closed_stream_ids: set[int] = set()
+        for stream_index, stream_to_close in enumerate((self.stream, *reversed(self.streams_to_close))):
+            stream_id = id(stream_to_close)
+            if stream_id in closed_stream_ids:
+                continue
+            closed_stream_ids.add(stream_id)
+            try:
+                await _close_responses_stream_best_effort(
+                    stream_to_close,
+                    action=f"startup wrapper {stream_index}",
+                )
+            except asyncio.CancelledError as exc:
+                cancellation = cancellation or exc
+        if (before_body or release_candidate) and _responses_origin_may_release_reservation(
+            service_cleanup_ready_event=self.responses_service_cleanup_ready_event,
+            owner_forward_dispatched_event=self.responses_owner_forward_dispatched_event,
+            owner_forward_rejected_event=self.responses_owner_forward_rejected_event,
+        ):
+            try:
+                await self.reservation_cleanup.release(action="responses startup handoff")
+            except asyncio.CancelledError as exc:
+                cancellation = cancellation or exc
         if cancellation is not None:
             raise cancellation
 

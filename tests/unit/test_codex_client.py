@@ -1077,3 +1077,40 @@ async def test_socks_proxy_connector_reuses_shared_ssl_context() -> None:
     finally:
         await connector.close()
         _reset_shared_ssl_context()
+
+
+@pytest.mark.parametrize("scheme", ["socks5", "socks5h"])
+async def test_socks_private_session_owned_until_response_handoff(monkeypatch, scheme):
+    entered, closing, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    closed = []
+
+    class PrivateSession:
+        async def request(self, *args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+
+        async def close(self):
+            closing.set()
+            await finish.wait()
+            closed.append(self)
+
+    session = PrivateSession()
+    monkeypatch.setattr(codex_module, "ProxyConnector", _SocksConnector)
+    monkeypatch.setattr(codex_module.aiohttp, "ClientSession", lambda **kwargs: session)
+    monkeypatch.setattr(codex_module, "discover_native_egress_client", lambda: None)
+    route = ResolvedUpstreamRoute(
+        mode="account_bound", pool_id="pool_1", endpoint=ResolvedProxyEndpoint("ep_1", scheme, "proxy.test", 1080)
+    )
+    task = asyncio.create_task(
+        CodexClient(_Session()).request("POST", "https://upstream.test", route=route, buffer_response=False)
+    )
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    task.cancel("before handoff")
+    try:
+        await asyncio.wait_for(closing.wait(), timeout=2)
+        task.cancel("during close")
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError, match="before handoff"):
+        await task
+    assert closed == [session]

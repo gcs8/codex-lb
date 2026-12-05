@@ -103,7 +103,7 @@ async def test_startup_guard_stops_active_read_before_closing_inner_stream(monke
     cleanup = api._ResponsesReservationCleanup(
         owns_reservation=False, reservation=None, scheduler=None, request_id="fixture"
     )
-    guarded = api._guard_responses_startup_handoff(
+    guarded = api._ResponsesStartupHandoff(
         injected,
         startup_task=None,
         streams_to_close=(source,),
@@ -111,7 +111,7 @@ async def test_startup_guard_stops_active_read_before_closing_inner_stream(monke
         responses_service_cleanup_ready_event=asyncio.Event(),
         responses_owner_forward_dispatched_event=asyncio.Event(),
         responses_owner_forward_rejected_event=asyncio.Event(),
-    )
+    ).body()
     assert await asyncio.wait_for(anext(guarded), timeout=2) == sse.SSE_KEEPALIVE_FRAME
     assert keepalive.is_set()
     assert reading.is_set()
@@ -181,7 +181,7 @@ async def test_guard_drains_all_fallbacks_and_reservation_after_repeated_cancel(
     startup = asyncio.create_task(probe()) if pending_probe else None
     if startup is not None:
         await probe_started.wait()
-    guarded = api._guard_responses_startup_handoff(
+    guarded = api._ResponsesStartupHandoff(
         cast(Any, Outer()),
         startup_task=startup,
         streams_to_close=(cast(Any, Original()),),
@@ -189,7 +189,7 @@ async def test_guard_drains_all_fallbacks_and_reservation_after_repeated_cancel(
         responses_service_cleanup_ready_event=asyncio.Event(),
         responses_owner_forward_dispatched_event=asyncio.Event(),
         responses_owner_forward_rejected_event=asyncio.Event(),
-    )
+    ).body()
     assert await anext(guarded) == ": heartbeat\n\n"
     assert isinstance(guarded, AsyncGeneratorType)
     close_task = asyncio.create_task(guarded.aclose())

@@ -1164,3 +1164,11 @@ The settings API MUST report, for each of `proxy_account_response_create_limit`,
 - **WHEN** the operator opens routing settings
 - **THEN** the stream limit's "Reset to inherited" action is disabled with the reason that the reserve would exceed the limit, while the reserve's reset (which would clear it to 1) stays enabled
 
+### Requirement: Prepared HTTP streams retain cleanup ownership
+
+The proxy MUST close the prepared upstream iterator, cancel and await any outstanding startup read, release the account stream lease and settle the API-key reservation through its existing owner when a Responses, Chat Completions, Images generation or Images edit stream exits before body iteration.
+
+#### Scenario: Cleanup before handoff
+
+- **WHEN** a prepared streaming response exits during the initial downstream write
+- **THEN** cleanup completes before response teardown returns, even under cancellation, and the account slot is available again

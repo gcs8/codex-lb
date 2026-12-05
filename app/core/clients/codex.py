@@ -29,6 +29,7 @@ from app.core.resilience.network_recovery import (
     is_process_network_failure,
 )
 from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+from app.core.utils.shared_future import _await_cleanup_deferring_cancellation
 
 _RESERVED = frozenset({"akamai", "extra_fp", "impersonate", "ja3", "proxies", "proxy", "proxy_headers"})
 _TLS_TARGET_SCHEMES = frozenset({"https", "wss"})
@@ -510,24 +511,25 @@ async def _request_via_socks_proxy(
                 failure_phase="connect" if is_pre_dispatch_connection_failure(exc) else "request",
                 retryable_same_contract=is_pre_dispatch_connection_failure(exc),
             ) from None
-        if buffer_response:
-            try:
-                return await _buffer_response(response)
-            except Exception as exc:
-                raise _transport_error(
-                    "response body",
-                    endpoint.id,
-                    exc,
-                    failure_phase="body_read",
-                    retryable_same_contract=False,
-                ) from None
-        return _SessionOwnedResponse(response, session)
-    except Exception:
-        await session.close()
+        if not buffer_response:
+            return _SessionOwnedResponse(response, session)
+        try:
+            buffered = await _buffer_response(response)
+        except Exception as exc:
+            raise _transport_error(
+                "response body",
+                endpoint.id,
+                exc,
+                failure_phase="body_read",
+                retryable_same_contract=False,
+            ) from None
+    except BaseException:
+        await _await_cleanup_deferring_cancellation(session.close())
         raise
-    finally:
-        if buffer_response:
-            await session.close()
+    cancellation = await _await_cleanup_deferring_cancellation(session.close())
+    if cancellation is not None:
+        raise cancellation
+    return buffered
 
 
 async def _open_ws_via_socks_proxy(url: str, endpoint: ResolvedProxyEndpoint, **kwargs: Any) -> tuple[Any, Any]:
@@ -545,7 +547,7 @@ async def _open_ws_via_socks_proxy(url: str, endpoint: ResolvedProxyEndpoint, **
         websocket = await context.__aenter__() if hasattr(context, "__aenter__") else context
         return websocket, _SessionOwnedWebSocketContext(context, session)
     except BaseException:
-        await session.close()
+        await _await_cleanup_deferring_cancellation(session.close())
         raise
 
 
