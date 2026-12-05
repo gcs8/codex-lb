@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import UTC, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
@@ -54,6 +54,11 @@ async def test_request_logs_options_include_cancelled_status(async_client, db_se
 
     assert response.status_code == 200
     assert response.json()["statuses"] == ["cancelled"]
+    offset = timezone(timedelta(hours=5))
+    instant = now.replace(tzinfo=UTC).astimezone(offset).isoformat()
+    bounded = await async_client.get("/api/request-logs/options", params={"since": instant, "until": instant})
+    assert bounded.status_code == 200
+    assert bounded.json()["statuses"] == ["cancelled"]
 
 
 @pytest.mark.asyncio

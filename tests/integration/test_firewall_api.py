@@ -67,3 +67,19 @@ async def test_firewall_api_ipv6_normalized(async_client):
     encoded = quote(payload["ipAddress"], safe="")
     deleted = await async_client.delete(f"/api/firewall/ips/{encoded}")
     assert deleted.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_firewall_duplicate_insert_after_stale_read_returns_conflict(async_client, monkeypatch):
+    from app.modules.firewall.repository import FirewallRepository
+
+    payload = {"ipAddress": "192.0.2.8"}
+    assert (await async_client.post("/api/firewall/ips", json=payload)).status_code == 200
+
+    async def stale_read(self, ip_address):
+        return False
+
+    monkeypatch.setattr(FirewallRepository, "exists", stale_read)
+    conflict = await async_client.post("/api/firewall/ips", json=payload)
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "ip_exists"

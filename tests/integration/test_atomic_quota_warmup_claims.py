@@ -15,6 +15,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config.dashboard_overrides import with_dashboard_overrides
 from app.core.config.settings import get_settings
@@ -918,3 +919,137 @@ async def test_concurrent_initial_free_quota_claims_allow_one_sliding_deadline(
             select(func.count(AccountLimitWarmup.id)).where(AccountLimitWarmup.account_id == "acc-initial-free-warmup")
         )
     assert row_count == 1
+
+
+@pytest.mark.asyncio
+async def test_expired_pending_warmup_allows_new_initial_attempt(db_setup):
+    account = _account("warmup-recovery")
+    await _seed_planner(account)
+    async with SessionLocal() as session:
+        repo = LimitWarmupRepository(session)
+        now = utcnow()
+
+        async def claim(attempted_at):
+            return await repo.try_create_attempt(
+                account_id=account.id,
+                window="secondary",
+                model="warmup",
+                reset_at=100,
+                require_no_prior_attempt=True,
+                attempted_at=attempted_at,
+            )
+
+        previous = await claim(now - timedelta(hours=2))
+        assert previous is not None
+        await repo.expire_pending_attempts([account.id])
+        current = await claim(now)
+        assert current is not None
+        assert (
+            await repo.complete_attempt(
+                previous.id, expected_attempted_at=now - timedelta(hours=2), status="failed", completed_at=now
+            )
+            is None
+        )
+        await repo.expire_pending_attempts([account.id])
+        assert await claim(now) is None
+
+
+@pytest.mark.asyncio
+async def test_warm_now_recovers_success_before_current_policy(db_setup):
+    account = _account("warmup-log-replay")
+    await _seed_planner(account)
+    async with SessionLocal() as session:
+        repo = QuotaPlannerRepository(session)
+        now = utcnow()
+        decision = await repo.log_decision(
+            mode="auto",
+            action="warmup",
+            idempotency_key="warmup-log-replay",
+            account_id=account.id,
+            status="executing",
+            executed_at=now - timedelta(hours=2),
+        )
+        decision.lease_expires_at = now - timedelta(hours=1)
+        await session.commit()
+        await RequestLogsRepository(session).add_log(
+            account_id=account.id,
+            request_id=_warmup_request_id(decision.id),
+            model="warmup",
+            input_tokens=1,
+            output_tokens=1,
+            latency_ms=1,
+            status="success",
+            error_code=None,
+            request_kind="warmup",
+            transport="quota_planner",
+        )
+        await repo.upsert_settings(PlannerSettings(mode="off"))
+        result = await QuotaWarmupService(session).warm_now(account_id=account.id, decision_id=decision.id)
+        assert result.status == "executed"
+        assert result.reason == "warmup_executed"
+
+
+@pytest.mark.asyncio
+async def test_successful_warmup_recovers_from_effect_write_failure(db_setup, monkeypatch):
+    account = _account("warmup-effect-recovery")
+    await _seed_planner(account)
+    tokens_sent = []
+
+    async def ensure_fresh(self, row):
+        replacement = _account(row.id)
+        replacement.access_token_encrypted = TokenEncryptor().encrypt("refreshed")
+        return replacement
+
+    async def stream(payload, headers, access_token, account_id, **kwargs):
+        tokens_sent.append(access_token)
+        yield 'data: {"type":"response.completed"}\n\n'
+
+    async with SessionLocal() as session:
+        service = QuotaWarmupService(session)
+
+        async def fail_effect(*args, **kwargs):
+            await session.execute(update(Account).where(Account.id == account.id).values(email=None))
+
+        monkeypatch.setattr("app.modules.quota_planner.warmup.AuthManager.ensure_fresh", ensure_fresh)
+        monkeypatch.setattr("app.modules.quota_planner.warmup.stream_responses", stream)
+        monkeypatch.setattr(service, "_record_warmup_effect", fail_effect)
+        result = await service.warm_now(account_id=account.id, model="gpt-5.4-mini", force_probe=True)
+        assert result.status == "executed"
+        assert tokens_sent == ["refreshed"]
+        assert list(
+            await session.scalars(select(RequestLog.status).where(RequestLog.request_id == result.request_id))
+        ) == ["success"]
+
+
+@pytest.mark.asyncio
+async def test_post_probe_status_write_failure_preserves_success_log_for_recovery(db_setup, monkeypatch):
+    account = _account("warmup-status-recovery")
+    await _seed_planner(account)
+    async with SessionLocal() as session:
+        service = QuotaWarmupService(session)
+        attempts = []
+
+        async def send(*args, **kwargs):
+            attempts.append(kwargs["request_id"])
+            return WarmupUsage(input_tokens=1, output_tokens=1, cached_input_tokens=0, reasoning_tokens=None)
+
+        async def record_effect(*args, **kwargs):
+            pass
+
+        async def fail_status_write(*args, **kwargs):
+            await session.execute(update(Account).where(Account.id == account.id).values(email=None))
+
+        monkeypatch.setattr(service, "_send_warmup_probe", send)
+        monkeypatch.setattr(service, "_record_warmup_effect", record_effect)
+        with monkeypatch.context() as patch:
+            patch.setattr(service._planner, "update_decision_status", fail_status_write)
+            with pytest.raises(IntegrityError):
+                await service.warm_now(account_id=account.id, force_probe=True)
+        decision = (await session.scalars(select(QuotaPlannerDecision))).one()
+        assert decision.status == "executing"
+        decision.lease_expires_at = utcnow() - timedelta(seconds=1)
+        await session.commit()
+        restored = await service.warm_now(account_id=account.id, decision_id=decision.id)
+        assert restored.status == "executed"
+        assert attempts == [_warmup_request_id(decision.id)]
+        assert list(await session.scalars(select(RequestLog.status))) == ["success"]

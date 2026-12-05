@@ -395,9 +395,11 @@ async def test_refresh_accounts_owned_session_join_policy(
         account_id: str,
         *,
         interval_seconds: int,
+        allow_paused: bool,
     ) -> usage_updater_module.AccountRefreshResult:
         nonlocal refresh_calls
         assert self is not None
+        assert not allow_paused
         assert account_id == account.id
         assert interval_seconds == 0
         refresh_calls += 1
@@ -4458,6 +4460,8 @@ async def test_refresh_accounts_fetches_when_no_additional_rows_were_ever_synced
     updater = UsageUpdater(usage_repo, accounts_repo=None, additional_usage_repo=additional_repo)
     await updater.refresh_accounts([acc], latest_usage={"acc_undiscovered": latest})
 
+    assert fetch_calls == 1
+    await updater.refresh_accounts([acc], latest_usage={"acc_undiscovered": latest})
     assert fetch_calls == 1
 
 

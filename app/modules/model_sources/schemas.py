@@ -15,10 +15,10 @@ class ModelSourceModelInput(DashboardModel):
     supports_streaming: bool = True
     supports_tools: bool = False
     supports_vision: bool = False
-    input_per_1m: float | None = Field(default=None, ge=0)
-    cached_input_per_1m: float | None = Field(default=None, ge=0)
-    output_per_1m: float | None = Field(default=None, ge=0)
-    audio_per_minute: float | None = Field(default=None, ge=0)
+    input_per_1m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cached_input_per_1m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    output_per_1m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    audio_per_minute: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     raw_metadata_json: str | None = None
     is_enabled: bool = True
 

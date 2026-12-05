@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 from app.core.openai.model_registry import (
     MODEL_SOURCE_KIND_OPENAI_COMPATIBLE,
@@ -267,11 +268,12 @@ def source_model_cost_usd(
     cached_rate = entry.cached_input_per_1m if entry.cached_input_per_1m is not None else input_rate
     output_rate = entry.output_per_1m or 0.0
     billable_input = max(0, input_tokens - cached_input_tokens)
-    return (
+    cost = (
         (billable_input / 1_000_000) * input_rate
         + (cached_input_tokens / 1_000_000) * cached_rate
         + (output_tokens / 1_000_000) * output_rate
     )
+    return cost if math.isfinite(cost * 1_000_000) else None
 
 
 def source_model_audio_cost_usd(source: ModelSource, model: str, audio_seconds: float) -> float | None:
@@ -286,9 +288,12 @@ def source_model_audio_cost_usd(source: ModelSource, model: str, audio_seconds: 
     )
     if entry is None or entry.audio_per_minute is None:
         return None
+    if not math.isfinite(audio_seconds) or not math.isfinite(entry.audio_per_minute):
+        return None
     if audio_seconds <= 0:
         return 0.0
-    return (audio_seconds / 60.0) * entry.audio_per_minute
+    cost = (audio_seconds / 60.0) * entry.audio_per_minute
+    return cost if math.isfinite(cost * 1_000_000) else None
 
 
 def _raw_metadata(source_model: ModelSourceModel) -> dict[str, JsonValue]:

@@ -293,8 +293,12 @@ class SettingsService:
     async def totp_enrollment(self, actor_user_id: str | None) -> TotpEnrollmentSummary:
         users = await self._repository.list_active_password_users()
         without_totp = [user for user in users if user.totp_secret_encrypted is None]
+        actor = next((user for user in users if user.id == actor_user_id), None)
+        actor_configured = actor is not None and actor.totp_secret_encrypted is not None
+        if actor is None and actor_user_id is not None:
+            actor_configured = await self._repository.actor_has_totp(actor_user_id)
         return TotpEnrollmentSummary(
-            actor_configured=any(user.id == actor_user_id and user.totp_secret_encrypted is not None for user in users),
+            actor_configured=actor_configured,
             users_without_totp=len(without_totp),
             admins_without_totp=sum(1 for user in without_totp if is_admin_level(resolve_role_grants(user.role))),
         )

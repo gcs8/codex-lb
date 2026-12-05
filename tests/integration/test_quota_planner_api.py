@@ -1150,6 +1150,9 @@ async def test_quota_planner_warm_now_cancellation_releases_api_key_reservation(
         service = QuotaWarmupService(session)
         failed_reservations: list[tuple[str, str, int | None, int | None, int | None]] = []
 
+        settling = asyncio.Event()
+        release = asyncio.Event()
+
         class FakeApiKeys:
             async def enforce_limits_for_request(self, *args, **kwargs):
                 del args, kwargs
@@ -1164,6 +1167,8 @@ async def test_quota_planner_warm_now_cancellation_releases_api_key_reservation(
                 output_tokens=None,
                 cached_input_tokens=None,
             ):
+                settling.set()
+                await release.wait()
                 failed_reservations.append((reservation_id, model, input_tokens, output_tokens, cached_input_tokens))
 
         async def cancel_probe(self, *, account, model, request_id):
@@ -1173,13 +1178,20 @@ async def test_quota_planner_warm_now_cancellation_releases_api_key_reservation(
         monkeypatch.setattr(service, "_api_keys", FakeApiKeys())
         monkeypatch.setattr(QuotaWarmupService, "_send_warmup_probe", cancel_probe)
 
-        with pytest.raises(asyncio.CancelledError):
-            await service.warm_now(
+        task = asyncio.create_task(
+            service.warm_now(
                 account_id=account.id,
                 model="gpt-5.4-mini",
                 api_key_id="api-key-cancel",
                 force_probe=True,
             )
+        )
+        await asyncio.wait_for(settling.wait(), 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     assert failed_reservations == [("reservation-cancelled", "gpt-5.4-mini", 0, 0, 0)]
 
@@ -1531,7 +1543,12 @@ async def test_warmup_probe_requires_an_account_route_decision(monkeypatch, db_s
     monkeypatch.setattr(warmup, "stream_responses", stream)
     async with SessionLocal() as session:
         service = QuotaWarmupService(session)
-        account = Account(id="bound", access_token_encrypted=TokenEncryptor().encrypt("access"))
+        account = Account(
+            id="bound",
+            access_token_encrypted=TokenEncryptor().encrypt("access"),
+            last_refresh=utcnow(),
+            status=AccountStatus.ACTIVE,
+        )
         probe = service._send_warmup_probe(account=account, model="model", request_id="warmup")
         if mode == "unavailable":
             with pytest.raises(UpstreamProxyRouteError):

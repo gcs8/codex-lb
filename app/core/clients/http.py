@@ -382,7 +382,9 @@ async def lease_http_client() -> AsyncIterator[HttpClient]:
     try:
         yield lease.client
     finally:
-        await lease.close()
+        cancellation = await _await_cleanup_deferring_cancellation(lease.close())
+        if cancellation is not None:
+            raise cancellation
 
 
 @contextlib.asynccontextmanager

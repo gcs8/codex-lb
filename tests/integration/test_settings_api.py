@@ -2711,3 +2711,48 @@ async def test_settings_api_rejects_raising_a_reuse_window_above_the_spool_reten
 
 
 # end R2 spool retention
+
+
+@pytest.mark.asyncio
+async def test_account_mutations_publish_routing_changes(async_client, monkeypatch):
+    published = AsyncMock()
+    monkeypatch.setattr("app.modules.accounts.service.propagate_account_routing_change", published)
+    account_id = await _import_account(async_client, "routing-policy", "policy@example.test")
+    assert published.await_count == 1
+    prefix = f"/api/accounts/{account_id}"
+    for method, path, payload in (
+        ("PATCH", "", {"securityWorkAuthorized": True}),
+        ("PUT", "/quota-tier", {"quotaTierMultiplier": 2.0}),
+        ("PUT", "/limit-warmup", {"enabled": True}),
+        ("PUT", "/routing-policy", {"routingPolicy": "preserve"}),
+    ):
+        published.reset_mock()
+        result = await async_client.request(method, prefix + path, json=payload)
+        assert result.status_code == 200, result.text
+        published.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_binding_commit_conflict_returns_conflict(async_client, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.db.models import AccountProxyBinding
+
+    account_id = await _import_account(async_client, "binding-conflict", "binding@example.test")
+    pool = await async_client.post("/api/settings/upstream-proxy/pools", json={"name": "pool", "endpointIds": []})
+    assert pool.status_code == 200
+    commit = AsyncSession.commit
+
+    async def conflicting_commit(self):
+        if any(isinstance(row, AccountProxyBinding) for row in self.new):
+            raise IntegrityError("insert binding", {}, ValueError("conflict"))
+        await commit(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", conflicting_commit)
+    response = await async_client.put(
+        f"/api/settings/upstream-proxy/accounts/{account_id}/binding",
+        json={"poolId": pool.json()["id"], "isActive": True},
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "proxy_binding_conflict"

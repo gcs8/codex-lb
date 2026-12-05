@@ -538,6 +538,7 @@ class AccountsService:
         if saved.status == AccountStatus.ACTIVE:
             clear_account_routing_unavailable(saved.id)
         get_account_selection_cache().invalidate()
+        await propagate_account_routing_change()
         return AccountImportResponse(
             account_id=saved.id,
             email=saved.email,
@@ -642,12 +643,14 @@ class AccountsService:
             result = await self._repo.update_security_work_authorized(account_id, security_work_authorized)
         if result:
             get_account_selection_cache().invalidate()
+            await propagate_account_routing_change()
         return result
 
     async def set_limit_warmup_enabled(self, account_id: str, enabled: bool) -> bool:
         result = await self._repo.update_limit_warmup_enabled(account_id, enabled)
         if result:
             get_account_selection_cache().invalidate()
+            await propagate_account_routing_change()
         return result
 
     async def set_quota_tier(
@@ -672,12 +675,14 @@ class AccountsService:
         if account is not None:
             # Capacity feeds routing weights and the cached selection snapshot.
             get_account_selection_cache().invalidate()
+            await propagate_account_routing_change()
         return account
 
     async def set_routing_policy(self, account_id: str, routing_policy: str) -> bool:
         result = await self._repo.update_routing_policy(account_id, routing_policy)
         if result:
             get_account_selection_cache().invalidate()
+            await propagate_account_routing_change()
         return result
 
     async def delete_account(self, account_id: str, *, delete_history: bool = False) -> bool:

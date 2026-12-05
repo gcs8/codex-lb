@@ -2534,3 +2534,8 @@ async def test_source_stream_preserves_fragmented_utf8_bytes_and_terminal_observ
     assert stream.usage_holder.timings is not None
     assert stream.usage_holder.timings.latency_ms == 200
     assert lease.released == 1
+
+
+@pytest.mark.parametrize("value", [b"1e309", b"NaN", b"Infinity", b"9" * 320])
+def test_audio_duration_requires_finite_seconds(value):
+    assert _audio_seconds_from_body(b'{"duration":' + value + b"}", "application/json") is None

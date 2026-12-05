@@ -234,3 +234,14 @@ def test_aggregate_risks_single() -> None:
 
 def test_aggregate_risks_all_zero() -> None:
     assert aggregate_risks([0.0, 0.0, 0.0]) == pytest.approx(0.0)
+
+
+def test_out_of_order_sample_preserves_latest_window() -> None:
+    state = EWMAState(rate=0.1, last_used_percent=60, last_timestamp=120, last_reset_at=600)
+    assert ewma_update(state, used_percent=10, timestamp=119, reset_at=300) is state
+
+
+def test_elapsed_or_exhausted_window_has_finite_depletion_metrics() -> None:
+    assert compute_depletion_risk(70, 1, -10) == 0.7
+    assert compute_burn_rate(1, 20, -10) == 0
+    assert compute_burn_rate(1, 0, 10) >= 1

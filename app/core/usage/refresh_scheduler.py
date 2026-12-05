@@ -13,6 +13,7 @@ from app.core.balancer.logic import RATE_LIMITED_MIN_COOLDOWN_SECONDS
 from app.core.plan_types import normalize_account_plan_type
 from app.core.resilience.toggles import resolve_resilience_toggles
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.usage import capacity_for_account, capacity_for_plan, default_window_minutes
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.utils.time import naive_utc_to_epoch
@@ -111,7 +112,9 @@ class _LatestUsageRepository(Protocol):
 class _BackgroundLimitWarmupRepository:
     async def latest_by_account(self, account_ids: list[str]) -> dict[str, AccountLimitWarmup]:
         async with get_background_session() as session:
-            attempts = await LimitWarmupRepository(session).latest_by_account(account_ids)
+            repository = LimitWarmupRepository(session)
+            await repository.expire_pending_attempts(account_ids)
+            attempts = await repository.latest_by_account(account_ids)
             detach_session_objects(session)
             return attempts
 
@@ -145,6 +148,7 @@ class _BackgroundLimitWarmupRepository:
         self,
         attempt_id: int,
         *,
+        expected_attempted_at: datetime,
         status: str,
         completed_at: datetime,
         error_code: str | None = None,
@@ -153,6 +157,7 @@ class _BackgroundLimitWarmupRepository:
         async with get_background_session() as session:
             attempt = await LimitWarmupRepository(session).complete_attempt(
                 attempt_id,
+                expected_attempted_at=expected_attempted_at,
                 status=status,
                 completed_at=completed_at,
                 error_code=error_code,
@@ -188,9 +193,7 @@ class UsageRefreshScheduler:
     async def stop(self) -> None:
         self._stop.set()
         if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+            await stop_task_after_grace(self._task)
             self._task = None
         await usage_updater_module._USAGE_REFRESH_SINGLEFLIGHT.cancel_all()
 

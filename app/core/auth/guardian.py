@@ -19,6 +19,7 @@ from app.core.scheduling.leader_election_handle import (
 from app.core.scheduling.leader_election_handle import (
     get_leader_election as _get_leader_election,
 )
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import Account, AccountStatus
 from app.db.session import get_background_session
@@ -114,9 +115,7 @@ class AuthGuardianScheduler:
     async def stop(self) -> None:
         self._stop.set()
         if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+            await stop_task_after_grace(self._task)
             self._task = None
 
     async def _run_loop(self) -> None:

@@ -8,7 +8,7 @@ import stat
 import sys
 import time
 from collections.abc import Awaitable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
 from importlib import import_module
@@ -71,6 +71,7 @@ from app.core.resilience.memory_monitor import configure as configure_memory_mon
 from app.core.retention.scheduler import build_data_retention_scheduler
 from app.core.runtime_logging import install_redacting_loop_exception_handler
 from app.core.scheduling.leader_election import get_leader_election
+from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.scheduling.task_shutdown import undrained_tasks as undrained_background_tasks
 from app.core.shutdown import close_control_plane_task_admission
 from app.core.timeout_invariants import validate_runtime_timeout_invariants, validate_timeout_invariants
@@ -490,6 +491,11 @@ async def _report_dashboard_timeout_overrides(settings: Settings) -> None:
     warn_spool_retention_below_floor(dashboard_settings_row, settings)
 
 
+async def _stop_startup_task(task: asyncio.Task[None]) -> None:
+    task.cancel()
+    await stop_task_after_grace(task)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import app.core.startup as startup_module
@@ -521,315 +527,350 @@ async def lifespan(app: FastAPI):
     # accounts instead of all herding onto the lexicographically-first account.
     configure_replica_salt(settings.http_responses_session_bridge_instance_id)
     bridge_endpoint_base_url = settings.http_responses_session_bridge_advertise_base_url
-    await init_db()
-    await init_background_db()
-    await verify_encryption_key_fingerprint()
-    _auto_bootstrap_token = await ensure_auto_bootstrap_token()
-    if _auto_bootstrap_token:
-        log_bootstrap_token(logger, _auto_bootstrap_token)
-    await init_http_client()
-    await _report_dashboard_timeout_overrides(settings)
-    bridge_durable_schema_ready = await _ensure_bridge_durable_schema_ready(settings)
-    if bridge_durable_schema_ready is True:
-        startup_module.mark_bridge_durable_schema_ready()
-        dashboard_settings = await get_settings_cache().get()
-        ownerless_cutoff = utcnow() - timedelta(seconds=_abandoned_bridge_retention_seconds(dashboard_settings))
-        deleted_bridge_rows = await DurableBridgeSessionCoordinator(SessionLocal).purge_owned_sessions_on_startup(
-            instance_id=settings.http_responses_session_bridge_instance_id,
-            owner_process_epoch=http_bridge_owner_process_epoch(),
-            ownerless_cutoff=ownerless_cutoff,
-        )
-        if deleted_bridge_rows > 0:
-            logger.info(
-                "Purged durable HTTP bridge rows from previous process instance",
-                extra={
-                    "instance_id": settings.http_responses_session_bridge_instance_id,
-                    "deleted": deleted_bridge_rows,
-                },
+    async with AsyncExitStack() as startup_cleanup:
+        startup_cleanup.push_async_callback(close_db)
+        await init_db()
+        await init_background_db()
+        await verify_encryption_key_fingerprint()
+        _auto_bootstrap_token = await ensure_auto_bootstrap_token()
+        if _auto_bootstrap_token:
+            log_bootstrap_token(logger, _auto_bootstrap_token)
+        startup_cleanup.push_async_callback(close_http_client)
+        await init_http_client()
+        await _report_dashboard_timeout_overrides(settings)
+        bridge_durable_schema_ready = await _ensure_bridge_durable_schema_ready(settings)
+        if bridge_durable_schema_ready is True:
+            startup_module.mark_bridge_durable_schema_ready()
+            dashboard_settings = await get_settings_cache().get()
+            ownerless_cutoff = utcnow() - timedelta(seconds=_abandoned_bridge_retention_seconds(dashboard_settings))
+            deleted_bridge_rows = await DurableBridgeSessionCoordinator(SessionLocal).purge_owned_sessions_on_startup(
+                instance_id=settings.http_responses_session_bridge_instance_id,
+                owner_process_epoch=http_bridge_owner_process_epoch(),
+                ownerless_cutoff=ownerless_cutoff,
             )
-        purged_operation_rows = await _purge_operation_spool_on_startup(
-            # R2 spool retention: the dashboard column wins over the deprecated
-            # env alias; ``dashboard_settings`` is the snapshot this startup
-            # step already loaded above.
-            retention_seconds=resolve_operation_spool_retention_seconds(dashboard_settings, startup_settings=settings),
-        )
-        if purged_operation_rows > 0:
-            logger.info(
-                "Purged expired durable HTTP bridge operation transcript rows",
-                extra={"deleted": purged_operation_rows},
+            if deleted_bridge_rows > 0:
+                logger.info(
+                    "Purged durable HTTP bridge rows from previous process instance",
+                    extra={
+                        "instance_id": settings.http_responses_session_bridge_instance_id,
+                        "deleted": deleted_bridge_rows,
+                    },
+                )
+            purged_operation_rows = await _purge_operation_spool_on_startup(
+                # R2 spool retention: the dashboard column wins over the deprecated
+                # env alias; ``dashboard_settings`` is the snapshot this startup
+                # step already loaded above.
+                retention_seconds=resolve_operation_spool_retention_seconds(
+                    dashboard_settings, startup_settings=settings
+                ),
             )
-    from app.core.auth.api_key_cache import get_api_key_cache
-    from app.core.cache.invalidation import (
-        NAMESPACE_ACCOUNT_ROUTING,
-        NAMESPACE_ACCOUNT_SELECTION,
-        NAMESPACE_API_KEY,
-        NAMESPACE_DASHBOARD_USERS,
-        NAMESPACE_FIREWALL,
-        NAMESPACE_MODEL_REGISTRY,
-        NAMESPACE_RESET_CREDITS,
-        NAMESPACE_SETTINGS,
-        NAMESPACE_UPSTREAM_ROUTE,
-        CacheInvalidationPoller,
-        get_cache_invalidation_poller,
-        set_cache_invalidation_poller,
-    )
-    from app.core.config.context_window_overrides import get_model_context_window_overrides_cache
-    from app.core.middleware.firewall_cache import get_firewall_ip_cache
-    from app.core.upstream_proxy.cache import get_upstream_route_cache
-    from app.modules.proxy.account_cache import get_account_selection_cache, get_routing_availability_cache
-    from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
-
-    # The poller MUST be installed before the model scheduler starts: a first
-    # leader tick that persists a changed snapshot bumps the model_registry
-    # namespace through the global poller, and a not-yet-installed poller would
-    # silently drop that bump (followers would then wait for the refresh-tick
-    # backstop instead of the cache poll bound).
-    cache_poller = CacheInvalidationPoller(SessionLocal)
-    cache_poller.on_invalidation(NAMESPACE_API_KEY, get_api_key_cache().clear)
-    cache_poller.on_invalidation(NAMESPACE_FIREWALL, get_firewall_ip_cache().invalidate_all)
-    routing_availability_cache = get_routing_availability_cache()
-    # Remote-bump callbacks must be non-propagating variants: a propagating callback
-    # would re-bump on every observed bump and feedback-loop across replicas.
-    cache_poller.on_invalidation(NAMESPACE_ACCOUNT_ROUTING, routing_availability_cache.refresh_from_db)
-    cache_poller.on_invalidation(
-        NAMESPACE_ACCOUNT_SELECTION,
-        lambda: get_account_selection_cache().invalidate(propagate=False),
-    )
-    cache_poller.on_invalidation(
-        NAMESPACE_SETTINGS,
-        lambda: get_settings_cache().invalidate(propagate=False),
-    )
-    # Then pull the new row in. Readers that cannot await the cache (the
-    # conversation archive gate runs per archived frame) would otherwise keep
-    # the pre-change snapshot on a replica that is only carrying already-open
-    # streams; the invalidate above already expired it, so a failed refresh
-    # degrades to the ordinary TTL reload instead of serving a stale value.
-    cache_poller.on_invalidation(NAMESPACE_SETTINGS, get_settings_cache().refresh)
-    cache_poller.on_invalidation(
-        NAMESPACE_DASHBOARD_USERS,
-        lambda: get_dashboard_users_cache().invalidate(propagate=False),
-    )
-    # Provider settings and identity resolutions ride the same bus: a PATCH on
-    # one replica bumps dashboard_users, every replica drops both caches.
-    cache_poller.on_invalidation(NAMESPACE_DASHBOARD_USERS, get_auth_provider_registry().clear)
-    cache_poller.on_invalidation(NAMESPACE_DASHBOARD_USERS, get_identity_resolution_cache().clear)
-    cache_poller.on_invalidation(NAMESPACE_UPSTREAM_ROUTE, get_upstream_route_cache().clear)
-    # The route resolver also reads the dashboard settings row (routing enabled
-    # + default pool id), so settings bumps clear resolved routes as well.
-    cache_poller.on_invalidation(NAMESPACE_SETTINGS, get_upstream_route_cache().clear)
-    # M4 model catalogue: the per-model context window override rows are
-    # invalidated through the settings namespace as well.
-    cache_poller.on_invalidation(
-        NAMESPACE_SETTINGS,
-        lambda: get_model_context_window_overrides_cache().invalidate(propagate=False),
-    )
-    # The bus carries no payload, so a peer redeem clears this replica's whole
-    # reset-credits store; the refresh scheduler repopulates it on its next tick.
-    cache_poller.on_invalidation(NAMESPACE_RESET_CREDITS, get_rate_limit_reset_credits_store().invalidate)
-    from app.core.openai.model_registry_store import reconcile_model_registry_from_store
-
-    # raise_on_error=True so a transient load failure leaves the
-    # model_registry version unacknowledged and is retried on the next poll
-    # cycle (matching the account_routing refresh callback) instead of being
-    # swallowed, which would strand this replica on the stale catalog until
-    # the non-leader scheduler backstop.
-    cache_poller.on_invalidation(
-        NAMESPACE_MODEL_REGISTRY,
-        lambda: reconcile_model_registry_from_store(raise_on_error=True),
-    )
-    set_cache_invalidation_poller(cache_poller)
-
-    # Seed the invalidation version baseline BEFORE loading the routing snapshot
-    # and BEFORE the one-shot model-registry reconcile below. prime() records the
-    # current version of every namespace (and flushes any pending bumps) without
-    # firing callbacks, so a peer bump committed after this point is observed as a
-    # change on the first background poll instead of being silently acknowledged
-    # as pre-existing state. In particular a leader that persists-and-bumps the
-    # model_registry namespace in the window between the reconcile's snapshot read
-    # and the poller's first background tick would otherwise be absorbed as the
-    # initial baseline, leaving this replica on the pre-refresh catalog until the
-    # non-leader scheduler backstop (default 300s) instead of the sub-second cache
-    # poll bound.
-    try:
-        await cache_poller.prime()
-    except Exception:
-        # prime() raises when the baseline version read fails, leaving the poller
-        # uninitialized so an explicit retry would remain baseline-only. Startup
-        # continues, but start() arms conservative recovery: the first successful
-        # background read invokes callbacks for positive versions before
-        # acknowledging them, so a peer bump cannot become a callback-less
-        # baseline after local caches are warm.
-        logger.warning("cache invalidation baseline prime failed", exc_info=True)
-    try:
-        await routing_availability_cache.refresh_from_db()
-    except Exception:
-        # Unseeded snapshot degrades to local-mark semantics; the next
-        # account_routing bump retries the refresh via the poller callback.
-        logger.warning("initial routing availability snapshot refresh failed", exc_info=True)
-
-    # Warm the in-memory registry from the persisted snapshot before any
-    # scheduler starts so a restarted replica serves the refreshed catalog
-    # instead of the bootstrap floor. Never fails startup.
-    await reconcile_model_registry_from_store()
-
-    await cache_poller.start()
-
-    async with SessionLocal() as session:
-        seeded_count = await AccountsRepository(session).seed_hard_sticky_outage_grace_on_startup()
-    if seeded_count > 0:
-        logger.info(
-            "Seeded hard codex_session purge grace for already-unavailable accounts seeded_count=%s",
-            seeded_count,
+            if purged_operation_rows > 0:
+                logger.info(
+                    "Purged expired durable HTTP bridge operation transcript rows",
+                    extra={"deleted": purged_operation_rows},
+                )
+        from app.core.auth.api_key_cache import get_api_key_cache
+        from app.core.cache.invalidation import (
+            NAMESPACE_ACCOUNT_ROUTING,
+            NAMESPACE_ACCOUNT_SELECTION,
+            NAMESPACE_API_KEY,
+            NAMESPACE_DASHBOARD_USERS,
+            NAMESPACE_FIREWALL,
+            NAMESPACE_MODEL_REGISTRY,
+            NAMESPACE_RESET_CREDITS,
+            NAMESPACE_SETTINGS,
+            NAMESPACE_UPSTREAM_ROUTE,
+            CacheInvalidationPoller,
+            get_cache_invalidation_poller,
+            set_cache_invalidation_poller,
         )
+        from app.core.config.context_window_overrides import get_model_context_window_overrides_cache
+        from app.core.middleware.firewall_cache import get_firewall_ip_cache
+        from app.core.upstream_proxy.cache import get_upstream_route_cache
+        from app.modules.proxy.account_cache import get_account_selection_cache, get_routing_availability_cache
+        from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
 
-    metadata_scheduler = build_metadata_refresh_scheduler()
-    usage_scheduler = build_usage_refresh_scheduler()
-    api_key_limit_reset_scheduler = build_api_key_limit_reset_scheduler()
-    api_key_last_used_flush_scheduler = build_api_key_last_used_flush_scheduler()
-    model_scheduler = build_model_refresh_scheduler()
-    sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
-    quota_planner_scheduler = build_quota_planner_scheduler()
-    auth_guardian_scheduler = build_auth_guardian_scheduler()
-    automations_scheduler = build_automations_scheduler()
-    rate_limit_reset_credits_scheduler = build_rate_limit_reset_credits_scheduler()
-    account_usage_rollup_scheduler = build_account_usage_rollup_scheduler()
-    account_deletion_scheduler = build_account_deletion_scheduler()
-    data_retention_scheduler = build_data_retention_scheduler()
-    telemetry_scheduler = build_telemetry_scheduler()
-    # Hold the instance: this lifespan owns it (and keeps it strongly rooted)
-    # even if a nested lifespan on another loop replaces the module-global
-    # singleton in the meantime; shutdown below stops exactly this instance.
-    live_usage_ingestor = start_live_usage_ingestor()
-    await metadata_scheduler.start()
-    await usage_scheduler.start()
-    await api_key_limit_reset_scheduler.start()
-    await api_key_last_used_flush_scheduler.start()
-    await model_scheduler.start()
-    await sticky_session_cleanup_scheduler.start()
-    await quota_planner_scheduler.start()
-    await auth_guardian_scheduler.start()
-    await automations_scheduler.start()
-    await rate_limit_reset_credits_scheduler.start()
-    await account_usage_rollup_scheduler.start()
-    await account_deletion_scheduler.start()
-    await data_retention_scheduler.start()
-    await telemetry_scheduler.start()
-    if settings.metrics_enabled and PROMETHEUS_AVAILABLE:
-        import uvicorn
-
-        from app.core.server import SignalNeutralServer
-
-        scrape_registry = make_scrape_registry()
-        prometheus_module = import_module("prometheus_client")
-        make_asgi_app = getattr(prometheus_module, "make_asgi_app")
-        metrics_app = MetricsRefreshMiddleware(
-            make_asgi_app(registry=scrape_registry), refresh=routing_availability_cache.refresh_from_db
+        # The poller MUST be installed before the model scheduler starts: a first
+        # leader tick that persists a changed snapshot bumps the model_registry
+        # namespace through the global poller, and a not-yet-installed poller would
+        # silently drop that bump (followers would then wait for the refresh-tick
+        # backstop instead of the cache poll bound).
+        cache_poller = CacheInvalidationPoller(SessionLocal)
+        cache_poller.on_invalidation(NAMESPACE_API_KEY, get_api_key_cache().clear)
+        cache_poller.on_invalidation(NAMESPACE_FIREWALL, get_firewall_ip_cache().invalidate_all)
+        routing_availability_cache = get_routing_availability_cache()
+        # Remote-bump callbacks must be non-propagating variants: a propagating callback
+        # would re-bump on every observed bump and feedback-loop across replicas.
+        cache_poller.on_invalidation(NAMESPACE_ACCOUNT_ROUTING, routing_availability_cache.refresh_from_db)
+        cache_poller.on_invalidation(
+            NAMESPACE_ACCOUNT_SELECTION,
+            lambda: get_account_selection_cache().invalidate(propagate=False),
         )
-        # log_config/log_level None: uvicorn applies both process-wide, and the
-        # stock config would replace the main server's handlers and formatters
-        # on uvicorn.* loggers and raise uvicorn.access to WARNING.
-        config = uvicorn.Config(
-            metrics_app,
-            host="0.0.0.0",
-            port=settings.metrics_port,
-            log_config=None,
-            log_level=None,
+        cache_poller.on_invalidation(
+            NAMESPACE_SETTINGS,
+            lambda: get_settings_cache().invalidate(propagate=False),
         )
-        metrics_server = SignalNeutralServer(config)
-
-        async def _serve_metrics(srv: _MetricsServer) -> None:
-            try:
-                await srv.serve()
-            except SystemExit as exc:
-                if _is_benign_metrics_bind_failure(exc):
-                    logger.info(
-                        "Metrics port %d unavailable (another worker likely serves metrics)",
-                        settings.metrics_port,
-                    )
-                elif _is_metrics_bind_conflict(exc):
-                    _log_non_multiproc_metrics_bind_conflict(settings.metrics_port)
-                else:
-                    raise
-            except OSError as exc:
-                if _is_benign_metrics_bind_failure(exc):
-                    logger.info(
-                        "Metrics port %d already bound (another worker serves metrics)",
-                        settings.metrics_port,
-                    )
-                elif _is_metrics_bind_conflict(exc):
-                    _log_non_multiproc_metrics_bind_conflict(settings.metrics_port)
-                else:
-                    raise
-
-        metrics_server_task = asyncio.create_task(_serve_metrics(metrics_server))
-    elif settings.metrics_enabled:
-        logger.warning("Metrics endpoint enabled but prometheus-client is not installed")
-
-    async def _complete_bridge_registration(svc: RingMembershipService, iid: str) -> None:
-        if bridge_endpoint_base_url is None:
-            await _activate_bridge_membership(svc, iid)
-            startup_module.mark_bridge_registration_complete()
-            return
-        await _validate_bridge_advertise_endpoint_for_multi_replica(
-            svc=svc,
-            settings=settings,
-            instance_id=iid,
-            endpoint_base_url=bridge_endpoint_base_url,
+        # Then pull the new row in. Readers that cannot await the cache (the
+        # conversation archive gate runs per archived frame) would otherwise keep
+        # the pre-change snapshot on a replica that is only carrying already-open
+        # streams; the invalidate above already expired it, so a failed refresh
+        # degrades to the ordinary TTL reload instead of serving a stale value.
+        cache_poller.on_invalidation(NAMESPACE_SETTINGS, get_settings_cache().refresh)
+        cache_poller.on_invalidation(
+            NAMESPACE_DASHBOARD_USERS,
+            lambda: get_dashboard_users_cache().invalidate(propagate=False),
         )
-        await svc.register(iid, endpoint_base_url=None)
-        await _wait_for_bridge_advertise_endpoint(
-            bridge_endpoint_base_url,
-            connect_timeout_seconds=effective_settings(
-                await get_settings_cache().get(), settings
-            ).upstream_connect_timeout_seconds,
+        # Provider settings and identity resolutions ride the same bus: a PATCH on
+        # one replica bumps dashboard_users, every replica drops both caches.
+        cache_poller.on_invalidation(NAMESPACE_DASHBOARD_USERS, get_auth_provider_registry().clear)
+        cache_poller.on_invalidation(NAMESPACE_DASHBOARD_USERS, get_identity_resolution_cache().clear)
+        cache_poller.on_invalidation(NAMESPACE_UPSTREAM_ROUTE, get_upstream_route_cache().clear)
+        # The route resolver also reads the dashboard settings row (routing enabled
+        # + default pool id), so settings bumps clear resolved routes as well.
+        cache_poller.on_invalidation(NAMESPACE_SETTINGS, get_upstream_route_cache().clear)
+        # M4 model catalogue: the per-model context window override rows are
+        # invalidated through the settings namespace as well.
+        cache_poller.on_invalidation(
+            NAMESPACE_SETTINGS,
+            lambda: get_model_context_window_overrides_cache().invalidate(propagate=False),
         )
-        await svc.heartbeat(iid, endpoint_base_url=bridge_endpoint_base_url)
-        startup_module.mark_bridge_registration_complete()
+        # The bus carries no payload, so a peer redeem clears this replica's whole
+        # reset-credits store; the refresh scheduler repopulates it on its next tick.
+        cache_poller.on_invalidation(NAMESPACE_RESET_CREDITS, get_rate_limit_reset_credits_store().invalidate)
+        from app.core.openai.model_registry_store import reconcile_model_registry_from_store
 
-    async def _heartbeat_only(svc: RingMembershipService, iid: str) -> None:
-        while True:
-            await asyncio.sleep(RING_HEARTBEAT_INTERVAL_SECONDS)
-            try:
-                await svc.heartbeat(iid, endpoint_base_url=bridge_endpoint_base_url)
-            except Exception:
-                logger.warning("Ring heartbeat failed", exc_info=True)
-            await run_http_bridge_heartbeat_maintenance(getattr(app.state, "proxy_service", None))
-            await refresh_cap_partition(svc.list_active, iid)
+        # raise_on_error=True so a transient load failure leaves the
+        # model_registry version unacknowledged and is retried on the next poll
+        # cycle (matching the account_routing refresh callback) instead of being
+        # swallowed, which would strand this replica on the stale catalog until
+        # the non-leader scheduler backstop.
+        cache_poller.on_invalidation(
+            NAMESPACE_MODEL_REGISTRY,
+            lambda: reconcile_model_registry_from_store(raise_on_error=True),
+        )
+        previous_poller = get_cache_invalidation_poller()
+        set_cache_invalidation_poller(cache_poller)
 
-    async def _register_and_heartbeat(svc: RingMembershipService, iid: str) -> None:
-        attempt = 0
-        while True:
-            attempt += 1
-            try:
-                await _complete_bridge_registration(svc, iid)
-                logger.info("Registered in bridge ring", extra={"instance_id": iid, "attempt": attempt})
-                break
-            except Exception:
-                delay = min(5.0 * (2 ** min(attempt - 1, 5)), 60.0)
-                logger.warning("Ring registration attempt %d failed, retrying in %.0fs", attempt, delay, exc_info=True)
-                await asyncio.sleep(delay)
-        await refresh_cap_partition(svc.list_active, iid)
-        await _heartbeat_only(svc, iid)
+        def restore_poller() -> None:
+            if get_cache_invalidation_poller() is cache_poller:
+                set_cache_invalidation_poller(previous_poller)
 
-    async def _activate_bridge_membership(svc: RingMembershipService, iid: str) -> None:
-        if bridge_endpoint_base_url is None:
+        startup_cleanup.callback(restore_poller)
+        startup_cleanup.push_async_callback(cache_poller.stop)
+
+        # Seed the invalidation version baseline BEFORE loading the routing snapshot
+        # and BEFORE the one-shot model-registry reconcile below. prime() records the
+        # current version of every namespace (and flushes any pending bumps) without
+        # firing callbacks, so a peer bump committed after this point is observed as a
+        # change on the first background poll instead of being silently acknowledged
+        # as pre-existing state. In particular a leader that persists-and-bumps the
+        # model_registry namespace in the window between the reconcile's snapshot read
+        # and the poller's first background tick would otherwise be absorbed as the
+        # initial baseline, leaving this replica on the pre-refresh catalog until the
+        # non-leader scheduler backstop (default 300s) instead of the sub-second cache
+        # poll bound.
+        try:
+            await cache_poller.prime()
+        except Exception:
+            # prime() raises when the baseline version read fails, leaving the poller
+            # uninitialized so an explicit retry would remain baseline-only. Startup
+            # continues, but start() arms conservative recovery: the first successful
+            # background read invokes callbacks for positive versions before
+            # acknowledging them, so a peer bump cannot become a callback-less
+            # baseline after local caches are warm.
+            logger.warning("cache invalidation baseline prime failed", exc_info=True)
+        try:
+            await routing_availability_cache.refresh_from_db()
+        except Exception:
+            # Unseeded snapshot degrades to local-mark semantics; the next
+            # account_routing bump retries the refresh via the poller callback.
+            logger.warning("initial routing availability snapshot refresh failed", exc_info=True)
+
+        # Warm the in-memory registry from the persisted snapshot before any
+        # scheduler starts so a restarted replica serves the refreshed catalog
+        # instead of the bootstrap floor. Never fails startup.
+        await reconcile_model_registry_from_store()
+
+        await cache_poller.start()
+
+        async with SessionLocal() as session:
+            seeded_count = await AccountsRepository(session).seed_hard_sticky_outage_grace_on_startup()
+        if seeded_count > 0:
+            logger.info(
+                "Seeded hard codex_session purge grace for already-unavailable accounts seeded_count=%s",
+                seeded_count,
+            )
+
+        metadata_scheduler = build_metadata_refresh_scheduler()
+        usage_scheduler = build_usage_refresh_scheduler()
+        api_key_limit_reset_scheduler = build_api_key_limit_reset_scheduler()
+        api_key_last_used_flush_scheduler = build_api_key_last_used_flush_scheduler()
+        model_scheduler = build_model_refresh_scheduler()
+        sticky_session_cleanup_scheduler = build_sticky_session_cleanup_scheduler()
+        quota_planner_scheduler = build_quota_planner_scheduler()
+        auth_guardian_scheduler = build_auth_guardian_scheduler()
+        automations_scheduler = build_automations_scheduler()
+        rate_limit_reset_credits_scheduler = build_rate_limit_reset_credits_scheduler()
+        account_usage_rollup_scheduler = build_account_usage_rollup_scheduler()
+        account_deletion_scheduler = build_account_deletion_scheduler()
+        data_retention_scheduler = build_data_retention_scheduler()
+        telemetry_scheduler = build_telemetry_scheduler()
+        # Hold the instance: this lifespan owns it (and keeps it strongly rooted)
+        # even if a nested lifespan on another loop replaces the module-global
+        # singleton in the meantime; shutdown below stops exactly this instance.
+        startup_cleanup.push_async_callback(_release_leader_lease_within, 10)
+        live_usage_ingestor = start_live_usage_ingestor()
+        startup_cleanup.push_async_callback(stop_live_usage_ingestor, live_usage_ingestor)
+        startup_cleanup.push_async_callback(metadata_scheduler.stop)
+        await metadata_scheduler.start()
+        startup_cleanup.push_async_callback(usage_scheduler.stop)
+        await usage_scheduler.start()
+        startup_cleanup.push_async_callback(api_key_limit_reset_scheduler.stop)
+        await api_key_limit_reset_scheduler.start()
+        startup_cleanup.push_async_callback(api_key_last_used_flush_scheduler.stop)
+        await api_key_last_used_flush_scheduler.start()
+        startup_cleanup.push_async_callback(model_scheduler.stop)
+        await model_scheduler.start()
+        startup_cleanup.push_async_callback(sticky_session_cleanup_scheduler.stop)
+        await sticky_session_cleanup_scheduler.start()
+        startup_cleanup.push_async_callback(quota_planner_scheduler.stop)
+        await quota_planner_scheduler.start()
+        startup_cleanup.push_async_callback(auth_guardian_scheduler.stop)
+        await auth_guardian_scheduler.start()
+        startup_cleanup.push_async_callback(automations_scheduler.stop)
+        await automations_scheduler.start()
+        startup_cleanup.push_async_callback(rate_limit_reset_credits_scheduler.stop)
+        await rate_limit_reset_credits_scheduler.start()
+        startup_cleanup.push_async_callback(account_usage_rollup_scheduler.stop)
+        await account_usage_rollup_scheduler.start()
+        startup_cleanup.push_async_callback(account_deletion_scheduler.stop)
+        await account_deletion_scheduler.start()
+        startup_cleanup.push_async_callback(data_retention_scheduler.stop)
+        await data_retention_scheduler.start()
+        startup_cleanup.push_async_callback(telemetry_scheduler.stop)
+        await telemetry_scheduler.start()
+        if settings.metrics_enabled and PROMETHEUS_AVAILABLE:
+            import uvicorn
+
+            from app.core.server import SignalNeutralServer
+
+            scrape_registry = make_scrape_registry()
+            prometheus_module = import_module("prometheus_client")
+            make_asgi_app = getattr(prometheus_module, "make_asgi_app")
+            metrics_app = MetricsRefreshMiddleware(
+                make_asgi_app(registry=scrape_registry), refresh=routing_availability_cache.refresh_from_db
+            )
+            # log_config/log_level None: uvicorn applies both process-wide, and the
+            # stock config would replace the main server's handlers and formatters
+            # on uvicorn.* loggers and raise uvicorn.access to WARNING.
+            config = uvicorn.Config(
+                metrics_app,
+                host="0.0.0.0",
+                port=settings.metrics_port,
+                log_config=None,
+                log_level=None,
+            )
+            metrics_server = SignalNeutralServer(config)
+
+            async def _serve_metrics(srv: _MetricsServer) -> None:
+                try:
+                    await srv.serve()
+                except SystemExit as exc:
+                    if _is_benign_metrics_bind_failure(exc):
+                        logger.info(
+                            "Metrics port %d unavailable (another worker likely serves metrics)",
+                            settings.metrics_port,
+                        )
+                    elif _is_metrics_bind_conflict(exc):
+                        _log_non_multiproc_metrics_bind_conflict(settings.metrics_port)
+                    else:
+                        raise
+                except OSError as exc:
+                    if _is_benign_metrics_bind_failure(exc):
+                        logger.info(
+                            "Metrics port %d already bound (another worker serves metrics)",
+                            settings.metrics_port,
+                        )
+                    elif _is_metrics_bind_conflict(exc):
+                        _log_non_multiproc_metrics_bind_conflict(settings.metrics_port)
+                    else:
+                        raise
+
+            metrics_server_task = asyncio.create_task(_serve_metrics(metrics_server))
+            startup_cleanup.push_async_callback(_stop_startup_task, metrics_server_task)
+            startup_cleanup.callback(setattr, metrics_server, "should_exit", True)
+        elif settings.metrics_enabled:
+            logger.warning("Metrics endpoint enabled but prometheus-client is not installed")
+
+        async def _complete_bridge_registration(svc: RingMembershipService, iid: str) -> None:
+            if bridge_endpoint_base_url is None:
+                await _activate_bridge_membership(svc, iid)
+                startup_module.mark_bridge_registration_complete()
+                return
+            await _validate_bridge_advertise_endpoint_for_multi_replica(
+                svc=svc,
+                settings=settings,
+                instance_id=iid,
+                endpoint_base_url=bridge_endpoint_base_url,
+            )
             await svc.register(iid, endpoint_base_url=None)
-            return
-        await svc.register(iid, endpoint_base_url=bridge_endpoint_base_url)
-
-    ring_service: RingMembershipService | None = None
-    instance_id: str | None = None
-    heartbeat_task: asyncio.Task[None] | None = None
-    ring_service = RingMembershipService(SessionLocal)
-    instance_id = settings.http_responses_session_bridge_instance_id
-    heartbeat_task = asyncio.create_task(_register_and_heartbeat(ring_service, instance_id))
-    loop_lag_task: asyncio.Task[None] | None = None
-    if settings.event_loop_lag_warn_threshold_seconds > 0:
-        loop_lag_task = asyncio.create_task(
-            run_event_loop_lag_monitor(
-                warn_threshold_seconds=settings.event_loop_lag_warn_threshold_seconds,
+            await _wait_for_bridge_advertise_endpoint(
+                bridge_endpoint_base_url,
+                connect_timeout_seconds=effective_settings(
+                    await get_settings_cache().get(), settings
+                ).upstream_connect_timeout_seconds,
             )
-        )
+            await svc.heartbeat(iid, endpoint_base_url=bridge_endpoint_base_url)
+            startup_module.mark_bridge_registration_complete()
+
+        async def _heartbeat_only(svc: RingMembershipService, iid: str) -> None:
+            while True:
+                await asyncio.sleep(RING_HEARTBEAT_INTERVAL_SECONDS)
+                try:
+                    await svc.heartbeat(iid, endpoint_base_url=bridge_endpoint_base_url)
+                except Exception:
+                    logger.warning("Ring heartbeat failed", exc_info=True)
+                await run_http_bridge_heartbeat_maintenance(getattr(app.state, "proxy_service", None))
+                await refresh_cap_partition(svc.list_active, iid)
+
+        async def _register_and_heartbeat(svc: RingMembershipService, iid: str) -> None:
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    await _complete_bridge_registration(svc, iid)
+                    logger.info("Registered in bridge ring", extra={"instance_id": iid, "attempt": attempt})
+                    break
+                except Exception:
+                    delay = min(5.0 * (2 ** min(attempt - 1, 5)), 60.0)
+                    logger.warning(
+                        "Ring registration attempt %d failed, retrying in %.0fs", attempt, delay, exc_info=True
+                    )
+                    await asyncio.sleep(delay)
+            await refresh_cap_partition(svc.list_active, iid)
+            await _heartbeat_only(svc, iid)
+
+        async def _activate_bridge_membership(svc: RingMembershipService, iid: str) -> None:
+            if bridge_endpoint_base_url is None:
+                await svc.register(iid, endpoint_base_url=None)
+                return
+            await svc.register(iid, endpoint_base_url=bridge_endpoint_base_url)
+
+        ring_service: RingMembershipService | None = None
+        instance_id: str | None = None
+        heartbeat_task: asyncio.Task[None] | None = None
+        ring_service = RingMembershipService(SessionLocal)
+        instance_id = settings.http_responses_session_bridge_instance_id
+        heartbeat_task = asyncio.create_task(_register_and_heartbeat(ring_service, instance_id))
+        startup_cleanup.push_async_callback(_stop_startup_task, heartbeat_task)
+        loop_lag_task: asyncio.Task[None] | None = None
+        if settings.event_loop_lag_warn_threshold_seconds > 0:
+            loop_lag_task = asyncio.create_task(
+                run_event_loop_lag_monitor(
+                    warn_threshold_seconds=settings.event_loop_lag_warn_threshold_seconds,
+                )
+            )
+        startup_cleanup.pop_all()
     startup_module._startup_complete = True
 
     try:

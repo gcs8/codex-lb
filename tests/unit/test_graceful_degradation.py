@@ -134,8 +134,12 @@ async def test_health_ready_succeeds_when_degraded() -> None:
     mock_result.scalars.return_value = mock_scalars
     mock_session.execute = AsyncMock(return_value=mock_result)
 
-    with patch("app.core.draining._draining", False), patch("app.modules.health.api.get_session") as mock_get_session:
+    with (
+        patch("app.core.draining._draining", False),
+        patch("app.modules.health.api.get_background_session") as mock_get_session,
+    ):
 
+        @asynccontextmanager
         async def mock_get_session_context():
             yield mock_session
 

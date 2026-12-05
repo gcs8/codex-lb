@@ -124,13 +124,14 @@ def compute_depletion_for_account(
             # Window has already reset — the stale used_percent is
             # meaningless.  Clear EWMA state so next refresh starts fresh.
             _ewma_states.pop(key, None)
+            _history_signatures.pop(key, None)
             return None
     elif latest.window_minutes is not None:
         # Without reset_at we cannot know when the window started.  Use
         # the full window duration as a conservative upper bound rather
         # than guessing from the first observed sample (which may appear
         # mid-window and dramatically underestimate remaining time).
-        seconds_until_reset = float(latest.window_minutes * 60)
+        seconds_until_reset = max(0.0, float(latest.window_minutes * 60))
 
     total_window_seconds = (latest.window_minutes * 60) if latest.window_minutes else 0.0
     seconds_elapsed = max(0.0, total_window_seconds - seconds_until_reset)
@@ -143,7 +144,7 @@ def compute_depletion_for_account(
     projected_exhaustion_at = None
     seconds_until_exhaustion = None
     if state.rate > 0 and seconds_until_reset > 0:
-        remaining = 100.0 - used_percent
+        remaining = max(0.0, 100.0 - used_percent)
         secs = remaining / state.rate
         if secs <= seconds_until_reset:
             seconds_until_exhaustion = secs

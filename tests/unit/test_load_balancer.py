@@ -7003,3 +7003,16 @@ def test_background_recovery_state_from_account_follows_the_dashboard_soft_drain
     assert captured[-1]["routing_tunables"] is dashboard_tunables
     assert captured[0]["soft_drain_enabled"] is None
     assert captured[0]["routing_tunables"] is None
+
+
+def test_fill_first_respects_planner_cost_then_scoped_usage():
+    states = [
+        AccountState("costly", AccountStatus.ACTIVE, used_percent=99),
+        AccountState("scoped", AccountStatus.ACTIVE, used_percent=10, priority_used_percent=80),
+        AccountState("ordinary", AccountStatus.ACTIVE, used_percent=70),
+    ]
+    result = select_account(
+        states, routing_strategy="fill_first", routing_costs={"costly": RoutingCost(total=20, reason="cold")}
+    )
+    assert result.account is not None
+    assert result.account.account_id == "scoped"

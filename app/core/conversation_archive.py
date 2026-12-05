@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import atexit
 import base64
 import contextlib
@@ -252,29 +253,39 @@ def flush_archive_writer() -> None:
 def _enqueue_record(path: Path, record: dict[str, Any]) -> None:
     if _archive_disk_pressure_active():
         return
+    try:
+        _ensure_writer_thread()
+    except Exception:
+        logger.warning("Failed to start conversation archive writer", exc_info=True)
+        return
     queued_bytes = _serialized_record_size(record)
     if not _reserve_archive_queue_bytes(queued_bytes):
         should_warn, suppressed_warnings = _archive_backpressure_warning_state()
         if should_warn:
             logger.warning(
-                "Conversation archive writer queue byte budget is full; waiting for async archive writer capacity",
+                "Conversation archive writer queue byte budget is full",
                 extra={
                     "queue_max_bytes": _archive_queue_max_bytes(),
                     "record_bytes": queued_bytes,
                     "suppressed_warnings": suppressed_warnings,
                 },
             )
+        if _on_event_loop():
+            return
         _reserve_archive_queue_bytes_blocking(queued_bytes)
     queued = False
     try:
-        _ensure_writer_thread()
         _WRITE_QUEUE.put_nowait((path, record, queued_bytes))
         queued = True
     except queue.Full:
-        logger.warning(
-            "Conversation archive writer queue is full; waiting for async archive writer capacity",
-            extra={"queue_max_records": _WRITE_QUEUE_MAX_RECORDS},
-        )
+        should_warn, suppressed_warnings = _archive_backpressure_warning_state()
+        if should_warn:
+            logger.warning(
+                "Conversation archive writer queue is full",
+                extra={"queue_max_records": _WRITE_QUEUE_MAX_RECORDS, "suppressed_warnings": suppressed_warnings},
+            )
+        if _on_event_loop():
+            return
         _WRITE_QUEUE.put((path, record, queued_bytes))
         queued = True
     except Exception:
@@ -282,6 +293,14 @@ def _enqueue_record(path: Path, record: dict[str, Any]) -> None:
     finally:
         if not queued:
             _release_archive_queue_bytes(queued_bytes)
+
+
+def _on_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def _ensure_writer_thread() -> None:

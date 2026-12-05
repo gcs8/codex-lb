@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import json
 import logging
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from dataclasses import dataclass, field
@@ -1211,8 +1212,11 @@ def _audio_seconds_from_body(body: bytes, content_type: str | None) -> float | N
                 candidate = usage.get("duration")
     if isinstance(candidate, bool) or not isinstance(candidate, (int, float)):
         return None
-    seconds = float(candidate)
-    return seconds if seconds > 0 else None
+    try:
+        seconds = float(candidate)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
 def _timings_from_payload(payload: Mapping[str, JsonValue]) -> SourceTimings | None:

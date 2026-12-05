@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from app.core.auth.step_up import STEP_UP_COOKIE
 from app.core.middleware.dashboard_csrf import CROSS_SITE_REQUEST_REJECTED_CODE
 
 pytestmark = pytest.mark.integration
@@ -32,6 +33,10 @@ async def test_same_origin_logout_reaches_the_handler(async_client: AsyncClient)
     response = await async_client.post("/api/dashboard-auth/logout", headers=SAME_ORIGIN)
     assert response.status_code == 200, response.text
     assert response.json() == {"status": "ok"}
+    assert any(
+        header.startswith(STEP_UP_COOKIE + "=") and "Max-Age=0" in header
+        for header in response.headers.get_list("set-cookie")
+    )
 
 
 async def test_cross_site_settings_update_is_rejected_before_authentication(async_client: AsyncClient) -> None:

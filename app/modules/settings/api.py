@@ -649,7 +649,11 @@ async def put_account_proxy_binding(
         account.reset_at = None
         account.blocked_at = None
         reactivated = True
-    await context.session.commit()
+    try:
+        await context.session.commit()
+    except IntegrityError as exc:
+        await context.session.rollback()
+        raise DashboardConflictError("Proxy binding changed concurrently", code="proxy_binding_conflict") from exc
     # Binding rows are a route-resolver input: clear this replica's route
     # cache and durably bump ``upstream_route`` before responding so no
     # request on the mutating replica resolves the pre-mutation binding.

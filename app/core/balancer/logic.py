@@ -841,7 +841,7 @@ def select_account(
         # account before opening the next, and that ranking is already stable
         # across admissions, so the seed has nothing to add and would only
         # scatter threads onto fresh accounts.
-        selected = _select_fill_first(candidate_pool)
+        selected = _select_fill_first(_lowest_planner_cost_candidates(candidate_pool, routing_costs))
     else:
         effective_usage_weighted_order: UsageWeightedOrder = (
             "primary_first" if primary_first_usage_weighted else usage_weighted_order
@@ -1344,8 +1344,8 @@ def _selection_weight_multiplier(state: AccountState) -> float:
 
 
 def _fill_first_sort_key(state: AccountState) -> tuple[float, float, str]:
-    primary_used = state.used_percent if state.used_percent is not None else 0.0
-    secondary_used = state.secondary_used_percent if state.secondary_used_percent is not None else 0.0
+    primary_used = _priority_primary_used(state)
+    secondary_used = _priority_secondary_used(state, primary_used if state.limit_scoped_usage else 0.0)
     return -primary_used, -secondary_used, state.account_id
 
 
