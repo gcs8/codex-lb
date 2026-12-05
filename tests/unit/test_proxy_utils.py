@@ -48326,7 +48326,7 @@ async def test_create_http_bridge_session_required_preferred_does_not_fall_back_
     assert exc_info.value.status_code == 503
     assert exc_info.value.payload["error"]["code"] == "no_accounts"
     assert seen_excluded_account_ids == [set(), set()]
-    assert release_account_lease.await_count == 2
+    release_account_lease.assert_awaited_once()
 
 
 @pytest.mark.asyncio

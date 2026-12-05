@@ -1648,6 +1648,23 @@ async def _select_with_stickiness(
                 and pinned.reset_at - now >= 600  # 10 minutes
             )
 
+            burn_first_reallocate = pinned.routing_policy != ROUTING_POLICY_BURN_FIRST
+            if burn_first_reallocate:
+                burn_first_candidates = [state for state in states if state.routing_policy == ROUTING_POLICY_BURN_FIRST]
+                if burn_first_candidates:
+                    burn_first = select_account(
+                        burn_first_candidates,
+                        prefer_earlier_reset=prefer_earlier_reset_accounts,
+                        routing_strategy=routing_strategy,
+                        allow_backoff_fallback=False,
+                        deterministic_probe=True,
+                        relative_availability_power=relative_availability_power,
+                        relative_availability_top_k=relative_availability_top_k,
+                        traffic_class=traffic_class,
+                        ignore_standard_quota=ignore_standard_quota,
+                    )
+                    burn_first_reallocate = burn_first.account is not None
+
             # Isolation stage of the overload backoff: the pinned owner is a
             # *soft* mapping (hard continuity owners never reach this path)
             # and every request re-entering it is a fresh admission upstream
@@ -1728,7 +1745,7 @@ async def _select_with_stickiness(
                 # retry below; the mutation block honors
                 # ``overload_reroute_request_local`` and keeps the mapping.
                 reallocate_sticky = True
-            elif not (budget_pressured or rate_limit_far_away):
+            elif not ((budget_pressured or rate_limit_far_away) and burn_first_reallocate):
                 pinned_result = select_account(
                     [pinned],
                     prefer_earlier_reset=prefer_earlier_reset_accounts,
@@ -1754,6 +1771,9 @@ async def _select_with_stickiness(
                         refresh_skip_deadline=pinned_refresh_skip_deadline,
                     )
             else:
+                # Reallocate only when a burn-first target exists and can
+                # currently be selected, avoiding sticky churn to
+                # ineligible targets.
                 # Before reallocating, check whether the pool has a
                 # meaningfully better candidate.  When every account
                 # is above the budget threshold, reallocating just
