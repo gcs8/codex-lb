@@ -253,7 +253,8 @@ def test_to_sync_database_url_preserves_literal_percent_path() -> None:
     assert to_sync_database_url(literal_percent_url) == "sqlite:////var/lib/codex%20lb/store.db"
 
 
-def test_background_engine_creation_decodes_percent_encoded_sqlite_url(tmp_path, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_background_engine_creation_decodes_percent_encoded_sqlite_url(tmp_path, monkeypatch) -> None:
     from app.db import session as session_module
 
     decoded_db_path = DECODED_WINDOWS_PATH
@@ -273,7 +274,7 @@ def test_background_engine_creation_decodes_percent_encoded_sqlite_url(tmp_path,
     monkeypatch.setattr(session_module, "async_sessionmaker", lambda *args, **kwargs: object())
 
     try:
-        session_module.init_background_db(encoded_url)
+        await session_module.init_background_db(encoded_url)
 
         assert created_urls == [f"sqlite+aiosqlite:///{decoded_db_path}"]
     finally:
@@ -281,7 +282,8 @@ def test_background_engine_creation_decodes_percent_encoded_sqlite_url(tmp_path,
         session_module._background_session_factory = None
 
 
-def test_background_engine_creation_decodes_encoded_hash_for_sqlalchemy(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_background_engine_creation_decodes_encoded_hash_for_sqlalchemy(monkeypatch) -> None:
     from app.db import session as session_module
 
     encoded_url = "sqlite+aiosqlite:///C%3A%5Cdata%23set%5Cstore.db"
@@ -300,7 +302,7 @@ def test_background_engine_creation_decodes_encoded_hash_for_sqlalchemy(monkeypa
     monkeypatch.setattr(session_module, "async_sessionmaker", lambda *args, **kwargs: object())
 
     try:
-        session_module.init_background_db(encoded_url)
+        await session_module.init_background_db(encoded_url)
 
         assert created_urls == [r"sqlite+aiosqlite:///C:\data#set\store.db"]
     finally:

@@ -97,7 +97,7 @@ async def test_cancelled_returning_write_releases_lock_with_retained_traceback(
     else:
         monkeypatch.setattr(session_module, "_background_engine", None)
         monkeypatch.setattr(session_module, "_background_session_factory", None)
-        session_module.init_background_db(url)
+        await session_module.init_background_db(url)
         engine = session_module._background_engine
         assert engine is not None
     entered = threading.Event()

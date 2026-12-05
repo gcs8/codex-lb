@@ -22,7 +22,7 @@ def upgrade() -> None:
                 .execute(
                     sa.text(
                         "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-                        "WHERE c.relname = :name AND NOT i.indisvalid"
+                        "WHERE c.relname = :name AND NOT i.indisvalid AND pg_table_is_visible(c.oid)"
                     ),
                     {"name": _NAME},
                 )

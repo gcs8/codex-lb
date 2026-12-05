@@ -7,7 +7,7 @@ import stat
 import tempfile
 import urllib.parse
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +16,9 @@ from typing import Protocol
 from app.core.config.settings import sqlite_temporary_directory_overrides
 from app.db.sqlite_utils import (
     SqliteIntegrityCheckMode,
+    acquire_sqlite_runstate_lock,
     check_sqlite_integrity,
+    release_sqlite_runstate_lock,
     sqlite_connection,
     sqlite_db_path_from_url,
 )
@@ -398,6 +400,16 @@ def release_sqlite_maintenance_lock(lock_path: Path, lock_descriptor: int) -> No
         os.close(lock_descriptor)
 
 
+@contextmanager
+def sqlite_offline_maintenance(source: Path) -> Iterator[None]:
+    with ExitStack() as cleanup:
+        path, descriptor = acquire_sqlite_maintenance_lock(source)
+        cleanup.callback(release_sqlite_maintenance_lock, path, descriptor)
+        sentinel = acquire_sqlite_runstate_lock(source)
+        cleanup.callback(release_sqlite_runstate_lock, sentinel)
+        yield
+
+
 def execute_sqlite_compaction(
     database_url: str,
     *,
@@ -418,15 +430,14 @@ def execute_sqlite_compaction(
     if free_bytes < required_free_bytes:
         raise RuntimeError(f"insufficient free space for compaction: required={required_free_bytes} free={free_bytes}")
 
-    timestamp = _timestamp(now)
+    with sqlite_offline_maintenance(source):
+        return _compact_locked(source, _timestamp(now))
+
+
+def _compact_locked(source: Path, timestamp: str) -> SqliteCompactionOutcome:
     backup: Path | None = None
     temporary_directory = Path(tempfile.mkdtemp(prefix=f".{source.name}.compact-", dir=source.parent))
     temporary = temporary_directory / "compacted.db"
-    try:
-        lock_path, lock_descriptor = acquire_sqlite_maintenance_lock(source)
-    except BaseException:
-        shutil.rmtree(temporary_directory)
-        raise
     backup_created = False
     replacement_installed = False
     replacement_connection: sqlite3.Connection | None = None
@@ -630,11 +641,8 @@ def execute_sqlite_compaction(
                     if temporary_sync_descriptor is not None:
                         os.close(temporary_sync_descriptor)
                 finally:
-                    try:
-                        if source_sync_descriptor is not None:
-                            os.close(source_sync_descriptor)
-                    finally:
-                        release_sqlite_maintenance_lock(lock_path, lock_descriptor)
+                    if source_sync_descriptor is not None:
+                        os.close(source_sync_descriptor)
 
 
 __all__ = [
@@ -645,4 +653,5 @@ __all__ = [
     "plan_sqlite_compaction",
     "release_sqlite_maintenance_lock",
     "sqlite_maintenance_lock_path",
+    "sqlite_offline_maintenance",
 ]

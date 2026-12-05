@@ -318,7 +318,8 @@ def sqlite_runstate_path(db_path: Path) -> Path:
 
 def sqlite_runstate_lock_path(db_path: Path) -> Path:
     """Persistent SQLite sentinel used to fence one process onto ``db_path``."""
-    return db_path.with_name(f"{db_path.name}.runstate.lock")
+    resolved = db_path.resolve()
+    return resolved.with_name(f"{resolved.name}.runstate.lock")
 
 
 class SqliteRunStateLockError(RuntimeError):

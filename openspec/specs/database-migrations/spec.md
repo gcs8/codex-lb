@@ -410,43 +410,19 @@ before dropping the chunk table or operation format discriminator.
 
 ### Requirement: SQLite recovery MUST fence replacement sidecars
 
-Before any sidecar cleanup or output write, recovery MUST reject source/output
-paths that are identical or overlap either path's fixed SQLite sidecars or
-master-journal namespace.
+Recovery replacement MUST operate on a direct database path. Recovery MUST reject identical or overlapping database and sidecar paths before mutation, match master journals by literal basename, and remove stale output sidecars before import. It MUST create private output and execute complete dump statements incrementally while holding an exclusive source transaction. Before installation it MUST close source and output handles and verify output integrity. External writers MUST remain stopped through replacement.
 
-When recovery writes or installs a file-backed SQLite replacement, it MUST
-remove the target's `-wal`, `-shm`, `-journal`, and master-journal sidecars
-before and after dump import. For both output-only and `--replace` flows,
-pre-existing output sidecars MUST be removed before opening the recovery lock;
-recovery MUST then acquire an exclusive SQLite transaction on the source before
-exporting the source dump, generate that dump from the lock-holding connection,
-and retain the transaction through final output import. Once that transaction
-closes, recovery MUST perform final output/source sidecar cleanup before either
-database rename. It MUST remove source sidecars before moving the source to its
-corrupt backup and repeat source cleanup after that move, before installing the
-output. Master-journal matching MUST treat the database basename literally.
-Recovery MUST close every recovery-opened SQLite connection before each sidecar
-unlink or database rename. The operator MUST keep external writers quiescent
-from lock release through completion of both renames; this is the bounded
-post-probe window required by platforms that reject filesystem mutation with
-open SQLite handles. If an active connection prevents the lock, or any
-pre-move sidecar cleanup fails, recovery MUST fail without moving the source or
-installing the output. If the repeat source cleanup after the source move
-fails, recovery MUST restore the source from its corrupt backup before
-reporting the cleanup failure; the recovered output MUST NOT be installed as
-the live source, though the output and any partially cleaned sidecars MAY
-remain for operator recovery.
+Replacement MUST preserve the original main database and its sidecars on installation failure. It MUST clean stale sidecars before releasing the maintenance locks and restore the original data if cleanup fails.
 
-#### Scenario: A stale source WAL cannot attach to the replacement
+#### Scenario: Committed WAL survives failed installation
 
-- **GIVEN** recovery is replacing a file-backed SQLite database
-- **AND** source WAL/shared-memory sidecars contain rows that are absent from
-  the exported dump
-- **AND** external writers remain quiescent after the recovery lock closes
-  until both replacement renames complete
-- **WHEN** recovery moves the source aside and installs the output
-- **THEN** source and output SQLite sidecars MUST be absent
-- **AND** reopening the installed database MUST not apply stale WAL rows
+- **WHEN** installation of the verified output fails with committed source WAL data
+- **THEN** the original database and its WAL rows remain readable at the source path
+
+#### Scenario: Recovered data is installed
+
+- **WHEN** installation succeeds
+- **THEN** the verified database opens without stale source or output sidecars and the original is available under a unique backup name
 
 #### Scenario: An active writer cannot cross the fenced snapshot boundary
 
@@ -461,9 +437,9 @@ remain for operator recovery.
 #### Scenario: Recovery closes handles before Windows renames
 
 - **GIVEN** recovery has prepared an output replacement
-- **WHEN** it moves the source to its corrupt backup and the output into place
-- **THEN** every recovery-opened SQLite connection MUST already be closed before each rename
-- **AND** both file mutations MUST succeed on a platform with exclusive rename handles
+- **WHEN** it links the original into its backup and moves the output into place
+- **THEN** every source and output connection MUST already be closed before installation
+- **AND** the filesystem mutations MUST succeed on a platform with exclusive rename handles
 
 #### Scenario: A busy source fails closed before replacement
 
@@ -472,30 +448,6 @@ remain for operator recovery.
 - **THEN** recovery MUST fail
 - **AND** the source MUST remain at its original path
 - **AND** no replacement MUST be installed
-
-#### Scenario: Partial sidecar cleanup fails closed
-
-- **GIVEN** one target sidecar cannot be removed while other sidecars can be removed
-- **WHEN** recovery prepares a replacement
-- **THEN** recovery MUST fail before moving the source or installing the output
-- **AND** the source MUST remain at its original path
-
-#### Scenario: Post-move sidecar cleanup restores the source
-
-- **GIVEN** recovery has moved the source to its corrupt backup
-- **AND** the repeat source sidecar cleanup fails
-- **WHEN** recovery handles the cleanup error
-- **THEN** the corrupt backup MUST be restored to the original source path
-- **AND** the recovered output MUST remain uninstalled as the live source
-- **AND** recovery MUST report the cleanup failure
-
-#### Scenario: Output installation failure restores the source
-
-- **GIVEN** the source has moved to its corrupt backup
-- **AND** moving the recovered output into the source path fails
-- **WHEN** recovery handles the replacement error
-- **THEN** recovery MUST restore the corrupt backup to the original source path
-- **AND** recovery MUST report the installation failure
 
 #### Scenario: Wildcard names do not broaden cleanup
 
@@ -551,3 +503,26 @@ When an upgrade rejects revisions unknown to the running build, its diagnostic S
 - **WHEN** the operator runs the existing stamp CLI to a locally known revision
 - **THEN** the command fails without changing the revision
 - **AND** documentation directs the operator to a build containing both revisions instead of deleting or purging migration metadata
+
+### Requirement: Private snapshot publication and offline replacement
+
+Startup SHALL publish a complete online snapshot atomically from a private file in the database directory. Retention SHALL keep the newly published file and order older backups by timestamp and numeric sequence. Compaction execution and recovery replacement MUST hold the server lifetime lock and maintenance lock through replacement and cleanup.
+
+#### Scenario: Multiple snapshots share a timestamp
+
+- **WHEN** a new snapshot exceeds the retention limit
+- **THEN** the published snapshot remains readable and retention removes the oldest other snapshot
+
+#### Scenario: An idle server owns the lifetime lock
+
+- **WHEN** compaction execution or recovery replacement runs
+- **THEN** it fails before changing the source or writing a replacement
+
+### Requirement: Migration replay preserves related rows and visible indexes
+
+The bridge chunk downgrade MUST preserve legacy events and the SQLite foreign-key setting. PostgreSQL concurrent-index repair MUST only consider indexes visible on the migration connection's search path.
+
+#### Scenario: An invalid index shares a name with the visible index
+
+- **WHEN** an invalid index is hidden by a valid index of the same name
+- **THEN** migration replay MUST preserve the valid index

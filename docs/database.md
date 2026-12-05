@@ -48,8 +48,12 @@ done
 ```
 
 An interrupted process can leave `store.db.compact.lock`. Remove that file only
-after verifying that no compaction process is active and all application
-replicas remain stopped.
+after verifying that all compaction and recovery processes have exited and every
+application replica is stopped. Compaction and recovery replacement also take
+the server’s lifetime lock on `store.db.runstate.lock`. That file persists
+after the lock is released. For recovery with `--replace`, use the direct
+database path and a filesystem that supports hard links so the original
+database and its journals can be kept for rollback.
 
 Safe compaction execution is currently unavailable on Windows because the tool
 cannot provide the required directory-entry durability guarantee there.

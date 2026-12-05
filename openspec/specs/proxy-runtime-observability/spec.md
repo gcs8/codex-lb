@@ -224,7 +224,7 @@ The proxy MUST persist prompt-client user-agent metadata on `request_logs` for b
 
 #### Scenario: Historical request-log user-agent families are backfilled without normalization
 - **WHEN** the user-agent family migration processes historical `request_logs` rows
-- **THEN** rows whose `useragent` is non-null and contains `/` MUST have `useragent_group` set to the exact unprocessed full prefix before the first `/`
+- **THEN** in independently committed batches, rows whose `useragent` is non-null and contains `/` MUST have `useragent_group` set to the exact unprocessed full prefix before the first `/`
 - **AND** rows whose `useragent` is `null` or contains no `/` MUST remain unchanged
 
 #### Scenario: HTTP request log stores user-agent metadata
