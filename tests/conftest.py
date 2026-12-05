@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import gc
 import os
 import sqlite3
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -206,30 +208,48 @@ def _reset_postgres(conn: Connection, baseline: list) -> None:
     _seed_test_schema(conn)
 
 
-def _restore_sqlite_template(template: Path, target: Path) -> None:
+class _SqliteTemplateRestoreTimeout(RuntimeError):
+    """Raised when an open SQLite handle blocks template backup past its budget."""
+
+
+def _restore_sqlite_template(template: Path, target: Path, *, timeout_seconds: float = 2.0) -> bool:
     # Copy pages through SQLite's online backup API instead of unlinking
     # -wal/-shm and overwriting the file in place: a TestClient worker thread
     # from a previous test can still be closing an open WAL handle, and
     # unlinking WAL/SHM under an open handle triggers SQLITE_IOERR.
-    with (
-        closing(sqlite3.connect(f"file:{template}?mode=ro", uri=True)) as src,
-        closing(sqlite3.connect(str(target), timeout=30.0)) as dst,
-    ):
-        src.backup(dst)
+    # Bound the backup loop via a progress deadline because sqlite3_backup_step
+    # retries SQLITE_BUSY/SQLITE_LOCKED indefinitely when another in-process
+    # handle holds a lock; return False so the caller falls back to SQL reset.
+    gc.collect()
+    deadline = time.monotonic() + timeout_seconds
+
+    def _check_deadline(status: int, remaining: int, total: int) -> None:
+        del status, remaining, total
+        if time.monotonic() > deadline:
+            raise _SqliteTemplateRestoreTimeout("SQLite template backup timed out")
+
+    try:
+        with (
+            closing(sqlite3.connect(f"file:{template}?mode=ro", uri=True)) as src,
+            closing(sqlite3.connect(str(target), timeout=timeout_seconds)) as dst,
+        ):
+            src.backup(dst, pages=64, progress=_check_deadline, sleep=0.005)
+    except (_SqliteTemplateRestoreTimeout, sqlite3.OperationalError):
+        return False
+    return True
 
 
 @pytest_asyncio.fixture
 async def _reset_db_state(_test_db_template, _postgres_schema):
     if not await close_db():
         raise RuntimeError("Database teardown did not drain before test reset")
-    if _test_db_template is not None:
-        _restore_sqlite_template(_test_db_template, TEST_DB_PATH)
-    else:
-        async with engine.begin() as conn:
-            if _postgres_schema is None:
-                await conn.run_sync(_recreate_test_schema)
-            else:
-                await conn.run_sync(_reset_postgres, _postgres_schema)
+    if _test_db_template is not None and _restore_sqlite_template(_test_db_template, TEST_DB_PATH):
+        return True
+    async with engine.begin() as conn:
+        if _postgres_schema is None:
+            await conn.run_sync(_recreate_test_schema)
+        else:
+            await conn.run_sync(_reset_postgres, _postgres_schema)
     return True
 
 
