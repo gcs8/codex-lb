@@ -4,6 +4,7 @@ import asyncio
 import atexit
 import gc
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
