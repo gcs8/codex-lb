@@ -404,6 +404,10 @@ class StickySessionCleanupScheduler:
                     # too, so it is loaded for every pass, not only when
                     # sticky-mapping cleanup is enabled.
                     settings = await settings_repo.get_or_create()
+                    # Detach the read-only settings snapshot so subsequent
+                    # repository commits in this pass cannot expire its loaded
+                    # scalar attributes and trigger lazy reloads on an async session.
+                    session.expunge(settings)
 
                     if self.enabled:
                         cutoff = utcnow() - timedelta(seconds=settings.openai_cache_affinity_max_age_seconds)
