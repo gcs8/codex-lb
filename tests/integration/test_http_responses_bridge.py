@@ -3602,7 +3602,7 @@ async def test_v1_responses_http_bridge_closes_disallowed_session_before_owner_m
     service._http_bridge_sessions[key] = stale_session
     service._http_bridge_turn_state_index[alias_key] = key
 
-    async def fake_http_bridge_owner_instance(session_key, settings, ring_membership=None, *, ring_snapshot=None):
+    async def fake_http_bridge_owner_instance(session_key, settings, ring_membership=None):
         del settings, ring_membership
         assert session_key == key
         return "instance-b"

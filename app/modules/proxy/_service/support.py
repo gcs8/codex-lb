@@ -1392,7 +1392,6 @@ class _HTTPBridgeSession:
     last_completed_input_prefix_fingerprint: str | None = None
     last_pending_tool_calls: dict[str, str] = field(default_factory=dict)
     durable_session_id: str | None = None
-    durable_renew_lock: anyio.Lock = field(default_factory=anyio.Lock)
     durable_owner_epoch: int | None = None
     upstream_reader: asyncio.Task[None] | None = None
     last_upstream_event_generation: int = 0

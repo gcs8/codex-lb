@@ -1794,55 +1794,6 @@ class AdditionalUsageRepository:
             since=since,
         )
 
-    async def latest_dashboard_windows(
-        self, account_ids: Collection[str]
-    ) -> dict[str, dict[str, dict[str, AdditionalUsageHistory]]]:
-        history = AdditionalUsageHistory
-        labels = (history.quota_key, history.limit_name, history.metered_feature)
-        ranked = (
-            select(
-                history.id,
-                func.row_number()
-                .over(
-                    partition_by=(history.account_id, history.window, *labels),
-                    order_by=(history.recorded_at.desc(), history.used_percent.desc(), history.id.desc()),
-                )
-                .label("rank"),
-            )
-            .where(history.account_id.in_(account_ids))
-            .subquery()
-        )
-        rows = (
-            await self._session.scalars(
-                select(history).join(ranked, ranked.c.id == history.id).where(ranked.c.rank == 1)
-            )
-        ).all()
-        keys = {
-            key
-            for row in rows
-            if (
-                key := canonicalize_additional_quota_key(
-                    quota_key=row.quota_key, limit_name=row.limit_name, metered_feature=row.metered_feature
-                )
-            )
-            is not None
-        }
-        windows: dict[str, dict[str, dict[str, AdditionalUsageHistory]]] = {}
-        for key in sorted(keys):
-            scope = _resolve_additional_quota_query_scope(quota_key=key)
-            if scope is None:
-                continue
-            by_window = windows[key] = {"primary": {}, "secondary": {}}
-            for row in rows:
-                if row.window in by_window and (
-                    row.quota_key in (scope.quota_key_match_values or {scope.quota_key})
-                    or row.limit_name.lower() in scope.limit_name_match_values
-                    or row.metered_feature.lower() in scope.metered_feature_match_values
-                ):
-                    entries = by_window[row.window]
-                    entries[row.account_id] = _newer_additional_usage_entry(entries.get(row.account_id), row)
-        return windows
-
     async def list_quota_keys(
         self,
         *,

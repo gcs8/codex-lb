@@ -40,12 +40,7 @@ class _HTTPBridgeServiceProtocol(Protocol):
     _background_cleanup_tasks: Any
     _http_bridge_background_cleanup_failed: bool
     _http_bridge_draining: bool
-    _http_bridge_registry_generation: int
     _http_bridge_lock: Any
-
-    @staticmethod
-    def _http_bridge_shutdown_error() -> ProxyResponseError: ...
-
     _work_admission: Any
 
     async def _ensure_fresh_with_budget(

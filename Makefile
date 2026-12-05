@@ -3,6 +3,7 @@ POSTGRES_TEST_DATABASE_URL ?= postgresql+asyncpg://codex_lb:codex_lb@127.0.0.1:5
 INTEGRATION_CORE_SHARD_COUNT := 3
 POSTGRES_PYTEST_TARGETS := \
 	tests/integration/test_database_reset.py \
+	tests/integration/test_backend_account_indexes.py::test_postgres_concurrent_account_index_roundtrip \
 	tests/integration/test_affinity_invite_migration.py \
 	tests/integration/test_affinity_identity_migration.py \
 	tests/integration/test_retry_circuit_scheduled_purge.py \

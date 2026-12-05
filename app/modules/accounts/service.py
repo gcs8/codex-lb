@@ -179,10 +179,18 @@ class AccountsService:
         additional_usage_repo = cast(AdditionalUsageRepository | None, self._additional_usage_repo)
         if additional_usage_repo:
             additional_quota_routing_overrides = await self._repo.additional_quota_routing_policy_overrides()
-            windows = await additional_usage_repo.latest_dashboard_windows(visible_account_ids)
-            for quota_key, entries in windows.items():
-                primary_entries = entries["primary"]
-                secondary_entries = entries["secondary"]
+            quota_keys = await additional_usage_repo.list_quota_keys(account_ids=visible_account_ids)
+            for quota_key in quota_keys:
+                primary_entries = await additional_usage_repo.latest_by_account(
+                    quota_key,
+                    "primary",
+                    account_ids=visible_account_ids,
+                )
+                secondary_entries = await additional_usage_repo.latest_by_account(
+                    quota_key,
+                    "secondary",
+                    account_ids=visible_account_ids,
+                )
                 for account_id in (set(primary_entries) | set(secondary_entries)) & account_id_set:
                     primary_entry = primary_entries.get(account_id)
                     secondary_entry = secondary_entries.get(account_id)

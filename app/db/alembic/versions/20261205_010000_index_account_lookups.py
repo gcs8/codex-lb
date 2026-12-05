@@ -1,5 +1,7 @@
 """Index account lookups in operational and history tables."""
 
+from contextlib import nullcontext
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -17,10 +19,23 @@ _INDEXES = (
 
 
 def upgrade() -> None:
-    for name, table, columns in _INDEXES:
-        op.create_index(name, table, columns, if_not_exists=True)
+    bind = op.get_bind()
+    postgres = bind.dialect.name == "postgresql"
+    with op.get_context().autocommit_block() if postgres else nullcontext():
+        for name, table, columns in _INDEXES:
+            if postgres:
+                # An interrupted concurrent build can leave an invalid index of the same name.
+                invalid = bind.scalar(
+                    sa.text("SELECT NOT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)"),
+                    {"name": name},
+                )
+                if invalid:
+                    op.drop_index(name, table_name=table, if_exists=True, postgresql_concurrently=True)
+            op.create_index(name, table, columns, if_not_exists=True, postgresql_concurrently=postgres)
 
 
 def downgrade() -> None:
-    for name, table, _ in reversed(_INDEXES):
-        op.drop_index(name, table_name=table, if_exists=True)
+    postgres = op.get_bind().dialect.name == "postgresql"
+    with op.get_context().autocommit_block() if postgres else nullcontext():
+        for name, table, _ in reversed(_INDEXES):
+            op.drop_index(name, table_name=table, if_exists=True, postgresql_concurrently=postgres)

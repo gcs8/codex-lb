@@ -2101,6 +2101,8 @@ async def _refresh_reused_http_bridge_session_with_handoff(
     request_scope_id: str,
     reserve_handoff: bool,
 ) -> None:
+    if reserve_handoff:
+        _reserve_http_bridge_unanchored_handoff(session, request_scope_id=request_scope_id)
     try:
         await service._refresh_durable_http_bridge_session(session)
         _log_http_bridge_event(
@@ -3127,7 +3129,7 @@ async def _renew_durable_http_bridge_lease(
     service: _HTTPBridgeServiceProtocol,
     session: _HTTPBridgeSession,
 ) -> None:
-    """Renew outside the registry lock and apply the result to the same generation.
+    """Renew the durable lease; callers must hold ``service._http_bridge_lock``.
 
     Raises the retryable instance-mismatch error after evicting the local
     session when the renewal reveals the durable row is owned by another
@@ -3147,11 +3149,6 @@ async def _renew_durable_http_bridge_lease(
             )
         return
     current_instance = _service_get_settings().http_responses_session_bridge_instance_id
-    epoch = session.durable_owner_epoch
-    durable_id = session.durable_session_id
-    registered = service._http_bridge_sessions.get(session.key)
-    was_closed = session.closed
-    failure = None
     try:
         lookup = await service._durable_bridge.renew_live_session(
             session_id=session.durable_session_id,
@@ -3163,90 +3160,76 @@ async def _renew_durable_http_bridge_lease(
             latest_response_id=None,
         )
     except Exception as exc:
-        failure = exc
-        lookup = None
-    async with service._http_bridge_lock:
-        if (
-            session.durable_owner_epoch != epoch
-            or session.durable_session_id != durable_id
-            or service._http_bridge_sessions.get(session.key) is not registered
-            or session.closed != was_closed
-        ):
-            raise ProxyResponseError(
-                409,
-                openai_error(
-                    "bridge_instance_mismatch", "Bridge session changed during renewal", error_type="server_error"
-                ),
+        if account_neutral_recovery:
+            raise _fail_closed_http_bridge_recovery_lease(
+                service,
+                session,
+                detail="outcome=renew_error",
+            ) from exc
+        logger.warning("Failed to renew durable HTTP bridge session lease", exc_info=True)
+        return
+    if lookup is None:
+        if account_neutral_recovery:
+            raise _fail_closed_http_bridge_recovery_lease(
+                service,
+                session,
+                detail="outcome=durable_row_missing",
             )
-        if failure is not None:
-            if account_neutral_recovery:
-                raise _fail_closed_http_bridge_recovery_lease(
-                    service, session, detail="outcome=renew_error"
-                ) from failure
-            logger.warning("Failed to renew durable HTTP bridge session lease", exc_info=failure)
-            return
-        if lookup is None:
-            if account_neutral_recovery:
-                raise _fail_closed_http_bridge_recovery_lease(
-                    service,
-                    session,
-                    detail="outcome=durable_row_missing",
-                )
-            return
-        if lookup.owner_instance_id == current_instance and lookup.owner_epoch == session.durable_owner_epoch:
-            return
-        if (
-            lookup.owner_instance_id == current_instance
-            and lookup.owner_process_epoch == http_bridge_owner_process_epoch()
-            and lookup.owner_epoch > session.durable_owner_epoch
-            # A claim rewrites the row's account_id, so an advance that moved the
-            # row to another account is a real ownership change for this session,
-            # not a superseded creator: never adopt across it.
-            and lookup.account_id == session.account.id
-            and service._http_bridge_sessions.get(session.key) is session
-        ):
-            # THIS process advanced the epoch while this session still holds the
-            # registry slot for its key — a creator that was superseded mid claim,
-            # not a real ownership loss (issue #1695). Evicting here would 409 the
-            # session that legitimately owns the key, so adopt the epoch and keep
-            # renewing. The process-epoch check matters because two incarnations
-            # can share a configured instance ID across a graceful restart: the
-            # successor's claim must still fence the predecessor out. A DIFFERENT
-            # local session holding the slot also falls through: that one won, and
-            # this session must be evicted.
-            session.durable_owner_epoch = lookup.owner_epoch
-            return
-        # Fenced out: another instance/epoch owns the durable session. Never adopt
-        # the foreign epoch — evict the local session so its upstream websocket and
-        # account lease are released, and fail the request with the retryable
-        # instance-mismatch contract used by rejected claims.
-        detached = service._detach_http_bridge_session_locked(session.key, expected_session=session)
-        session.closed = True
-        service._schedule_http_bridge_session_closes([detached or session], reason="durable_fenced_out")
-        _log_http_bridge_event(
-            "fenced_out_evict",
-            session.key,
-            account_id=session.account.id,
-            model=session.request_model,
-            detail=(
-                f"owner_instance={lookup.owner_instance_id}, owner_epoch={lookup.owner_epoch}, "
-                f"current_instance={current_instance}, local_epoch={session.durable_owner_epoch}, "
-                "outcome=renew_fenced_out"
-            ),
-            cache_key_family=session.key.affinity_kind,
-            model_class=_extract_model_class(session.request_model) if session.request_model else None,
-            owner_check_applied=True,
-        )
-        if PROMETHEUS_AVAILABLE and bridge_instance_mismatch_total is not None:
-            bridge_instance_mismatch_total.labels(outcome="renew_fenced_out").inc()
-        raise ProxyResponseError(
-            409,
-            openai_error(
-                "bridge_instance_mismatch",
-                "HTTP bridge session is owned by a different instance; retry to reach the correct replica",
-                error_type="server_error",
-            ),
-        )
+        return
+    if lookup.owner_instance_id == current_instance and lookup.owner_epoch == session.durable_owner_epoch:
+        return
+    if (
+        lookup.owner_instance_id == current_instance
+        and lookup.owner_process_epoch == http_bridge_owner_process_epoch()
+        and lookup.owner_epoch > session.durable_owner_epoch
+        # A claim rewrites the row's account_id, so an advance that moved the
+        # row to another account is a real ownership change for this session,
+        # not a superseded creator: never adopt across it.
+        and lookup.account_id == session.account.id
+        and service._http_bridge_sessions.get(session.key) is session
+    ):
+        # THIS process advanced the epoch while this session still holds the
+        # registry slot for its key — a creator that was superseded mid claim,
+        # not a real ownership loss (issue #1695). Evicting here would 409 the
+        # session that legitimately owns the key, so adopt the epoch and keep
+        # renewing. The process-epoch check matters because two incarnations
+        # can share a configured instance ID across a graceful restart: the
+        # successor's claim must still fence the predecessor out. A DIFFERENT
+        # local session holding the slot also falls through: that one won, and
+        # this session must be evicted.
+        session.durable_owner_epoch = lookup.owner_epoch
+        return
+    # Fenced out: another instance/epoch owns the durable session. Never adopt
+    # the foreign epoch — evict the local session so its upstream websocket and
+    # account lease are released, and fail the request with the retryable
+    # instance-mismatch contract used by rejected claims.
+    detached = service._detach_http_bridge_session_locked(session.key, expected_session=session)
+    session.closed = True
+    service._schedule_http_bridge_session_closes([detached or session], reason="durable_fenced_out")
+    _log_http_bridge_event(
+        "fenced_out_evict",
+        session.key,
+        account_id=session.account.id,
+        model=session.request_model,
+        detail=(
+            f"owner_instance={lookup.owner_instance_id}, owner_epoch={lookup.owner_epoch}, "
+            f"current_instance={current_instance}, local_epoch={session.durable_owner_epoch}, "
+            "outcome=renew_fenced_out"
+        ),
+        cache_key_family=session.key.affinity_kind,
+        model_class=_extract_model_class(session.request_model) if session.request_model else None,
+        owner_check_applied=True,
+    )
+    if PROMETHEUS_AVAILABLE and bridge_instance_mismatch_total is not None:
+        bridge_instance_mismatch_total.labels(outcome="renew_fenced_out").inc()
+    raise ProxyResponseError(
+        409,
+        openai_error(
+            "bridge_instance_mismatch",
+            "HTTP bridge session is owned by a different instance; retry to reach the correct replica",
+            error_type="server_error",
+        ),
+    )
 
 
 async def _reconcile_durable_http_bridge_ownership(service: _HTTPBridgeServiceProtocol) -> int:
@@ -3742,10 +3725,8 @@ async def _http_bridge_owner_instance(
     key: _HTTPBridgeSessionKey,
     settings: Settings,
     ring_membership: RingMembershipService | None = None,
-    *,
-    ring_snapshot: tuple[str, tuple[str, ...]] | None = None,
 ) -> str | None:
-    instance_id, ring = ring_snapshot or await _active_http_bridge_instance_ring(settings, ring_membership)
+    instance_id, ring = await _active_http_bridge_instance_ring(settings, ring_membership)
     if len(ring) <= 1:
         return instance_id
     hash_input = f"{key.affinity_kind}:{key.affinity_key}:{key.api_key_id or ''}"

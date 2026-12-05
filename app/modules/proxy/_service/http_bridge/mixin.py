@@ -521,22 +521,7 @@ class _HTTPBridgeMixin(
                 ("local account-neutral recovery", session.account.id),
             )
 
-        generation = self._http_bridge_registry_generation
-        need_ring = False
-        ring_result = None
-        ring_failure = None
-        endpoint_for = None
-        owner_endpoint = None
         while True:
-            if need_ring:
-                try:
-                    ring_result = await _active_http_bridge_instance_ring(settings, self._ring_membership)
-                except Exception as exc:
-                    ring_failure = exc
-                need_ring = False
-            if endpoint_for is not None:
-                owner_endpoint = await self._ring_membership.resolve_endpoint(endpoint_for)
-            endpoint_resolved_for, endpoint_for = endpoint_for, None
             account_neutral_recovery = is_http_bridge_account_neutral_replay(
                 kind=key.affinity_kind,
                 key=key.affinity_key,
@@ -581,8 +566,6 @@ class _HTTPBridgeMixin(
                 or not fallback_on_preferred_account_unavailable
             )
             async with self._http_bridge_lock:
-                if self._http_bridge_registry_generation != generation:
-                    raise self._http_bridge_shutdown_error()
                 if (
                     incoming_turn_state is not None
                     and forwarded_affinity is None
@@ -749,10 +732,6 @@ class _HTTPBridgeMixin(
                         fork_key, forwarded_request, forwarded_original_request_unanchored
                     )
                     continue
-                owner_check_required = _http_bridge_owner_check_required(key, gateway_safe_mode=gateway_safe_mode)
-                local_reuse = reusable and _durable_bridge_lookup_allows_local_reuse(
-                    durable_lookup, current_instance=settings.http_responses_session_bridge_instance_id
-                )
                 if retained_handoff and not reusable:
                     existing, force_durable_takeover = self._recover_http_bridge_incompatible_admission_handoff(
                         key,
@@ -767,88 +746,22 @@ class _HTTPBridgeMixin(
                         require_preferred_account,
                         request_service_tier,
                     )
-                needs_owner = owner_check_required or key.affinity_kind == "prompt_cache"
-                if local_reuse:
-                    assert existing is not None
-                    existing.api_key = api_key
-                    existing.request_model = request_model
-                    existing.request_service_tier = request_service_tier
-                    existing.last_used_at = clock_for(self).monotonic()
-                    if original_request_unanchored:
-                        _reserve_http_bridge_unanchored_handoff(existing, request_scope_id=request_scope_id)
-                    break
-                if shutdown_state.is_bridge_drain_active() and not _http_bridge_can_recover_during_drain(
-                    key=key,
-                    headers=headers,
-                    previous_response_id=previous_response_id,
-                    durable_lookup=durable_lookup,
-                ):
-                    raise ProxyResponseError(
-                        503,
-                        openai_error(
-                            "bridge_drain_active",
-                            "HTTP bridge is draining — new sessions not accepted during shutdown",
-                            error_type="server_error",
-                        ),
-                    )
-                if needs_owner and ring_result is None and ring_failure is None:
-                    force_durable_takeover_after_detach |= force_durable_takeover
-                    need_ring = True
-                    continue
-                if needs_owner:
-                    owner_instance = _durable_bridge_lookup_active_owner(durable_lookup)
-                    hard_continuity_lookup = owner_check_required or bool(incoming_turn_state or previous_response_id)
-                    if key == locally_owned_fork_key:
-                        owner_instance = settings.http_responses_session_bridge_instance_id
-                    if ring_failure is not None:
-                        if hard_continuity_lookup:
-                            _record_continuity_fail_closed(
-                                surface="http_bridge",
-                                reason="owner_metadata_unavailable",
-                                previous_response_id=previous_response_id,
-                                session_id=incoming_turn_state or incoming_session_key,
-                                upstream_error_code="owner_lookup_failed"
-                                if owner_instance is None
-                                else "ring_lookup_failed",
-                            )
-                            raise ProxyResponseError(
-                                502, _http_bridge_owner_lookup_unavailable_error_envelope()
-                            ) from ring_failure
-                        if not _http_bridge_can_local_recover_without_ring(
-                            key=key,
-                            headers=headers,
-                            previous_response_id=previous_response_id,
-                            durable_lookup=durable_lookup,
-                        ):
-                            raise ring_failure
-                        current_instance = settings.http_responses_session_bridge_instance_id
-                        ring = (current_instance,)
-                        owner_instance = owner_instance or current_instance
-                    else:
-                        assert ring_result is not None
-                        current_instance, ring = ring_result
-                        if owner_instance is None:
-                            owner_instance = await _http_bridge_owner_instance(key, settings, ring_snapshot=ring_result)
-                    owner_mismatch = owner_instance is not None and owner_instance != current_instance
-                    use_remote_owner = owner_mismatch and (len(ring) > 1 or durable_lookup is not None)
-                    preserve_owner = (
-                        hard_continuity_lookup
-                        and not (previous_response_id is not None and allow_previous_response_recovery_rebind)
-                        and not allow_bootstrap_owner_rebind
-                    )
-                    if (
-                        use_remote_owner
-                        and preserve_owner
-                        and allow_forward_to_owner
-                        and not forwarded_request
-                        and self._ring_membership is not None
-                        and endpoint_resolved_for != owner_instance
-                    ):
-                        endpoint_for = owner_instance
-                        force_durable_takeover_after_detach |= force_durable_takeover
-                        continue
                 if reusable:
                     assert existing is not None
+                    current_instance = settings.http_responses_session_bridge_instance_id
+                    if _durable_bridge_lookup_allows_local_reuse(durable_lookup, current_instance=current_instance):
+                        existing.api_key = api_key
+                        existing.request_model = request_model
+                        existing.request_service_tier = request_service_tier
+                        existing.last_used_at = clock_for(self).monotonic()
+                        await _refresh_reused_http_bridge_session_with_handoff(
+                            self,
+                            existing,
+                            key=key,
+                            request_scope_id=request_scope_id,
+                            reserve_handoff=original_request_unanchored,
+                        )
+                        return existing
                     old_account_id = existing.account.id
                     detached = self._detach_http_bridge_session_locked(key, expected_session=existing)
                     if detached is not None:
@@ -877,13 +790,101 @@ class _HTTPBridgeMixin(
                             else:
                                 self._schedule_http_bridge_session_closes([detached], reason="registry_detach")
                     existing = None
+                if shutdown_state.is_bridge_drain_active() and not _http_bridge_can_recover_during_drain(
+                    key=key,
+                    headers=headers,
+                    previous_response_id=previous_response_id,
+                    durable_lookup=durable_lookup,
+                ):
+                    raise ProxyResponseError(
+                        503,
+                        openai_error(
+                            "bridge_drain_active",
+                            "HTTP bridge is draining — new sessions not accepted during shutdown",
+                            error_type="server_error",
+                        ),
+                    )
                 if shutdown_state.is_bridge_drain_active():
                     _record_bridge_drain_recovery_allowed()
-                if needs_owner:
-                    if use_remote_owner:
+                owner_check_required = _http_bridge_owner_check_required(
+                    key,
+                    gateway_safe_mode=gateway_safe_mode,
+                )
+                if owner_check_required or key.affinity_kind == "prompt_cache":
+                    owner_instance = _durable_bridge_lookup_active_owner(durable_lookup)
+                    hard_continuity_lookup = owner_check_required or bool(incoming_turn_state or previous_response_id)
+                    ring_lookup_failed = False
+                    if key == locally_owned_fork_key:
+                        owner_instance = settings.http_responses_session_bridge_instance_id
+                    if owner_instance is None:
+                        try:
+                            owner_instance = await _http_bridge_owner_instance(key, settings, self._ring_membership)
+                        except Exception as exc:
+                            ring_lookup_failed = True
+                            if hard_continuity_lookup:
+                                _record_continuity_fail_closed(
+                                    surface="http_bridge",
+                                    reason="owner_metadata_unavailable",
+                                    previous_response_id=previous_response_id,
+                                    session_id=incoming_turn_state or incoming_session_key,
+                                    upstream_error_code="owner_lookup_failed",
+                                )
+                                raise ProxyResponseError(
+                                    502,
+                                    _http_bridge_owner_lookup_unavailable_error_envelope(),
+                                ) from exc
+                            if _http_bridge_can_local_recover_without_ring(
+                                key=key,
+                                headers=headers,
+                                previous_response_id=previous_response_id,
+                                durable_lookup=durable_lookup,
+                            ):
+                                logger.warning(
+                                    "Bridge owner lookup failed; allowing local recovery path",
+                                    exc_info=True,
+                                )
+                                owner_instance = settings.http_responses_session_bridge_instance_id
+                            else:
+                                raise
+                    try:
+                        current_instance, ring = await _active_http_bridge_instance_ring(
+                            settings, self._ring_membership
+                        )
+                    except Exception as exc:
+                        if hard_continuity_lookup:
+                            _record_continuity_fail_closed(
+                                surface="http_bridge",
+                                reason="owner_metadata_unavailable",
+                                previous_response_id=previous_response_id,
+                                session_id=incoming_turn_state or incoming_session_key,
+                                upstream_error_code="ring_lookup_failed",
+                            )
+                            raise ProxyResponseError(
+                                502,
+                                _http_bridge_owner_lookup_unavailable_error_envelope(),
+                            ) from exc
+                        if ring_lookup_failed or _http_bridge_can_local_recover_without_ring(
+                            key=key,
+                            headers=headers,
+                            previous_response_id=previous_response_id,
+                            durable_lookup=durable_lookup,
+                        ):
+                            logger.warning(
+                                "Bridge ring lookup failed; falling back to local recovery ring", exc_info=True
+                            )
+                            current_instance = settings.http_responses_session_bridge_instance_id
+                            ring = (current_instance,)
+                        else:
+                            raise
+                    owner_mismatch = owner_instance is not None and owner_instance != current_instance
+                    if owner_mismatch and (len(ring) > 1 or durable_lookup is not None):
                         if PROMETHEUS_AVAILABLE and bridge_owner_mismatch_total is not None:
                             bridge_owner_mismatch_total.labels(strength=_http_bridge_key_strength(key)).inc()
-                        if preserve_owner:
+                        if (
+                            hard_continuity_lookup
+                            and not (previous_response_id is not None and allow_previous_response_recovery_rebind)
+                            and not allow_bootstrap_owner_rebind
+                        ):
                             _log_http_bridge_event(
                                 "owner_mismatch",
                                 key,
@@ -987,6 +988,7 @@ class _HTTPBridgeMixin(
                                         force_durable_takeover = True
                                 else:
                                     assert owner_instance is not None
+                                    owner_endpoint = await self._ring_membership.resolve_endpoint(owner_instance)
                                     if owner_endpoint is None:
                                         if _http_bridge_has_durable_recovery_anchor(
                                             previous_response_id=previous_response_id,
@@ -1190,6 +1192,7 @@ class _HTTPBridgeMixin(
                                     previous_session.request_model = request_model
                                     previous_session.request_service_tier = request_service_tier
                                     previous_session.last_used_at = clock_for(self).monotonic()
+                                    await self._refresh_durable_http_bridge_session(previous_session)
                                     _log_http_bridge_event(
                                         "reuse",
                                         key,
@@ -1338,7 +1341,6 @@ class _HTTPBridgeMixin(
                             )
                             self._http_bridge_inflight_sessions[key] = inflight_future
                             owns_creation = True
-            ring_result = ring_failure = None
             try:
                 for session_to_close in sessions_to_close_before_create:
                     await self._close_http_bridge_session_bounded(session_to_close, reason="registry_detach")
@@ -1356,7 +1358,6 @@ class _HTTPBridgeMixin(
                     request_model=request_model,
                 )
             if session_to_return_after_close is not None:
-                await self._refresh_durable_http_bridge_session(session_to_return_after_close)
                 return session_to_return_after_close
             if owner_forward is not None:
                 return owner_forward
@@ -1612,11 +1613,6 @@ class _HTTPBridgeMixin(
                 )
             return created_session
 
-        await _refresh_reused_http_bridge_session_with_handoff(
-            self, existing, key=key, request_scope_id=request_scope_id, reserve_handoff=original_request_unanchored
-        )
-        return existing
-
     async def mark_http_bridge_draining(self) -> bool:
         try:
             await self._durable_bridge.mark_instance_draining(
@@ -1626,6 +1622,42 @@ class _HTTPBridgeMixin(
             logger.warning("Failed to mark durable HTTP bridge sessions draining", exc_info=True)
             return False
         return True
+
+    def _prune_http_bridge_sessions_locked(self) -> list["_HTTPBridgeSession"]:
+        now = clock_for(self).monotonic()
+        stale_keys: list[_HTTPBridgeSessionKey] = []
+        for key, session in self._http_bridge_sessions.items():
+            if _http_bridge_session_has_admission_waiter(session):
+                continue
+            if session.handoff_in_progress:
+                continue
+            if session.closed:
+                stale_keys.append(key)
+                continue
+            if getattr(session, "unanchored_reservation_id", None) is not None:
+                continue
+            pending_count = self._http_bridge_pending_count_nowait(session, context="idle_prune")
+            if pending_count is None:
+                continue
+            if pending_count:
+                continue
+            if now - session.last_used_at < session.idle_ttl_seconds:
+                continue
+            stale_keys.append(key)
+        sessions_to_close: list[_HTTPBridgeSession] = []
+        for key in stale_keys:
+            session = self._detach_http_bridge_session_locked(key)
+            if session is not None:
+                _log_http_bridge_event(
+                    "evict_idle",
+                    key,
+                    account_id=session.account.id,
+                    model=session.request_model,
+                    cache_key_family=key.affinity_kind,
+                    model_class=_extract_model_class(session.request_model) if session.request_model else None,
+                )
+                sessions_to_close.append(session)
+        return sessions_to_close
 
     _close_http_bridge_session = _helpers_close_http_bridge_session
 
