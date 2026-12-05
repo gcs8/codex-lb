@@ -70,7 +70,7 @@ async def test_lifespan_wires_fresh_account_metrics_into_standalone_scrape_app(a
     from starlette.types import ASGIApp
 
     monkeypatch.setattr(get_settings(), "metrics_enabled", True)
-    monkeypatch.setenv("HOST", "192.0.2.17")
+    monkeypatch.setattr("app.core.metrics._bind_host", "192.0.2.17")
     apps: list[ASGIApp] = []
 
     class CapturedMetricsServer:
