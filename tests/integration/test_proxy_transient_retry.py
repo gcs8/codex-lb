@@ -29,6 +29,7 @@ from app.core.clients.proxy import ProxyResponseError
 from app.core.clock import RealScheduler
 from app.core.errors import openai_error
 from app.core.openai.models import CompactResponsePayload
+from app.core.resilience import loop_lag_monitor
 from app.core.usage.models import RateLimitPayload, UsagePayload, UsageWindow
 from app.core.utils.request_id import get_request_id
 from app.db.models import Account, AccountStatus, ApiKeyUsageReservation
@@ -528,11 +529,8 @@ async def test_stream_body_read_client_error_surfaces_without_replay(async_clien
             yield ""
         raise aiohttp.ServerDisconnectedError("Server disconnected")
 
-    async def fake_sleep(delay: float, result: None = None) -> None:
-        pass
-
     monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
-    monkeypatch.setattr(proxy_module.asyncio, "sleep", fake_sleep)
+    _record_retry_sleeps(monkeypatch)
 
     payload = {"model": "gpt-5.1", "instructions": "hi", "input": [], "stream": True}
     async with async_client.stream("POST", "/backend-api/codex/responses", json=payload) as resp:
@@ -649,12 +647,9 @@ async def test_stream_pinned_previsible_close_exhaustion_surfaces_stream_incompl
             yield ""
         return
 
-    async def fake_sleep(delay: float, result: None = None) -> None:
-        pass
-
     monkeypatch.setattr(proxy_module.ProxyService, "_resolve_websocket_previous_response_owner", fake_owner)
     monkeypatch.setattr(proxy_module, "core_stream_responses", fake_stream)
-    monkeypatch.setattr(proxy_module.asyncio, "sleep", fake_sleep)
+    _record_retry_sleeps(monkeypatch)
 
     payload = {
         "model": "gpt-5.1",
@@ -1082,7 +1077,7 @@ async def test_stream_code_less_429_retries_same_account_then_succeeds(async_cli
     await _import_account(async_client, "acc_stream_burst_b", "streamburstb@example.com")
 
     seen_account_ids: list[str | None] = []
-    slept = _record_burst_backoff_sleeps(monkeypatch)
+    slept = _record_retry_sleeps(monkeypatch)
 
     async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
         seen_account_ids.append(account_id)
@@ -1120,16 +1115,8 @@ async def test_stream_code_less_429_retries_same_account_then_succeeds(async_cli
         assert burst_account.status == AccountStatus.ACTIVE
 
 
-def _record_burst_backoff_sleeps(monkeypatch) -> list[float]:
-    """Intercept the bounded burst backoff through the scheduler seam it actually uses.
-
-    The wait runs through ``RealScheduler.sleep`` (``scheduler_for(proxy)``), so
-    patching that seam observes exactly the backoff schedule. Patching the
-    process-wide ``asyncio.sleep`` instead would also reach the lifespan
-    ``run_event_loop_lag_monitor`` task, whose ``asyncio.sleep(1.0)`` loop then
-    spins without yielding for the rest of the test and floods the recording.
-    The fake still yields once so the loop keeps turning.
-    """
+def _record_retry_sleeps(monkeypatch) -> list[float]:
+    """Record retry delays and yield once without changing process-wide asyncio.sleep."""
     slept: list[float] = []
     real_sleep = asyncio.sleep
 
@@ -1140,6 +1127,19 @@ def _record_burst_backoff_sleeps(monkeypatch) -> list[float]:
 
     monkeypatch.setattr(RealScheduler, "sleep", fake_sleep)
     return slept
+
+
+async def test_retry_sleep_leaves_lifespan_quiet_past_lag_sample_interval(async_client, monkeypatch):
+    gauge = MagicMock()
+    monkeypatch.setattr(loop_lag_monitor.prometheus_metrics, "event_loop_lag_seconds", gauge)
+    real_sleep = asyncio.sleep
+    slept = _record_retry_sleeps(monkeypatch)
+    assert asyncio.sleep is real_sleep
+
+    await RealScheduler().sleep(5.0)
+    await real_sleep(loop_lag_monitor._SAMPLE_INTERVAL_SECONDS)
+    assert slept == [5.0]
+    gauge.set.assert_not_called()
 
 
 _NATIVE_CODEX_HEADERS = {"originator": "codex_cli_rs"}
@@ -1153,7 +1153,7 @@ _BURST_OWNER_BOUND_PAYLOAD = {
 
 def _install_always_burst_upstream(monkeypatch, *, retry_after_seconds=None, retry_after_header=None):
     seen_account_ids: list[str | None] = []
-    slept = _record_burst_backoff_sleeps(monkeypatch)
+    slept = _record_retry_sleeps(monkeypatch)
 
     async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
         seen_account_ids.append(account_id)
@@ -1220,7 +1220,7 @@ async def test_native_codex_stream_code_less_429_retry_success_emits_no_capacity
     """The held-header wait must not leak a ``waiting_for_account_capacity`` keepalive into the stream."""
     await _import_account(async_client, "acc_stream_burst_native_ok", "streamburstnativeok@example.com")
     seen_account_ids: list[str | None] = []
-    slept = _record_burst_backoff_sleeps(monkeypatch)
+    slept = _record_retry_sleeps(monkeypatch)
 
     async def fake_stream(payload, headers, access_token, account_id, base_url=None, raise_for_status=False):
         seen_account_ids.append(account_id)
