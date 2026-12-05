@@ -9,7 +9,7 @@ metadata:
 spec:
   selector:
     matchLabels:
-      {{- include "codex-lb.selectorLabels" . | nindent 6 }}
+      {{- include "codex-lb.workloadSelectorLabels" . | nindent 6 }}
   {{- if .Values.pdb.minAvailable }}
   minAvailable: {{ .Values.pdb.minAvailable }}
   {{- else }}

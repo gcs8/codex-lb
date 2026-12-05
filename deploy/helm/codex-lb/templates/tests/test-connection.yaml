@@ -5,11 +5,20 @@ metadata:
   namespace: {{ .Release.Namespace | quote }}
   labels:
     {{- include "codex-lb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
   annotations:
     "helm.sh/hook": test
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- $pullSecrets := concat (.Values.global.imagePullSecrets | default list) (.Values.image.pullSecrets | default list) }}
+  {{- if $pullSecrets }}
+  imagePullSecrets:
+    {{- range $pullSecrets }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
   enableServiceLinks: false
   securityContext:
     runAsNonRoot: true
@@ -30,6 +39,13 @@ spec:
         capabilities:
           drop:
             - ALL
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
       command:
         - sh
         - -c

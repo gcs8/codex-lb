@@ -12,6 +12,7 @@ import yaml
 pytestmark = pytest.mark.unit
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_RENDER_KEY = "a" * 43 + "="
 _CHART_DIR = _REPO_ROOT / "deploy" / "helm" / "codex-lb"
 
 _DEFAULT_STARTUP_PROBE = {
@@ -46,6 +47,8 @@ def _render_container(*args: str) -> dict:
             "template",
             "codex-lb",
             str(_CHART_DIR),
+            "--set-string",
+            f"auth.encryptionKey={_RENDER_KEY}",
             "--show-only",
             "templates/deployment.yaml",
             *args,

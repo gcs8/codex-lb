@@ -9,7 +9,7 @@ metadata:
   annotations:
     "helm.sh/hook": {{ include "codex-lb.migrationHookPhases" . | quote }}
     "helm.sh/hook-weight": "-5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-failed
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
     {{- with .Values.commonAnnotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -54,13 +54,20 @@ spec:
             capabilities:
               drop:
                 - ALL
+          env:
+            - name: PGHOST
+              value: {{ include "postgresql.v1.primary.fullname" .Subcharts.postgresql | quote }}
+            - name: PGUSER
+              value: {{ .Values.postgresql.auth.username | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgresql.auth.database | quote }}
           command:
             - sh
             - -c
             - |
               echo "Waiting for PostgreSQL to be ready (timeout: 60s)..."
               i=0
-              until pg_isready -h {{ printf "%s-postgresql" .Release.Name | quote }} -p 5432 -U {{ .Values.postgresql.auth.username | quote }} -d {{ .Values.postgresql.auth.database | quote }}; do
+              until pg_isready; do
                 i=$((i + 1))
                 if [ $i -ge 30 ]; then
                   echo "ERROR: PostgreSQL not ready after 60s"
@@ -85,16 +92,11 @@ spec:
             - app.db.migrate
             - upgrade
           env:
-            {{- if or .Values.externalSecrets.enabled .Values.auth.existingSecret .Values.externalDatabase.existingSecret }}
             - name: CODEX_LB_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "codex-lb.databaseUrlSecretName" . }}
+                  name: {{ include "codex-lb.migrationDatabaseUrlSecretName" . }}
                   key: {{ .Values.auth.secretKeys.databaseUrl }}
-            {{- else }}
-            - name: CODEX_LB_DATABASE_URL
-              value: {{ include "codex-lb.databaseUrl" . | quote }}
-            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -114,7 +116,7 @@ spec:
             items:
               - key: {{ .Values.auth.secretKeys.encryptionKey }}
                 path: encryption.key
-            defaultMode: 0444
+            defaultMode: 0400
         - name: tmp
           emptyDir: {}
 {{- end }}

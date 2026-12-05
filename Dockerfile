@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.14
 FROM ghcr.io/astral-sh/uv:0.12.19 AS uv-bin
 
 FROM rust:1.96.0-slim-bookworm AS native-egress-build
@@ -59,7 +59,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python -m pip uninstall -y pip setuptools wheel || true \
-    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13 \
+    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.* \
     && rm -rf /usr/local/lib/python*/site-packages/pip* \
         /usr/local/lib/python*/site-packages/setuptools* \
         /usr/local/lib/python*/site-packages/wheel*
@@ -70,14 +70,15 @@ RUN adduser --disabled-password --gecos "" app \
 
 COPY --from=python-build /opt/venv /opt/venv
 COPY --from=native-egress-build /tmp/codex-lb-native-egress /usr/local/bin/codex-lb-native-egress
-COPY --chown=app:app app app
-COPY --chown=app:app config config
-COPY --chown=app:app scripts scripts
-COPY --chown=app:app --from=frontend-build /app/app/static app/static
+COPY app app
+COPY config config
+COPY scripts/docker-entrypoint.sh scripts/docker-entrypoint.sh
+COPY --from=frontend-build /app/app/static app/static
 
 # The runtime image copies source files instead of installing the project, so
 # recreate the console-script entry point that pyproject would normally install.
-RUN chmod +x /app/scripts/docker-entrypoint.sh \
+RUN chmod -R a+rX,go-w /app/app /app/config /app/scripts/docker-entrypoint.sh \
+    && chmod +x /app/scripts/docker-entrypoint.sh \
     && chmod +x /usr/local/bin/codex-lb-native-egress \
     && printf '%s\n' '#!/bin/sh' 'exec python -m app.cli "$@"' > /usr/local/bin/codex-lb \
     && chmod +x /usr/local/bin/codex-lb

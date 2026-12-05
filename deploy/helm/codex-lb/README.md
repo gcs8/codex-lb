@@ -25,6 +25,14 @@ The same chart should work on Docker Desktop, kind, EKS, GKE, OKE, and other Kub
 
 This is a project support policy. Cloud providers may keep older versions available for some time, but the chart and CI no longer optimize for pre-`1.32` clusters.
 
+For a fresh chart-managed Secret, generate a Fernet key once and store it in a protected file outside the chart and repository. Pass that same file on each render. A connected upgrade can also recover the key from the current release Secret. For an existing database, use its original key. GitOps deployments can instead reference `auth.existingSecret` or enable `externalSecrets.enabled`.
+
+```bash
+key_dir="${XDG_CONFIG_HOME:-$HOME/.config}/codex-lb"
+mkdir -p "$key_dir"
+(umask 077; set -C; python3 -c 'import base64, os, sys; sys.stdout.buffer.write(base64.urlsafe_b64encode(os.urandom(32)))' > "$key_dir/encryption.key")
+```
+
 ## Install Modes
 
 ### 1. Bundled
@@ -42,6 +50,7 @@ Example:
 
 ```bash
 helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   --set postgresql.auth.password=change-me \
   --set config.databaseMigrateOnStartup=true \
   --set migration.schemaGate.enabled=false
@@ -53,6 +62,7 @@ helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
 ```bash
 helm dependency build deploy/helm/codex-lb/
 helm upgrade --install codex-lb deploy/helm/codex-lb/ \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   -f deploy/helm/codex-lb/values-bundled.yaml \
   --set postgresql.auth.password=change-me
 ```
@@ -67,7 +77,7 @@ Key properties:
 
 - `postgresql.enabled=false`
 - direct DB URL or DB secret is available at install time
-- migration Job runs `pre-install,pre-upgrade`
+- migration runs before installation when the application Secret already exists, after installation for a chart-managed Secret, and before upgrades
 - application pods still keep the schema gate initContainer enabled
 
 Supported DB wiring:
@@ -81,6 +91,7 @@ Example using a direct URL:
 
 ```bash
 helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   --set postgresql.enabled=false \
   --set externalDatabase.url='postgresql+asyncpg://user:pass@db.example.com:5432/codexlb'
 ```
@@ -99,6 +110,7 @@ helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
 
 ```bash
 helm upgrade --install codex-lb deploy/helm/codex-lb/ \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   -f deploy/helm/codex-lb/values-external-db.yaml \
   --set externalDatabase.url='postgresql+asyncpg://user:pass@db.example.com:5432/codexlb'
 ```
@@ -168,6 +180,7 @@ Bundled PostgreSQL:
 
 ```bash
 helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   --set postgresql.auth.password=local-dev-password \
   --set config.databaseMigrateOnStartup=true \
   --set migration.schemaGate.enabled=false
@@ -177,6 +190,7 @@ helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
 
 ```bash
 helm install codex-lb oci://ghcr.io/soju06/charts/codex-lb \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   --set postgresql.enabled=false \
   --set externalDatabase.url='postgresql+asyncpg://user:pass@db.example.com:5432/codexlb'
 ```
@@ -188,6 +202,7 @@ If you need to customize the chart itself, clone the repo and install from path:
 ```bash
 helm dependency build deploy/helm/codex-lb/
 helm upgrade --install codex-lb deploy/helm/codex-lb/ \
+  --set-file auth.encryptionKey="$key_dir/encryption.key" \
   -f deploy/helm/codex-lb/values-bundled.yaml \
   --set postgresql.auth.password=local-dev-password
 ```

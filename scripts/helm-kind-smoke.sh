@@ -94,6 +94,7 @@ install_bundled() {
     --namespace "${namespace}" \
     --create-namespace \
     -f "${CHART_DIR}/values-bundled.yaml" \
+    --set-string "auth.encryptionKey=$(printf %032d 0 | base64)" \
     --set image.registry="${IMAGE_REGISTRY}" \
     --set image.repository="${IMAGE_REPOSITORY}" \
     --set image.tag="${IMAGE_TAG}" \

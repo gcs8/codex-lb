@@ -30,6 +30,9 @@ spec:
       nodeSelector:
         {{- . | nindent 8 }}
       {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
       containers:
         - name: db-init
           image: {{ printf "%s/bitnami/postgresql:16" (.Values.global.imageRegistry | default "docker.io") }}
@@ -41,65 +44,61 @@ spec:
           command: ["sh", "-ec"]
           args:
             - |
-              PGPASSWORD="$ADMIN_PASSWORD" psql \
-                -h "$DB_HOST" -p "$DB_PORT" -U "$ADMIN_USER" -d postgres <<'SQL'
-              {{- range .Values.dbInit.databases }}
-              {{- $dbTag := printf "db_%s" ((printf "%s" .name) | sha256sum | trunc 12) }}
-              {{- $userTag := printf "user_%s" ((printf "%s" .user) | sha256sum | trunc 12) }}
-              {{- $passTag := printf "pass_%s" ((printf "%s" .password) | sha256sum | trunc 12) }}
-              DO $$ BEGIN
-                IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = ${{ $userTag }}${{ .user }}${{ $userTag }}$) THEN
-                  EXECUTE format(
-                    'CREATE ROLE %I WITH LOGIN PASSWORD %L',
-                    ${{ $userTag }}${{ .user }}${{ $userTag }}$,
-                    ${{ $passTag }}${{ .password }}${{ $passTag }}$
-                  );
-                END IF;
-              END $$;
-              SELECT format(
-                'CREATE DATABASE %I OWNER %I',
-                ${{ $dbTag }}${{ .name }}${{ $dbTag }}$,
-                ${{ $userTag }}${{ .user }}${{ $userTag }}$
-              )
-              WHERE NOT EXISTS (
-                SELECT FROM pg_database WHERE datname = ${{ $dbTag }}${{ .name }}${{ $dbTag }}$
-              )\gexec
-              SELECT format(
-                'GRANT ALL PRIVILEGES ON DATABASE %I TO %I',
-                ${{ $dbTag }}${{ .name }}${{ $dbTag }}$,
-                ${{ $userTag }}${{ .user }}${{ $userTag }}$
-              )\gexec
-              \connect "{{ .name | replace "\"" "\"\"" }}"
-              SELECT format(
-                'GRANT ALL ON SCHEMA public TO %I',
-                ${{ $userTag }}${{ .user }}${{ $userTag }}$
-              )\gexec
-              SELECT format(
-                'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO %I',
-                ${{ $userTag }}${{ .user }}${{ $userTag }}$
-              )\gexec
-              SELECT format(
-                'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO %I',
-                ${{ $userTag }}${{ .user }}${{ $userTag }}$
-              )\gexec
-              \connect postgres
-              {{- end }}
+              initialize_database() {
+                db_name="$1"
+                export ROLE_PASSWORD="$3"
+                psql -X -v ON_ERROR_STOP=1 -v db_name="$db_name" -v role_name="$2" -d postgres <<'SQL'
+              \getenv role_password ROLE_PASSWORD
+              SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'role_name', :'role_password')
+                WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'role_name')\gexec
+              SELECT format('CREATE DATABASE %I OWNER %I', :'db_name', :'role_name')
+                WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db_name')\gexec
+              GRANT ALL PRIVILEGES ON DATABASE :"db_name" TO :"role_name";
               SQL
+                psql -X -v ON_ERROR_STOP=1 -v role_name="$2" -d "$db_name" <<'SQL'
+              GRANT ALL ON SCHEMA public TO :"role_name";
+              ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO :"role_name";
+              ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO :"role_name";
+              SQL
+              }
+              {{- range $i, $_ := .Values.dbInit.databases }}
+              initialize_database "$DB_NAME_{{ $i }}" "$DB_USER_{{ $i }}" "$DB_PASSWORD_{{ $i }}"
+              {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           env:
-            - name: DB_HOST
+            - name: PGHOST
               value: {{ .Values.dbInit.host | quote }}
-            - name: DB_PORT
+            - name: PGPORT
               value: {{ .Values.dbInit.port | default "5432" | quote }}
-            - name: ADMIN_USER
+            - name: PGUSER
               value: {{ .Values.dbInit.adminUser | quote }}
-            - name: ADMIN_PASSWORD
-              {{- if .Values.dbInit.adminPasswordSecret }}
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.dbInit.adminPasswordSecret.name }}
-                  key: {{ .Values.dbInit.adminPasswordSecret.key }}
-              {{- else }}
-              value: {{ .Values.dbInit.adminPassword | quote }}
-              {{- end }}
+                  {{- if .Values.dbInit.adminPasswordSecret }}
+                  name: {{ .Values.dbInit.adminPasswordSecret.name | quote }}
+                  key: {{ .Values.dbInit.adminPasswordSecret.key | quote }}
+                  {{- else }}
+                  name: {{ include "codex-lb.dbInitSecretName" . }}
+                  key: admin-password
+                  {{- end }}
+            {{- range $i, $db := .Values.dbInit.databases }}
+            {{- range $id := list $db.name $db.user }}
+            {{- if not (and (kindIs "string" $id) (le (len $id) 63) (regexMatch "^[A-Za-z_][A-Za-z0-9_-]*$" $id)) }}
+            {{- fail "dbInit.databases requires a database identifier of at most 63 characters for each name and user (letters, digits, underscores and hyphens, starting with a letter or underscore)." }}
+            {{- end }}
+            {{- end }}
+            - name: DB_NAME_{{ $i }}
+              value: {{ $db.name | quote }}
+            - name: DB_USER_{{ $i }}
+              value: {{ $db.user | quote }}
+            - name: DB_PASSWORD_{{ $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "codex-lb.dbInitSecretName" $ }}
+                  key: password-{{ $i }}
+            {{- end }}
   backoffLimit: 3
 {{- end }}
