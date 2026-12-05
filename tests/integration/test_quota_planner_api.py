@@ -1543,7 +1543,12 @@ async def test_warmup_probe_requires_an_account_route_decision(monkeypatch, db_s
     monkeypatch.setattr(warmup, "stream_responses", stream)
     async with SessionLocal() as session:
         service = QuotaWarmupService(session)
-        account = Account(id="bound", access_token_encrypted=TokenEncryptor().encrypt("access"))
+        account = Account(
+            id="bound",
+            access_token_encrypted=TokenEncryptor().encrypt("access"),
+            last_refresh=utcnow(),
+            status=AccountStatus.ACTIVE,
+        )
         probe = service._send_warmup_probe(account=account, model="model", request_id="warmup")
         if mode == "unavailable":
             with pytest.raises(UpstreamProxyRouteError):
