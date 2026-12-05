@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { getDashboardOverview } from "@/features/dashboard/api";
 import { DEFAULT_OVERVIEW_TIMEFRAME } from "@/features/dashboard/schemas";
 import { getServiceReadiness } from "@/features/health/api";
@@ -91,6 +92,7 @@ function getRoutingLabel(
 
 export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
   const { t } = useTranslation();
+  const canReadAccounts = usePermission("accounts:read");
   const footerRef = useRef<HTMLElement>(null);
   const readinessQuery = useQuery({
     queryKey: ["health", "ready"],
@@ -105,6 +107,7 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
     refetchInterval: STATUS_REFRESH_INTERVAL_MS,
     refetchIntervalInBackground: false,
     select: (data) => data.lastSyncAt,
+    enabled: canReadAccounts,
   });
 
   const { data: settings } = useQuery({
@@ -193,16 +196,18 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
             <span className="font-medium">{t("statusBar.serviceReady")}</span>{" "}
             <span>{serviceStatusLabel}</span>
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${
-                isUsageSynced ? "bg-emerald-500" : "bg-amber-500"
-              }`}
-            />
-            <span className="font-medium">{t("statusBar.usageSynced")}</span>{" "}
-            <span>{usageStatusLabel}</span> · {lastSync.time}
-          </span>
+          {canReadAccounts ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isUsageSynced ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+              />
+              <span className="font-medium">{t("statusBar.usageSynced")}</span>{" "}
+              <span>{usageStatusLabel}</span> · {lastSync.time}
+            </span>
+          ) : null}
           <span className="inline-flex items-center gap-1.5">
             <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
             <span className="font-medium">{t("statusBar.routing")}</span> {routingLabel}

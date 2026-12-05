@@ -31,7 +31,9 @@ import { ModelMultiSelect } from "@/features/api-keys/components/model-multi-sel
 import { ReasoningEffortsMultiSelect } from "@/features/api-keys/components/reasoning-efforts-multi-select";
 import { ResetCreditPermissionToggle } from "./reset-credit-permission-toggle";
 import { UsageSectionsMultiSelect } from "@/features/api-keys/components/usage-sections-multi-select";
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { ModelSourceMultiSelect } from "@/features/model-sources/components/model-source-multi-select";
+import { parseUsageSections } from "@/features/api-keys/schemas";
 import type {
   ApiKey,
   ApiKeyUpdateRequest,
@@ -88,7 +90,7 @@ function hasSelectionChange(initialIds: string[], nextIds: string[]): boolean {
   }
 
   const initialIdSet = new Set(initialIds);
-  return nextIds.some((accountId) => !initialIdSet.has(accountId));
+  return nextIds.some((id) => !initialIdSet.has(id));
 }
 
 type ApiKeyEditDraft = {
@@ -99,7 +101,7 @@ type ApiKeyEditDraft = {
   clearAccountScope: boolean;
   clearSourceScope: boolean;
   allowResetCreditRedeem: boolean;
-  usageSections: string;
+  usageSections: string | null;
   limitRules: LimitRuleCreate[];
   expiresAt: Date | null;
   applyToCodexModel: boolean;
@@ -119,7 +121,7 @@ function createApiKeyEditDraft(apiKey: ApiKey): ApiKeyEditDraft {
     clearAccountScope: false,
     clearSourceScope: false,
     allowResetCreditRedeem: apiKey.allowResetCreditRedeem,
-    usageSections: apiKey.usageSections,
+    usageSections: null,
     limitRules: limitsToCreateRules(apiKey),
     expiresAt: parseDate(apiKey.expiresAt),
     applyToCodexModel: apiKey.applyToCodexModel,
@@ -140,6 +142,7 @@ function apiKeyEditDraftReducer(
 
 function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps) {
   const { t } = useTranslation();
+  const canReadModelSources = usePermission("ops:write");
   const formSchema = z.object({
     name: z.string().min(1, t("apiKeys.validation.nameRequired")),
     isActive: z.boolean(),
@@ -184,10 +187,15 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
       trafficClass: draft.trafficClass,
       transportPolicyOverride: draft.transportPolicyOverride,
       allowResetCreditRedeem: draft.allowResetCreditRedeem,
-      usageSections: draft.usageSections,
       expiresAt: draft.expiresAt?.toISOString() ?? null,
       isActive: values.isActive,
     };
+    if (
+      draft.usageSections !== null &&
+      hasSelectionChange(parseUsageSections(apiKey.usageSections), parseUsageSections(draft.usageSections))
+    ) {
+      payload.usageSections = draft.usageSections;
+    }
     if (shouldSubmitAssignedAccountIds) {
       payload.assignedAccountIds = draft.selectedAccountIds;
     }
@@ -267,36 +275,38 @@ function ApiKeyEditForm({ apiKey, busy, onSubmit, onClose }: ApiKeyEditFormProps
               ) : null}
             </div>
 
-            <div className="space-y-1">
-              <div className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</div>
-              <ModelSourceMultiSelect
-                value={draft.selectedSourceIds}
-                onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
-              />
-              {apiKey.sourceAssignmentScopeEnabled &&
-              apiKey.assignedSourceIds.length === 0 &&
-              draft.selectedSourceIds.length === 0 ? (
-                <div className="space-y-1 rounded-md border border-destructive/50 p-2 text-xs">
-                  <p className="text-muted-foreground">
-                    {t("apiKeys.form.missingSourceRestriction")}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Checkbox
-                      id="edit-api-key-clear-source-scope"
-                      checked={draft.clearSourceScope}
-                      onCheckedChange={(checked) => updateDraft({ clearSourceScope: checked === true })}
-                    />
-                    <label htmlFor="edit-api-key-clear-source-scope" className="cursor-pointer">
-                      {t("apiKeys.form.removeSourceRestriction")}
-                    </label>
+            {canReadModelSources ? (
+              <div className="space-y-1">
+                <div className="text-sm font-medium">{t("apiKeys.form.assignedModelSources")}</div>
+                <ModelSourceMultiSelect
+                  value={draft.selectedSourceIds}
+                  onChange={(selectedSourceIds) => updateDraft({ selectedSourceIds })}
+                />
+                {apiKey.sourceAssignmentScopeEnabled &&
+                apiKey.assignedSourceIds.length === 0 &&
+                draft.selectedSourceIds.length === 0 ? (
+                  <div className="space-y-1 rounded-md border border-destructive/50 p-2 text-xs">
+                    <p className="text-muted-foreground">
+                      {t("apiKeys.form.missingSourceRestriction")}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="edit-api-key-clear-source-scope"
+                        checked={draft.clearSourceScope}
+                        onCheckedChange={(checked) => updateDraft({ clearSourceScope: checked === true })}
+                      />
+                      <label htmlFor="edit-api-key-clear-source-scope" className="cursor-pointer">
+                        {t("apiKeys.form.removeSourceRestriction")}
+                      </label>
+                    </div>
                   </div>
-                </div>
-              ) : null}
-            </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="space-y-1">
               <div className="text-sm font-medium">{t("apiKeys.form.usageSections")}</div>
-              <UsageSectionsMultiSelect value={draft.usageSections} onChange={(usageSections) => updateDraft({ usageSections })} />
+              <UsageSectionsMultiSelect value={draft.usageSections ?? apiKey.usageSections} onChange={(usageSections) => updateDraft({ usageSections })} />
             </div>
 
             <div>

@@ -5,8 +5,9 @@ import { HttpResponse, http } from "msw";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useAuthStore } from "@/features/auth/hooks/use-auth";
 import type { LimitRuleCreate } from "@/features/api-keys/schemas";
-import { createAccountSummary, createApiKey } from "@/test/mocks/factories";
+import { ADMIN_PERMISSIONS, createAccountSummary, createApiKey } from "@/test/mocks/factories";
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
@@ -14,7 +15,9 @@ import { ApiKeyEditDialog } from "./api-key-edit-dialog";
 import { hasLimitRuleChanges } from "./limit-rules-utils";
 
 describe("ApiKeyEditDialog", () => {
-  beforeEach(() => { useAuthStore.setState({ permissions: ["accounts:read:all"] }); });
+  beforeEach(() => {
+    useAuthStore.setState({ permissions: ADMIN_PERMISSIONS });
+  });
 
   it("loads and revokes the persisted redemption permission", async () => {
     const user = userEvent.setup();
@@ -87,9 +90,33 @@ describe("ApiKeyEditDialog", () => {
 
     const payload = onSubmit.mock.calls[0][0];
     expect(payload.name).toBe("Renamed key");
+    expect(payload).not.toHaveProperty("usageSections");
     expect(payload.applyToCodexModel).toBe(false);
     expect("assignedAccountIds" in payload).toBe(false);
     expect("limits" in payload).toBe(false);
+  });
+
+  it.each([false, true])("preserves additional usage sections (revert toggle: %s)", async (revert) => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const apiKey = createApiKey({ usageSections: "upstream_limits,fleet,lb_summary" });
+    renderWithProviders(
+      <ApiKeyEditDialog open busy={false} apiKey={apiKey} onOpenChange={vi.fn()} onSubmit={onSubmit} />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Upstream limits/i }));
+    const option = screen.getByRole("menuitemcheckbox", { name: "Upstream limits" });
+    await user.click(option);
+    if (revert) await user.click(option);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    if (revert) {
+      expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("usageSections");
+    } else {
+      expect(onSubmit.mock.calls[0][0].usageSections).toBe("fleet,lb_summary");
+    }
   });
 
   it("omits limits from payload when only isActive changes", async () => {

@@ -15,9 +15,7 @@ import {
 import { server } from "@/test/mocks/server";
 import { renderWithProviders } from "@/test/utils";
 
-// Reads the backend answers with 403 `permission_required` for principals
-// without the coarse `write` alias (the built-in guest). The guest UI must
-// never issue them.
+// Resource reads outside the built-in guest grants.
 const RESTRICTED_PATHS = [
   "/api/api-keys/",
   "/api/api-keys",
@@ -25,6 +23,9 @@ const RESTRICTED_PATHS = [
   "/api/settings/runtime/connect-address",
   "/api/sticky-sessions",
   "/api/oauth/status",
+  "/api/firewall/ips",
+  "/api/model-sources/",
+  "/api/settings/telemetry",
 ];
 
 const guestSession = createDashboardAuthSession({
@@ -69,7 +70,7 @@ function requestLogUrls(urls: URL[]): URL[] {
 }
 
 function restrictedRequests(paths: string[]): string[] {
-  return paths.filter((path) => RESTRICTED_PATHS.includes(path) || path.startsWith("/api/api-keys/"));
+  return paths.filter((path) => RESTRICTED_PATHS.includes(path) || path.startsWith("/api/api-keys/") || path.endsWith("/usage-reset-credits"));
 }
 
 function useGuestSession() {
@@ -131,8 +132,7 @@ describe("guest restricted surfaces integration", () => {
       ),
     ).toBeInTheDocument();
     // Advanced is expanded via the deep link; allowed self-fetching sections still load.
-    await waitFor(() => expect(paths).toContain("/api/firewall/ips"));
-    await waitFor(() => expect(paths).toContain("/api/model-sources/"));
+    await waitFor(() => expect(paths).toContain("/api/quota-planner/settings"));
 
     expect(screen.queryByRole("button", { name: "Create key" })).not.toBeInTheDocument();
     expect(screen.queryByText("API Keys")).not.toBeInTheDocument();
@@ -150,7 +150,7 @@ describe("guest restricted surfaces integration", () => {
 
     expect(await screen.findByRole("heading", { name: "Accounts" })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "p***@example.com" })).toBeInTheDocument();
-    await waitFor(() => expect(paths).toContain("/api/accounts/acc_primary/usage-reset-credits"));
+    await waitFor(() => expect(paths).toContain("/api/accounts/acc_primary/trends"));
 
     expect(screen.getAllByText(/Personal \/ unknown workspace/).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "Need help?" })).not.toBeInTheDocument();
@@ -262,7 +262,7 @@ describe("guest restricted surfaces integration", () => {
     settingsRender.queryClient.setQueryData(["settings", "upstream-proxy"], cached);
 
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    await waitFor(() => expect(paths).toContain("/api/firewall/ips"));
+    await waitFor(() => expect(paths).toContain("/api/quota-planner/settings"));
     expect(settingsRender.queryClient.getQueryData(["settings", "upstream-proxy"])).toEqual(cached);
     expect(screen.queryByText("Upstream proxy routing")).not.toBeInTheDocument();
     expect(screen.queryByText("Primary proxy")).not.toBeInTheDocument();
@@ -274,7 +274,7 @@ describe("guest restricted surfaces integration", () => {
     accountsRender.queryClient.setQueryData(["settings", "upstream-proxy"], cached);
 
     expect(await screen.findByRole("heading", { name: "p***@example.com" })).toBeInTheDocument();
-    await waitFor(() => expect(paths).toContain("/api/accounts/acc_primary/usage-reset-credits"));
+    await waitFor(() => expect(paths).toContain("/api/accounts/acc_primary/trends"));
     expect(accountsRender.queryClient.getQueryData(["settings", "upstream-proxy"])).toEqual(cached);
     expect(screen.queryByText("Proxy binding")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Account proxy pool" })).not.toBeInTheDocument();

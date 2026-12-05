@@ -8,3 +8,15 @@ Account-bearing dashboard reads MUST require accounts:read. Live reset-credit re
 
 - **WHEN** an account reader without key inventory access reads usage
 - **THEN** the response excludes key identities and rejects key filters
+
+#### Scenario: Dashboard requests follow resource grants
+
+- **WHEN** a session navigates to Reports or Automations
+- **THEN** the dashboard MUST offer and load Reports only with accounts:read and Automations only with ops:write
+- **AND** it MUST mount and fetch the firewall inventory only with security:write and model-source and telemetry settings only with ops:write
+- **AND** a session without accounts:read MUST reach the dashboard fallback without fetching account inventory or activity
+
+#### Scenario: Editing a key preserves usage sections
+
+- **WHEN** an existing API key is edited in the dashboard
+- **THEN** the update MUST omit unchanged usage sections and preserve sections outside the selector when the selection changes

@@ -10,7 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import { usePermission } from "@/features/auth/hooks/use-auth";
 import { TelemetryPayloadPreview } from "@/features/settings/components/telemetry-payload-preview";
 import { useTelemetryConsent } from "@/features/settings/hooks/use-settings";
 
@@ -20,18 +20,16 @@ const TELEMETRY_DOCS_URL = "https://soju06.github.io/codex-lb/telemetry/";
 
 export function TelemetryConsentDialog() {
   const { t } = useTranslation();
-  const canWrite = useAuthStore((state) => state.canWrite);
+  const canWriteOps = usePermission("ops:write");
   const [dismissed, setDismissed] = useState(false);
-  // Read-only guests can never act on the dialog, so skip the preview
-  // aggregation request entirely instead of fetching and discarding it.
-  const { telemetryConsentQuery, updateTelemetryConsentMutation } = useTelemetryConsent({ enabled: canWrite });
+  const { telemetryConsentQuery, updateTelemetryConsentMutation } = useTelemetryConsent({ enabled: canWriteOps });
 
   const consent = telemetryConsentQuery.data;
   // The dialog exists to show the exact payload before the first send, so it
   // is skipped when the backend attached no preview envelope.
   const preview = consent?.preview ?? null;
   const open =
-    canWrite &&
+    canWriteOps &&
     !dismissed &&
     consent !== undefined &&
     consent.state === "undecided" &&

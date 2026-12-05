@@ -63,14 +63,11 @@ export function SettingsPage() {
   const advancedScrollToId = location.hash.replace(/^#/, "") || undefined;
   const { settingsQuery, updateSettingsMutation } = useSettings();
   const [initialRetryError, setInitialRetryError] = useState<string | null>(null);
-  const { accountsQuery } = useAccounts();
+  const canReadAccounts = usePermission("accounts:read");
+  const { accountsQuery } = useAccounts(canReadAccounts);
   const authMode = useAuthStore((state) => state.authMode);
   const canWrite = useAuthStore((state) => state.canWrite);
-  // Security-bearing controls (API-key auth policy, firewall, proxy endpoints)
-  // need `security:write`; an Operator sees them read-only instead of a 403.
   const canWriteSecurity = usePermission("security:write");
-  // The probe spends account quota, so it mirrors its backend `ops:write` gate
-  // rather than the coarse write alias.
   const canWriteOps = usePermission("ops:write");
   // A fully signed-in account without `write` (a Viewer) still owns its password and two-factor.
   // Any signed-in account reaches its own password/two-factor controls: a
@@ -202,7 +199,7 @@ export function SettingsPage() {
               />
             ) : null}
 
-            <TelemetrySettings disabled={controlsDisabled} />
+            {canWriteOps ? <TelemetrySettings disabled={busy} /> : null}
 
             <AdvancedSettingsGroup
               key={expandAdvanced ? `open:${advancedScrollToId ?? ""}` : "closed"}
@@ -236,7 +233,7 @@ export function SettingsPage() {
                    ...ROUTING_OVERLOAD_PROVENANCE_KEYS.map((name) => settings.provenance?.[name]?.source ?? ""),
                 ].join(":")}
                 settings={settings}
-                accounts={accountsQuery.data ?? []}
+                accounts={canReadAccounts ? accountsQuery.data ?? [] : []}
                 accountsLoading={accountsQuery.isLoading}
                 busy={controlsDisabled}
                 onSave={handleSave}
@@ -258,10 +255,10 @@ export function SettingsPage() {
                   }
                 />
               ) : null}
-              <ModelSourcesSettings disabled={controlsDisabled} />
+              {canWriteOps ? <ModelSourcesSettings disabled={busy} /> : null}
               <ModelCatalogueSettings disabled={controlsDisabled} />
-              <FirewallSection disabled={controlsDisabled || !canWriteSecurity} />
-              <QuotaPlannerSection disabled={controlsDisabled} />
+              {canWriteSecurity ? <FirewallSection disabled={busy} /> : null}
+              {canReadAccounts ? <QuotaPlannerSection disabled={busy || !canWriteOps} /> : null}
               {canWrite ? <StickySessionsSection disabled={controlsDisabled} /> : null}
               {/* Next to sticky sessions: both answer "which account served this, and what did it reuse?" */}
               {canWriteOps ? <CacheIsolationProbeSection disabled={controlsDisabled} /> : null}

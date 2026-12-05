@@ -21,7 +21,7 @@ import {
 	useApiKeyTrends,
 	useApiKeyUsage7Day,
 } from "@/features/apis/hooks/use-apis";
-import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
+import { grantedScope, useAuthStore } from "@/features/auth/hooks/use-auth";
 import { useDialogState } from "@/hooks/use-dialog-state";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
@@ -41,8 +41,8 @@ export function ApisPage() {
 	const [searchParams, setSearchParams] = useSearchParams();
 	// The backend answers every API-key read with 403 for principals without
 	// `api_keys:read`, so the queries stay idle and the page explains instead.
-	// Mutations still run behind the coarse write alias, so the controls follow it.
-	const canReadKeys = usePermission("api_keys:read");
+	const permissions = useAuthStore((state) => state.permissions);
+	const canReadKeys = grantedScope(permissions, "api_keys:read") === "all";
 	const canWrite = useAuthStore((state) => state.canWrite);
 	const {
 		apiKeysQuery,

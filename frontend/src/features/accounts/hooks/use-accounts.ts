@@ -313,12 +313,12 @@ export function useAccountUsageResetCredits(accountId: string | null) {
   });
 }
 
-export function useAccounts() {
+export function useAccounts(enabled = true) {
   const canReadAccounts = usePermission("accounts:read");
   const { data, error, isFetching, isLoading, isPending, isSuccess, refetch } = useQuery({
     queryKey: ["accounts", "list"],
     queryFn: listAccounts,
-    enabled: canReadAccounts,
+    enabled: enabled && canReadAccounts,
     select: (data) => data.accounts,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
