@@ -85,12 +85,12 @@ Changed paths MUST include both sides of renames and deleted files. Each survivi
 
 ### Requirement: Upstream jobs run only in the upstream repository
 
-Every job in the beta preparation, Release Please, documentation and stale-item workflows MUST require the upstream repository identity in addition to its event and ref conditions.
+Every job in the beta preparation, Release Please, and stale-item workflows, together with the documentation deploy job, MUST require the upstream repository identity in addition to its event and ref conditions. The documentation build job MUST remain unguarded so forks continue to validate documentation builds.
 
 #### Scenario: A fork receives a matching event
 
 - **WHEN** a matching workflow event occurs in a fork
-- **THEN** GitHub Actions skips every job in those four workflows
+- **THEN** GitHub Actions skips every job in the beta preparation, Release Please, and stale-item workflows as well as the documentation deploy job, while still running the documentation build check
 
 ### Requirement: Rust inputs select the jobs that consume them
 

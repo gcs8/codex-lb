@@ -209,7 +209,7 @@ def test_upstream_workflows_guard_every_job_and_preserve_event_conditions() -> N
         },
         "release-please": {"release-please": upstream},
         "docs": {
-            "build": upstream,
+            "build": None,
             "deploy": upstream + " && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'",
         },
         "stale": {"stale": upstream},
