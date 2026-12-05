@@ -608,21 +608,21 @@ def test_request_log_useragent_family_migration_backfills_only_slash_values(tmp_
                         "model": "gpt-5",
                         "status": "success",
                         "useragent": "Codex Desktop/0.142.4",
-                        "useragent_group": None,
+                        "useragent_group": "Codex",
                     },
                     {
                         "request_id": "whitespace",
                         "model": "gpt-5",
                         "status": "success",
                         "useragent": " Codex Desktop/0.142.4",
-                        "useragent_group": None,
+                        "useragent_group": "Codex",
                     },
                     {
-                        "request_id": "existing",
+                        "request_id": "null-group",
                         "model": "gpt-5",
                         "status": "success",
-                        "useragent": "Existing/1",
-                        "useragent_group": "operator group",
+                        "useragent": "NewClient/1.0",
+                        "useragent_group": None,
                     },
                     {
                         "request_id": "slash-free",
@@ -657,7 +657,7 @@ def test_request_log_useragent_family_migration_backfills_only_slash_values(tmp_
     assert groups == {
         "slash": "Codex Desktop",
         "whitespace": " Codex Desktop",
-        "existing": "operator group",
+        "null-group": "NewClient",
         "slash-free": "sentinel-slash-free",
         "null": "sentinel-null",
     }

@@ -24,12 +24,14 @@ def upgrade() -> None:
     if bind.dialect.name == "postgresql":
         slash = "position('/' in useragent)"
         family = f"substring(useragent from 1 for {slash} - 1)"
+        differs = f"useragent_group IS DISTINCT FROM {family}"
     else:
         slash = "instr(useragent, '/')"
         family = f"substr(useragent, 1, {slash} - 1)"
+        differs = f"useragent_group IS NOT {family}"
 
-    # Each UPDATE commits independently. A retry resumes from the remaining
-    # null groups, including rows with an empty prefix before the first slash.
+    # Each UPDATE commits independently. A retry resumes from remaining rows
+    # whose stored group is missing or differs from the exact prefix before '/'.
     after = ""
     last_id: int | None = None
     with op.get_context().autocommit_block():
@@ -38,9 +40,9 @@ def upgrade() -> None:
                 bind.execute(
                     sa.text(
                         f"UPDATE request_logs SET useragent_group = {family} "
-                        "WHERE useragent_group IS NULL AND id IN ("
+                        f"WHERE {differs} AND id IN ("
                         "SELECT id FROM request_logs "
-                        f"WHERE useragent IS NOT NULL AND {slash} > 0 AND useragent_group IS NULL "
+                        f"WHERE useragent IS NOT NULL AND {slash} > 0 AND {differs} "
                         f"{after} ORDER BY id LIMIT :batch_size) RETURNING id"
                     ),
                     {"batch_size": _BATCH_SIZE, "last_id": last_id},
