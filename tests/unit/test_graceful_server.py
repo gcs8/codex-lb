@@ -372,7 +372,7 @@ async def test_failed_fingerprint_check_closes_initialized_database(monkeypatch)
 
     close = AsyncMock()
     monkeypatch.setattr(main, "init_db", AsyncMock())
-    monkeypatch.setattr(main, "init_background_db", lambda: None)
+    monkeypatch.setattr(main, "init_background_db", AsyncMock())
     monkeypatch.setattr(main, "verify_encryption_key_fingerprint", AsyncMock(side_effect=ValueError("fingerprint")))
     monkeypatch.setattr(main, "close_db", close)
     with pytest.raises(ValueError, match="fingerprint"):
