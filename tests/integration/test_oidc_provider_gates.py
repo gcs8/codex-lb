@@ -47,6 +47,7 @@ from app.db.models import (
     DashboardAuthProvider,
     DashboardIdentity,
     DashboardRoleGrant,
+    DashboardRoleMapping,
     DashboardRoleRecord,
     DashboardUser,
     RateLimitAttempt,
@@ -1055,11 +1056,64 @@ def test_every_field_of_the_provider_patch_is_classified() -> None:
 
     reaches_every_account = ADMIN_BOUND_FIELDS  # bounded by every grant
     hands_out_one_role = set(_ROLE_FIELDS)  # bounded by that role's grants
-    arms_what_the_row_already_holds = {"enabled"}  # bounded by the row's roles
+    arms_what_the_row_already_holds = {"enabled", "skip_role_sync"}  # bounded by the row's roles
     # Display text and a flag with no reader anywhere in the product today; the
     # latter waives nothing, and the step-up rules say so explicitly.
-    reaches_nothing = {"label", "skip_role_sync", "idp_mfa_enforced"}
+    reaches_nothing = {"label", "idp_mfa_enforced"}
 
     classified = reaches_every_account | hands_out_one_role | arms_what_the_row_already_holds | reaches_nothing
     assert set(AuthProviderUpdateRequest.model_fields) == classified
     assert reaches_every_account == {"config", "link_by_email"}
+
+
+@pytest.mark.asyncio
+async def test_standard_password_setup_with_an_external_admin(
+    async_client: AsyncClient, app_instance, idp: FakeIdp
+) -> None:
+    await _oidc_only_admin(async_client, idp)
+    path = "/api/dashboard-auth/password/setup"
+    payload = {"password": "password123"}
+    async with _client(app_instance) as fresh:
+        assert (await fresh.post(path, json=payload)).status_code == 401
+    pending = await async_client.post(path, json=payload)
+    assert pending.status_code == 403 and _error(pending) == "step_up_required"
+    completed, _ = await _round_trip(
+        async_client, idp, STEP_UP_START, claims={"auth_time": int(datetime.now(UTC).timestamp())}
+    )
+    assert completed.status_code == 303
+    setup = await async_client.post(path, json=payload)
+    assert setup.status_code == 200, setup.text
+    assert setup.json()["localPasswordConfigured"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["mapping", "sync", "linking"])
+async def test_provider_policy_checks_effective_delegation(
+    async_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    headers = await _sec_officer(async_client, monkeypatch)
+    await _store_config_directly(enabled=policy == "sync")
+    async with SessionLocal() as session:
+        row = await session.get(DashboardAuthProvider, OIDC_PROVIDER_ID)
+        assert row is not None
+        if policy == "linking":
+            row.link_by_email = True
+        else:
+            row.skip_role_sync = policy == "sync"
+            session.add(
+                DashboardRoleMapping(
+                    id=str(uuid.uuid4()),
+                    provider=row.kind,
+                    provider_key=row.provider_key,
+                    claim_name="groups",
+                    claim_value="staff",
+                    role_id=ADMIN_ROLE,
+                    priority=1,
+                )
+            )
+        await session.commit()
+    payload = {"skipRoleSync": False} if policy == "sync" else {"enabled": True}
+    response = await async_client.patch(f"{PROVIDERS}/{OIDC_PROVIDER_ID}", json=payload, headers=headers)
+    assert response.status_code == 403 and _error(response) == "insufficient_delegation"
+    stored = await _provider_row()
+    assert stored.enabled == (policy == "sync") and stored.skip_role_sync == (policy == "sync")

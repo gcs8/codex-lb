@@ -193,8 +193,9 @@ class _FakeRepository:
     async def count_scim_tokens(self) -> int:
         return 0
 
-    async def create_first_admin(self, password_hash: str) -> DashboardUser | None:
-        if (await self.get_local_auth_state()).requires_auth:
+    async def create_first_admin(self, password_hash: str, *, delegated: bool) -> DashboardUser | None:
+        state = await self.get_local_auth_state()
+        if state.active_local_password_users or (state.requires_auth and not delegated):
             return None
         # Production keys the re-arm on the bootstrap row's deterministic id and
         # its break-glass designation, never on its name -- the account can be

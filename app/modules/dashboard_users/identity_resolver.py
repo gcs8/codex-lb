@@ -36,6 +36,7 @@ from sqlalchemy.exc import IntegrityError
 import app.modules.dashboard_users.repository as users_repository
 from app.core.audit.service import AuditActor, AuditDetails, AuditService, AuditTarget
 from app.core.audit.types import AuditSeverity
+from app.core.auth.api_key_cache import invalidate_api_keys
 from app.core.auth.dashboard_access import PRESET_ROLE_IDS, PresetRoleSlug
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.providers import ExternalIdentity
@@ -277,7 +278,9 @@ class IdentityResolver:
             user.role_id = fallback
         else:
             user.status = DashboardUserStatus.DISABLED.value
+        key_hashes = await self._repo.deactivate_owned_keys(user.id)
         user = await self._repo.commit_user(user.id, bump_generation=True)
+        await invalidate_api_keys(key_hashes)
         await get_dashboard_users_cache().invalidate()
         AuditService.log_async(
             "role_demoted_no_mapping",

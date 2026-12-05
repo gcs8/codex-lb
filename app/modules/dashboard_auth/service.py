@@ -114,7 +114,7 @@ class DashboardAuthRepositoryProtocol(Protocol):
 
     async def count_scim_tokens(self) -> int: ...
 
-    async def create_first_admin(self, password_hash: str) -> DashboardUser | None: ...
+    async def create_first_admin(self, password_hash: str, *, delegated: bool) -> DashboardUser | None: ...
 
     async def rotate_user_password(self, user_id: str, password_hash: str) -> DashboardUser: ...
 
@@ -755,8 +755,8 @@ class DashboardAuthService:
 
     # --- password ---
 
-    async def setup_password(self, password: str) -> DashboardUser:
-        user = await self._repository.create_first_admin(hash_password(password))
+    async def setup_password(self, password: str, *, delegated: bool = False) -> DashboardUser:
+        user = await self._repository.create_first_admin(hash_password(password), delegated=delegated)
         if user is None:
             raise PasswordAlreadyConfiguredError("Password is already configured")
         return user

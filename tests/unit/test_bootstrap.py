@@ -136,10 +136,13 @@ async def test_validate_bootstrap_token_reads_uncached_shared_state(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_get_bootstrap_validation_status_reports_password_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("stored_hash", [None, hashlib.sha256(b"shared-auto-token").digest()])
+async def test_get_bootstrap_validation_status_reports_password_conflict(
+    monkeypatch: pytest.MonkeyPatch, stored_hash: bytes | None
+) -> None:
     _patch_settings(monkeypatch, token=None)
     _patch_shared_state(
-        monkeypatch, password_hash="configured", bootstrap_token_encrypted=None, bootstrap_token_hash=None
+        monkeypatch, password_hash="configured", bootstrap_token_encrypted=None, bootstrap_token_hash=stored_hash
     )
 
     assert await bootstrap_module.get_bootstrap_validation_status("shared-auto-token") == "password_already_configured"

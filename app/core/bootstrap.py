@@ -106,13 +106,11 @@ async def get_bootstrap_validation_status(submitted_token: str) -> str:
         return "invalid"
 
     state = await _get_shared_bootstrap_state()
-    if state.bootstrap_token_hash is None:
-        return "password_already_configured" if state.local_password_configured else "unavailable"
-    if compare_digest(_hash_bootstrap_token(submitted_token), state.bootstrap_token_hash):
-        return "valid"
     if state.local_password_configured:
         return "password_already_configured"
-    return "invalid"
+    if state.bootstrap_token_hash is None:
+        return "unavailable"
+    return "valid" if compare_digest(_hash_bootstrap_token(submitted_token), state.bootstrap_token_hash) else "invalid"
 
 
 async def _invalidate_bootstrap_caches() -> None:

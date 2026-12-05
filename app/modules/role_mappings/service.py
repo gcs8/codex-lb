@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from itertools import combinations
 
 from sqlalchemy.exc import IntegrityError
 
@@ -253,14 +254,13 @@ class RoleMappingsService:
     async def _assert_may_move(
         self, principal: DashboardPrincipal, current: Sequence[DashboardRoleMapping], ids: Sequence[str]
     ) -> None:
-        """Every rule whose position this call changes must be one the caller may hand out.
-
-        Promoting an admin-granting rule above one's own is the same act as
-        writing it, and demoting one silently disarms it.
-        """
+        """Check both roles whenever the relative precedence of two rules changes."""
 
         position = {mapping_id: index for index, mapping_id in enumerate(ids)}
-        moved = {row.role_id for index, row in enumerate(current) if position[row.id] != index}
+        moved: set[str] = set()
+        for earlier, later in combinations(current, 2):
+            if position[earlier.id] > position[later.id]:
+                moved.update((earlier.role_id, later.role_id))
         for role_id in sorted(moved):
             await self._assert_may_hand_out(principal, role_id)
 

@@ -892,6 +892,7 @@ async def test_trusted_header_mode_blocks_passwordless_guest_without_proxy_heade
         proxy_headers = {"Remote-User": "admin@example.com"}
         local_transport = ASGITransport(app=app_instance, client=("127.0.0.1", 50000))
         async with AsyncClient(transport=local_transport, base_url="http://localhost") as local_client:
+            await _step_up_header_account(local_client, proxy_headers)
             setup = await local_client.post(
                 "/api/dashboard-auth/password/setup",
                 json={"password": "password123"},
@@ -899,7 +900,6 @@ async def test_trusted_header_mode_blocks_passwordless_guest_without_proxy_heade
             )
             assert setup.status_code == 200
 
-            await _step_up_header_account(local_client, proxy_headers)
             read_settings = await local_client.get("/api/settings", headers=proxy_headers)
             assert read_settings.status_code == 200
             enabled_settings = await local_client.put(
@@ -942,6 +942,7 @@ async def test_trusted_header_mode_blocks_passwordless_guest_login_on_proxied_lo
         local_transport = ASGITransport(app=app_instance, client=("127.0.0.1", 50000))
         proxy_headers = {"Remote-User": "admin@example.com"}
         async with AsyncClient(transport=local_transport, base_url="http://localhost") as local_client:
+            await _step_up_header_account(local_client, proxy_headers)
             setup = await local_client.post(
                 "/api/dashboard-auth/password/setup",
                 json={"password": "password123"},
@@ -949,7 +950,6 @@ async def test_trusted_header_mode_blocks_passwordless_guest_login_on_proxied_lo
             )
             assert setup.status_code == 200
 
-            await _step_up_header_account(local_client, proxy_headers)
             read_settings = await local_client.get("/api/settings", headers=proxy_headers)
             assert read_settings.status_code == 200
             enabled_settings = await local_client.put(
@@ -996,6 +996,7 @@ async def test_trusted_header_mode_allows_proxy_header_and_password_fallback(asy
     allowed = await async_client.get("/api/settings", headers=proxy_headers)
     assert allowed.status_code == 200
 
+    await _step_up_header_account(async_client, proxy_headers)
     setup_with_proxy = await async_client.post(
         "/api/dashboard-auth/password/setup",
         json={"password": "password123"},
@@ -1078,6 +1079,7 @@ async def test_trusted_header_proxy_auth_with_fallback_password_reports_no_activ
     )
     proxy_headers = {"Remote-User": "admin@example.com"}
 
+    await _step_up_header_account(async_client, proxy_headers)
     setup = await async_client.post(
         "/api/dashboard-auth/password/setup",
         json={"password": "password123"},

@@ -342,7 +342,7 @@ def get_auth_providers_context(
     session: AsyncSession = Depends(get_session),
 ) -> AuthProvidersContext:
     repository = AuthProvidersRepository(session)
-    service = AuthProvidersService(repository, DashboardRolesRepository(session))
+    service = AuthProvidersService(repository, DashboardRolesRepository(session), RoleMappingsRepository(session))
     return AuthProvidersContext(session=session, repository=repository, service=service)
 
 

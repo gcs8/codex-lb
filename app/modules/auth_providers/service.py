@@ -26,7 +26,6 @@ from typing import Final
 
 from app.core.audit.service import AuditActor, AuditDetails, AuditService, AuditSeverity, AuditTarget
 from app.core.auth.dashboard_access import ADMIN_GRANTS, DashboardPrincipal, assert_can_delegate
-from app.core.auth.providers.registry import get_auth_provider_registry
 from app.core.utils.time import to_utc_naive, utcnow
 from app.db.models import AuthProviderKind, DashboardAuthProvider
 from app.modules.auth_providers.config import (
@@ -42,6 +41,8 @@ from app.modules.auth_providers.schemas import AuthProviderUpdateRequest, OidcCo
 from app.modules.dashboard_roles.repository import DashboardRolesRepository
 from app.modules.dashboard_roles.service import resolve_assignable_role, resolve_role_grants
 from app.modules.dashboard_users.break_glass import BreakGlassRequiresTotpError
+from app.modules.role_mappings.repository import RoleMappingsRepository
+from app.modules.role_mappings.service import invalidate_identity_resolution
 
 
 class ProviderNotFoundError(LookupError):
@@ -101,9 +102,12 @@ def _oidc_config_from(payload: OidcConfigRequest) -> OidcProviderConfig:
 
 
 class AuthProvidersService:
-    def __init__(self, repository: AuthProvidersRepository, roles: DashboardRolesRepository) -> None:
+    def __init__(
+        self, repository: AuthProvidersRepository, roles: DashboardRolesRepository, mappings: RoleMappingsRepository
+    ) -> None:
         self._repo = repository
         self._roles = roles
+        self._mappings = mappings
 
     async def list_providers(self) -> list[DashboardAuthProvider]:
         return list(await self._repo.list_providers())
@@ -144,20 +148,11 @@ class AuthProvidersService:
             _assert_can_repoint(principal)
             if self._write_config(provider, payload.config):
                 changes["config"] = True
-        enabling = False
         for name in _FLAG_FIELDS:
             if name not in fields:
                 continue
             value = getattr(payload, name)
             if value is not None and getattr(provider, name) != value:
-                if name == "enabled" and value is True:
-                    # Authorization before the two lockout gates, so a caller
-                    # that may not arm this row is told that and not "enrol a
-                    # second factor first".
-                    await self._assert_may_hand_out(provider, principal)
-                    await self._assert_break_glass_ready(provider)
-                    self._assert_test_login_proof(provider, principal)
-                    enabling = True
                 if name in ADMIN_BOUND_FIELDS and value is True:
                     # Only the widening direction: turning e-mail linking back
                     # off narrows what the provider may do, and the recovery
@@ -165,7 +160,23 @@ class AuthProvidersService:
                     _assert_can_repoint(principal)
                 setattr(provider, name, value)
                 changes[name] = value
+        enabling = changes.get("enabled") is True
+        if enabling or changes.keys() & {*_ROLE_FIELDS, "skip_role_sync"}:
+            mappings = await self._mappings.list_for_provider(provider.kind, provider.provider_key)
+            role_ids = {mapping.role_id for mapping in mappings}
+            if enabling and provider.unknown_identity_role_id is not None:
+                role_ids.add(provider.unknown_identity_role_id)
+            if (enabling or changes.get("skip_role_sync") is False) and provider.no_match_role_id is not None:
+                role_ids.add(provider.no_match_role_id)
+            for role_id in role_ids:
+                role = await self._roles.get_role(role_id)
+                if role is not None:
+                    assert_can_delegate(principal.grants, resolve_role_grants(role))
         if enabling:
+            if provider.link_by_email:
+                _assert_can_repoint(principal)
+            await self._assert_break_glass_ready(provider)
+            self._assert_test_login_proof(provider, principal)
             # Spent by the enable it armed, so an operator who later turns the
             # provider off cannot turn it back on without proving it again.
             provider.test_login_user_id = None
@@ -173,7 +184,7 @@ class AuthProvidersService:
         if not changes:
             return provider
         provider = await self._repo.commit(provider)
-        await get_auth_provider_registry().invalidate()
+        await invalidate_identity_resolution()
         details: AuditDetails = {"kind": provider.kind, "provider_key": provider.provider_key, **changes}
         AuditService.log_async(
             "provider_updated",
@@ -221,27 +232,6 @@ class AuthProvidersService:
         provider.test_login_user_id = None
         provider.test_login_verified_at = None
         return True
-
-    async def _assert_may_hand_out(self, provider: DashboardAuthProvider, principal: DashboardPrincipal) -> None:
-        """Turning a row on arms the roles it ALREADY hands out, so they are delegated too.
-
-        The role fields are bounded when they are *written*, which leaves the
-        row a caller never wrote: the seeded reverse-proxy row hands unknown
-        identities the admin preset, and a rule written by an admin can hand
-        out anything. Enabling such a row is the same act as writing its role,
-        performed without naming it — the exact case the role-mappings surface
-        refuses with :meth:`_assert_may_hand_out` there. ``get_role`` rather
-        than ``resolve_assignable_role``: a role that later stopped being
-        assignable must still refuse the caller who may not delegate it.
-        """
-
-        for name in _ROLE_FIELDS:
-            role_id = getattr(provider, name)
-            if role_id is None:
-                continue
-            role = await self._roles.get_role(role_id)
-            if role is not None:
-                assert_can_delegate(principal.grants, resolve_role_grants(role))
 
     def _assert_test_login_proof(self, provider: DashboardAuthProvider, principal: DashboardPrincipal) -> None:
         """A redirect-style provider is proven before it is trusted (PLAN §4.6 pre-flight).

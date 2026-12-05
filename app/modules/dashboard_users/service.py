@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 
 import app.modules.dashboard_users.repository as users_repository
 from app.core.audit.service import AuditActor, AuditDetails, AuditService, AuditSeverity, AuditTarget
-from app.core.auth.api_key_cache import get_api_key_cache
+from app.core.auth.api_key_cache import invalidate_api_keys
 from app.core.auth.dashboard_access import (
     PRESET_ROLE_IDS,
     DashboardPrincipal,
@@ -29,7 +29,6 @@ from app.core.auth.dashboard_access import (
 )
 from app.core.auth.dashboard_users_cache import get_dashboard_users_cache
 from app.core.auth.providers.registry import get_auth_provider_registry
-from app.core.cache.invalidation import NAMESPACE_API_KEY, get_cache_invalidation_poller
 from app.core.config.settings import get_settings
 from app.core.utils.time import utcnow
 from app.db.models import (
@@ -485,7 +484,7 @@ class DashboardUsersService:
                 raise UsernameTakenError("Username is already taken") from exc
             raise EmailTakenError("E-mail is already in use") from exc
         await self._invalidate_users()
-        await self._invalidate_api_keys(key_hashes)
+        await invalidate_api_keys(key_hashes)
 
         if new_username is not None:
             self._audit(
@@ -579,7 +578,7 @@ class DashboardUsersService:
                 "designate another admin with two-factor first"
             )
         await self._invalidate_users()
-        await self._invalidate_api_keys(key_hashes)
+        await invalidate_api_keys(key_hashes)
         self._audit("user_deleted", principal, user_id, actor_ip, details)
         if key_hashes:
             self._audit("user_keys_deactivated", principal, user_id, actor_ip, {"count": len(key_hashes)})
@@ -687,7 +686,7 @@ class DashboardUsersService:
             )
         await self._repo.commit_user(user_id, bump_generation=True)
         await self._invalidate_users()
-        await self._invalidate_api_keys(key_hashes)
+        await invalidate_api_keys(key_hashes)
         AuditService.log_async(
             "user_disabled",
             actor_ip=actor_ip,
@@ -780,7 +779,7 @@ class DashboardUsersService:
         )
         key_hashes = await self._repo.reactivate_owner_disabled_keys(user.id)
         if key_hashes:
-            await self._invalidate_api_keys(key_hashes)
+            await invalidate_api_keys(key_hashes)
             AuditService.log_async(
                 "user_keys_reactivated",
                 actor_ip=actor_ip,
@@ -882,7 +881,7 @@ class DashboardUsersService:
         key_hashes = await self._repo.reactivate_owner_disabled_keys(user.id)
         if key_hashes is None:
             raise UserNotActiveError("Keys can only be restored for an active account")
-        await self._invalidate_api_keys(key_hashes)
+        await invalidate_api_keys(key_hashes)
         self._audit("user_keys_reactivated", principal, user.id, actor_ip, {"count": len(key_hashes)})
         return len(key_hashes)
 
@@ -1041,14 +1040,3 @@ class DashboardUsersService:
     @staticmethod
     async def _invalidate_users() -> None:
         await get_dashboard_users_cache().invalidate()
-
-    @staticmethod
-    async def _invalidate_api_keys(key_hashes: Sequence[str]) -> None:
-        if not key_hashes:
-            return
-        cache = get_api_key_cache()
-        for key_hash in key_hashes:
-            await cache.invalidate(key_hash)
-        poller = get_cache_invalidation_poller()
-        if poller is not None:
-            await poller.bump(NAMESPACE_API_KEY)
