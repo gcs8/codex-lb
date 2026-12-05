@@ -390,6 +390,30 @@ Every recovery write MUST compare the current status, deactivation reason, `rese
 - **WHEN** background usage refresh recovers a `rate_limited` or `quota_exceeded` account to `active`
 - **THEN** the scheduler writes `deactivation_reason` as `NULL`
 
+### Requirement: Recovery baseline selection uses persisted block timestamp precision
+
+For persisted reset evidence, the scheduler MUST consider a matching baseline in any slot only if its UTC epoch second is strictly greater than the persisted `blocked_at`. It MUST use the same eligible baselines to determine whether exactly one quota slot matches the persisted reset deadline.
+
+#### Scenario: A block-second sample precedes an eligible baseline
+- **GIVEN** a slot has a matching sample in the block second and another matching sample at the start of the next second
+- **WHEN** a qualifying adjacent reset transition follows the later baseline in that same second
+- **THEN** the scheduler MUST use the later baseline for guarded recovery
+
+#### Scenario: A sibling slot has a match only in the block second
+- **GIVEN** one slot has an eligible matching baseline and a qualifying reset transition
+- **AND** another slot has a matching sample only within the block second
+- **WHEN** the scheduler resolves persisted recovery evidence
+- **THEN** the first slot MUST remain the unique match
+
+#### Scenario: A sibling has a matching baseline in the next second
+- **GIVEN** two slots have eligible matching baselines and only one has reset
+- **WHEN** the scheduler resolves persisted recovery evidence
+- **THEN** it MUST preserve the cooldown and its block markers
+
+#### Scenario: All matching samples fall within the block second
+- **WHEN** every matching sample was recorded in the block second and a later sample reports available usage
+- **THEN** the scheduler MUST preserve the cooldown and its block markers
+
 ### Requirement: Usage refresh does not trust elapsed reset windows
 
 Background usage refresh MUST treat a latest usage row as stale when that row's `reset_at` timestamp is in the past, even when the row's `recorded_at` timestamp is still within the normal refresh interval — unless a strictly newer main-window row exists for the same account. When a later fetch recorded a sibling-window row after the elapsed row, upstream demonstrably no longer reports the elapsed window, and the newest row's freshness governs the account instead.

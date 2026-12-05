@@ -634,15 +634,13 @@ async def _resolve_reset_evidence(
             warmup[account.id] = _ResetEvidence(baseline=before, before=before, after=after)
         if account.status != AccountStatus.RATE_LIMITED or account.reset_at is None or account.blocked_at is None:
             continue
-        since = datetime.fromtimestamp(account.blocked_at, timezone.utc).replace(tzinfo=None)
+        # The block marker has whole-second precision. Only the next second
+        # onward is unambiguously post-block in any slot.
+        since = datetime.fromtimestamp(account.blocked_at + 1, timezone.utc).replace(tzinfo=None)
         matching_slots = 0
         anchored: _ResetEvidence | None = None
         for window in _RESET_EVIDENCE_WINDOWS:
-            history = [
-                entry
-                for entry in await usage_repo.history_since(account.id, window, since)
-                if entry.recorded_at > since
-            ]
+            history = await usage_repo.history_since(account.id, window, since)
             baseline = _matching_baseline(
                 history,
                 expected_reset_at=account.reset_at,
