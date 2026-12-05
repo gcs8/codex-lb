@@ -11146,3 +11146,64 @@ The native WebSocket adapter MUST retain ordered delivery of at least 256 small 
 - **WHEN** the event cap would be exceeded or a frame exceeds the byte budget outside the empty-queue metadata allowance
 - **THEN** the connection fails with an account-neutral local-buffer classification
 - **AND** pending sends and the connection are finalized while unrelated connections remain usable
+
+### Requirement: Continue eligible transcript backlog persistence
+
+Background HTTP bridge transcript persistence MUST continue processing eligible queued events after a bounded pass without waiting for new events or another flush interval. Each pass MUST give every eligible operation a bounded batch opportunity before revisiting an operation. Terminal persistence, owner fencing, queue limits, failure settlement and shutdown cancellation guarantees MUST remain unchanged.
+
+#### Scenario: Nonpositive batch size
+
+- **WHEN** an HTTP bridge transcript batcher is constructed with a batch size below one
+- **THEN** construction rejects the invalid batch size
+
+#### Scenario: Burst exceeds one batch
+
+- **GIVEN** one operation has several batches of nonterminal events queued
+- **WHEN** the background writer successfully persists the first batch and no new events arrive
+- **THEN** it continues persisting the remaining eligible batches without interval waits
+- **AND** it preserves event order and the configured maximum batch size
+
+#### Scenario: Multiple operations have backlog
+
+- **GIVEN** two operations have eligible queued events
+- **WHEN** background persistence drains their backlog
+- **THEN** each pass offers a bounded batch to both operations before revisiting either operation
+
+#### Scenario: Backlog drain is cancelled
+
+- **GIVEN** background persistence is waiting for a writer with more events queued
+- **WHEN** the batcher closes
+- **THEN** it cancels and awaits the flusher without starting another batch
+
+### Requirement: SSE keepalives preserve upstream timeout failures
+The SSE keepalive injector MUST emit heartbeats only when its own idle interval expires. A TimeoutError raised by the upstream iterator MUST propagate and MUST NOT produce an unbounded heartbeat stream. Source cleanup and downstream cancellation MUST remain effective.
+
+#### Scenario: Source times out after output
+- **GIVEN** an upstream stream has delivered a frame
+- **WHEN** its next chunk raises TimeoutError
+- **THEN** the error propagates through the downstream streaming response
+- **AND** the source closes without emitting substitute keepalives
+
+#### Scenario: Source times out between heartbeat reads
+- **GIVEN** the injector emitted an idle heartbeat while the next chunk was pending
+- **WHEN** that pending chunk fails with TimeoutError before the consumer resumes
+- **THEN** the next read propagates the upstream error and closes the source
+
+#### Scenario: Source failure collides with idle expiry
+- **GIVEN** the idle timer cancels the waiting read
+- **AND** the pending source read fails before that waiting read resumes
+- **WHEN** the consumer's same read resumes
+- **THEN** it raises the original source exception without a heartbeat or heartbeat callback
+- **AND** the wrapper and source close without another consumer read
+
+#### Scenario: Source chunk or exhaustion collides with idle expiry
+- **GIVEN** the idle timer cancels the waiting read
+- **AND** the pending source read settles before that waiting read resumes
+- **WHEN** the source settles with a normal chunk
+- **THEN** the same consumer read yields that chunk without a heartbeat or heartbeat callback
+- **WHEN** the source instead settles with StopAsyncIteration
+- **THEN** the same consumer read ends the stream without a heartbeat or heartbeat callback
+
+#### Scenario: Healthy source remains idle
+- **WHEN** the injector's idle interval expires while the source is still pending
+- **THEN** the injector emits a heartbeat and preserves the pending source read
