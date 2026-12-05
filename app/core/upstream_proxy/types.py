@@ -22,13 +22,15 @@ def sends_plaintext_credentials(scheme: str, *, has_credentials: bool) -> bool:
 
 
 def _encode_basic_proxy_auth(username: str, password: str) -> str:
-    # RFC 7617 Basic token encoded with latin1, byte-identical to the header
-    # value aiohttp derives from URL userinfo (``BasicAuth`` default encoding);
-    # the CONNECT request differs only in header order. Local so the declared
-    # ``aiohttp>=3.13`` floor holds (``aiohttp.encode_basic_auth`` is 3.14+).
+    # Preserve aiohttp's Latin-1 encoding wherever it can represent both fields.
     if ":" in username:
         raise ValueError("proxy usernames cannot contain ':'")
-    token = base64.b64encode(f"{username}:{password}".encode("latin1")).decode("ascii")
+    credentials = f"{username}:{password}"
+    try:
+        raw = credentials.encode("latin1")
+    except UnicodeEncodeError:
+        raw = credentials.encode("utf-8")
+    token = base64.b64encode(raw).decode("ascii")
     return f"Basic {token}"
 
 
@@ -49,27 +51,27 @@ class ResolvedProxyEndpoint:
 
     @property
     def proxy_url(self) -> str:
-        scheme = "socks5h" if self.scheme == "socks5" else self.scheme
-        auth = ""
-        if self.username:
-            auth = f"{quote(self.username, safe='')}:{quote(self.password or '', safe='')}@"
-        return f"{scheme}://{auth}{self.host}:{self.port}"
+        return self._proxy_url(include_credentials=True)
 
     @property
     def proxy_url_without_credentials(self) -> str:
+        return self._proxy_url(include_credentials=False)
+
+    def _proxy_url(self, *, include_credentials: bool) -> str:
+        auth = ""
+        if include_credentials and self.username:
+            auth = f"{quote(self.username, safe='')}:{quote(self.password or '', safe='')}@"
         scheme = "socks5h" if self.scheme == "socks5" else self.scheme
-        return f"{scheme}://{self.host}:{self.port}"
+        host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        return f"{scheme}://{auth}{host}:{self.port}"
 
     def aiohttp_proxy_kwargs(self) -> dict[str, Any]:
         """Return ``proxy``/``proxy_headers`` kwargs for aiohttp request and ws_connect.
 
         Credentials travel in a ``Proxy-Authorization`` header instead of URL
         userinfo so aiohttp's ``ConnectionKey``/``Connection`` reprs and
-        ``ClientHttpProxyError.__str__`` never carry the password. ``latin1``
-        matches aiohttp's own userinfo encoding (``BasicAuth`` default), so the
-        CONNECT ``Proxy-Authorization`` value stays byte-identical (aiohttp
-        emits it right after ``Host`` instead of last, which no proxy
-        observes). aiohttp forwards ``proxy_headers``
+        ``ClientHttpProxyError.__str__`` never carry the password. Credentials
+        outside Latin-1 use UTF-8. aiohttp forwards ``proxy_headers``
         only on the CONNECT tunnel request, i.e. for TLS (``https``/``wss``)
         targets; callers must not use these kwargs for plaintext targets.
         """

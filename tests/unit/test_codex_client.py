@@ -1154,3 +1154,14 @@ async def test_socks_private_session_propagates_cancellation_during_error_close(
     with pytest.raises(asyncio.CancelledError, match="cancelled during close"):
         await task
     assert closed == [session]
+
+
+@pytest.mark.asyncio
+async def test_expired_routed_request_finishes_before_dispatch(route: ResolvedUpstreamRoute) -> None:
+    session = _Session()
+    native = _NativeClient()
+    client = CodexClient(session, native_egress_client=cast(Any, native))
+    with pytest.raises(TimeoutError):
+        await client.request("POST", "https://upstream.test", route=route, timeout=0)
+    assert not native.request_calls
+    assert not session.calls

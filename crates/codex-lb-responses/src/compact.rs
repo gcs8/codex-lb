@@ -44,16 +44,25 @@ pub enum CompactResult {
     Invalid { message: &'static str },
 }
 
+const MAX_COMPACT_BYTES: usize = 16 * 1024 * 1024;
+
 /// One collector belongs to exactly one response. Stop feeding it after a result.
 #[derive(Default)]
 pub struct CompactCollector {
     indexed: BTreeMap<OutputIndex, Box<RawValue>>,
     unindexed: Vec<Box<RawValue>>,
     saw_payload: bool,
+    bytes_received: usize,
 }
 
 impl CompactCollector {
     pub fn push(&mut self, block: &str) -> Option<CompactResult> {
+        self.bytes_received = self.bytes_received.saturating_add(block.len());
+        if self.bytes_received > MAX_COMPACT_BYTES {
+            return Some(CompactResult::Invalid {
+                message: "compact response exceeds byte limit",
+            });
+        }
         let data = block
             .split(['\r', '\n'])
             .filter_map(|line| {
@@ -183,5 +192,25 @@ impl Ord for OutputIndex {
 impl PartialOrd for OutputIndex {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_budget_is_cumulative_and_inclusive() {
+        let block = r#"data: {"type":"response.output_item.done","item":{}}"#;
+        let mut collector = CompactCollector {
+            bytes_received: MAX_COMPACT_BYTES - block.len(),
+            ..Default::default()
+        };
+        assert!(collector.push(block).is_none());
+        assert!(matches!(
+            collector.push(block),
+            Some(CompactResult::Invalid { .. })
+        ));
+        assert_eq!(collector.unindexed.len(), 1);
     }
 }

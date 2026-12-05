@@ -979,3 +979,17 @@ async def test_network_failure_rotation_accepts_the_model_source_session_identit
     assert http_module.get_http_client() is replacement
 
     await http_module.close_http_client()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_lease_close_finishes_one_release() -> None:
+    managed = http_module._ManagedHttpClient(MagicMock(), active_leases=1)
+    lease = http_module.HttpClientLease(managed)
+    async with http_module._http_client_lock:
+        closing = asyncio.create_task(lease.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    await lease.close()
+    assert managed.active_leases == 0

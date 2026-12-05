@@ -11,6 +11,7 @@ pub(crate) struct SseFramer {
     start: usize,
     scanned: usize,
     swallow_lf: bool,
+    event_in_progress: bool,
     max_event_bytes: usize,
 }
 
@@ -21,6 +22,7 @@ impl SseFramer {
             start: 0,
             scanned: 0,
             swallow_lf: false,
+            event_in_progress: false,
             max_event_bytes,
         }
     }
@@ -45,6 +47,11 @@ impl SseFramer {
             let search_from = self.scanned.saturating_sub(SSE_SEPARATOR_OVERLAP);
             let Some((separator_start, separator_len)) = find_sse_separator(active, search_from)
             else {
+                if !self.event_in_progress {
+                    self.event_in_progress = active[self.scanned..]
+                        .iter()
+                        .any(|&b| !is_python_bytes_whitespace(b));
+                }
                 self.scanned = active.len();
                 self.check_size(active.len())?;
                 return Ok(None);
@@ -59,10 +66,15 @@ impl SseFramer {
             self.swallow_lf = raw_event.last() == Some(&b'\r') && event_end == active.len();
             self.start += event_end;
             self.scanned = 0;
+            self.event_in_progress = false;
             if text.is_some() {
                 return Ok(text);
             }
         }
+    }
+
+    pub(crate) fn event_in_progress(&self) -> bool {
+        self.event_in_progress
     }
 
     pub(crate) fn finish(self) -> Result<Option<String>, SseEventTooLarge> {

@@ -181,6 +181,10 @@ class NativeEgressTransportError(NativeEgressError):
         self.headers = headers
         self.body = body
 
+    @property
+    def is_helper_failure(self) -> bool:
+        return self.failure_phase in {"helper_exit", "helper_read", "helper_write", "shutdown"}
+
 
 @dataclass(frozen=True, slots=True)
 class NativeSseOptions:
@@ -519,51 +523,23 @@ class NativeEgressWebSocket:
         if self._completed or self._closing:
             return
         self._closing = True
+        cancellation = await _await_cleanup_deferring_cancellation(self._close(code, reason))
+        if cancellation is not None:
+            raise cancellation
+
+    async def _close(self, code: int, reason: str) -> None:
         try:
-            try:
-                await self._send(
-                    "websocket_close",
-                    allow_closing=True,
-                    code=code,
-                    reason=reason,
-                )
-                await asyncio.wait_for(
-                    asyncio.shield(self._pump_task),
-                    timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS,
-                )
-            except NativeEgressTransportError:
-                # A peer close can race with a local close command. The helper
-                # removes the socket immediately after forwarding the peer's
-                # close frame, so the command may receive "not active" even
-                # though the connection already ended cleanly.
-                if self._remote_closed:
-                    return
-                if not self._pump_task.done():
-                    self._pump_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._pump_task
-                await self._client._cancel_request(
-                    self._request_id,
-                    self._generation,
-                    self._events,
-                )
-                raise
-            except BaseException:
-                if not self._pump_task.done():
-                    self._pump_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await self._pump_task
-                await self._client._cancel_request(
-                    self._request_id,
-                    self._generation,
-                    self._events,
-                )
+            await self._send("websocket_close", allow_closing=True, code=code, reason=reason)
+            await asyncio.wait_for(asyncio.shield(self._pump_task), timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS)
+        except NativeEgressTransportError:
+            if not self._remote_closed:
                 raise
         finally:
             if not self._pump_task.done():
                 self._pump_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._pump_task
+                await self._client._cancel_request(self._request_id, self._generation, self._events)
             self._finish()
 
     def response_header(self, name: str) -> str | None:
@@ -715,7 +691,8 @@ class NativeEgressWebSocket:
             if terminal_failure is not None:
                 self._fail_pending(terminal_failure)
                 self._queue_terminal(terminal_failure)
-            self._finish()
+            if not self._closing:
+                self._finish()
 
     def _queue_message(self, message: NativeWebSocketMessage) -> None:
         try:
@@ -778,6 +755,7 @@ class SubprocessNativeEgressClient:
         ] = {}
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
+        self._cancel_tasks: set[asyncio.Task[None]] = set()
         self._closed = False
 
     @property
@@ -836,11 +814,11 @@ class SubprocessNativeEgressClient:
                 else None
             ),
         }
+        head_timeout = request.response_head_timeout_seconds or request.timeout_seconds
+        if request.timeout_seconds is not None and head_timeout is not None:
+            head_timeout = min(head_timeout, request.timeout_seconds)
         try:
             await self._send_command(process, generation, request_event)
-            head_timeout = request.response_head_timeout_seconds or request.timeout_seconds
-            if request.timeout_seconds is not None and head_timeout is not None:
-                head_timeout = min(head_timeout, request.timeout_seconds)
             item = await asyncio.wait_for(events.get(), timeout=head_timeout)
             if isinstance(item, BaseException):
                 self._finish_request(request_id, generation, events)
@@ -875,7 +853,12 @@ class SubprocessNativeEgressClient:
                 raise cancellation
             raise NativeEgressTransportError(
                 "native upstream response head timed out",
-                failure_phase="timeout",
+                failure_phase=(
+                    "response_head_timeout"
+                    if request.response_head_timeout_seconds is not None
+                    and head_timeout == request.response_head_timeout_seconds
+                    else "timeout"
+                ),
             ) from exc
         except BaseException:
             cancellation = await _await_cleanup_deferring_cancellation(
@@ -944,6 +927,7 @@ class SubprocessNativeEgressClient:
             if isinstance(item, BaseException):
                 raise item
             if item.get("type") == "websocket_error":
+                self._finish_request(request_id, generation, events)
                 raise _websocket_error_from_event(item)
             if item.get("type") != "websocket_open":
                 raise NativeEgressProtocolError("native websocket did not begin with an open event")
@@ -953,14 +937,22 @@ class SubprocessNativeEgressClient:
                 raise NativeEgressProtocolError("native websocket open event has an invalid shape")
             headers = tuple(_decode_header_pair(pair) for pair in raw_headers)
         except TimeoutError as exc:
-            await self._cancel_request(request_id, generation, events)
+            cancellation = await _await_cleanup_deferring_cancellation(
+                self._cancel_request(request_id, generation, events)
+            )
+            if cancellation is not None:
+                raise cancellation
             raise NativeEgressTransportError(
                 "native websocket handshake timed out",
-                failure_phase="connect",
+                failure_phase="timeout",
                 retryable_same_contract=True,
             ) from exc
         except BaseException:
-            await self._cancel_request(request_id, generation, events)
+            cancellation = await _await_cleanup_deferring_cancellation(
+                self._cancel_request(request_id, generation, events)
+            )
+            if cancellation is not None:
+                raise cancellation
             raise
 
         return NativeEgressWebSocket(
@@ -997,6 +989,8 @@ class SubprocessNativeEgressClient:
                     reader_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, NativeEgressError):
                     await reader_task
+            if self._cancel_tasks:
+                await asyncio.gather(*self._cancel_tasks)
             self._fail_generation(
                 generation,
                 NativeEgressTransportError("native helper closed", failure_phase="shutdown"),
@@ -1081,15 +1075,23 @@ class SubprocessNativeEgressClient:
     ) -> None:
         async with self._write_lock:
             if process is not self._process or generation != self._generation or process.returncode is not None:
-                raise NativeEgressTransportError("native helper exited before command dispatch")
+                raise NativeEgressTransportError(
+                    "native helper exited before command dispatch",
+                    failure_phase="helper_exit",
+                    retryable_same_contract=True,
+                )
             stdin = process.stdin
             if stdin is None:
-                raise NativeEgressTransportError("native helper stdin is unavailable")
+                raise NativeEgressTransportError(
+                    "native helper stdin is unavailable", failure_phase="helper_write", retryable_same_contract=True
+                )
             try:
                 stdin.write(json.dumps(command, separators=(",", ":")).encode("utf-8") + b"\n")
                 await stdin.drain()
             except (BrokenPipeError, ConnectionResetError) as exc:
-                raise NativeEgressTransportError("native helper closed during command dispatch") from exc
+                raise NativeEgressTransportError(
+                    "native helper closed during command dispatch", failure_phase="helper_write"
+                ) from exc
 
     async def _read_process(self, process: asyncio.subprocess.Process, generation: int) -> None:
         stdout = process.stdout
@@ -1126,10 +1128,12 @@ class SubprocessNativeEgressClient:
                         with contextlib.suppress(asyncio.QueueEmpty):
                             events.get_nowait()
                     events.put_nowait(overflow_failure)
-                    asyncio.create_task(
+                    task = asyncio.create_task(
                         self._cancel_orphaned_request(process, generation, request_id),
                         name=f"native-egress-overflow-cancel-{request_id}",
                     )
+                    self._cancel_tasks.add(task)
+                    task.add_done_callback(self._cancel_tasks.discard)
         except NativeEgressProtocolError as exc:
             failure = exc
         except BaseException as exc:
@@ -1156,20 +1160,23 @@ class SubprocessNativeEgressClient:
         process = self._process
         if process is not None and generation == self._generation and process.returncode is None:
             try:
-                await self._send_command(
-                    process,
-                    generation,
-                    {"type": "cancel", "request_id": request_id},
-                )
-                while True:
-                    item = await asyncio.wait_for(events.get(), timeout=_NATIVE_CANCEL_TIMEOUT_SECONDS)
-                    if isinstance(item, BaseException) or item.get("type") in {
-                        "cancelled",
-                        "end",
-                        "error",
-                        "sse_event_too_large",
-                    }:
-                        break
+                async with asyncio.timeout(_NATIVE_CANCEL_TIMEOUT_SECONDS):
+                    await self._send_command(
+                        process,
+                        generation,
+                        {"type": "cancel", "request_id": request_id},
+                    )
+                    while True:
+                        item = await events.get()
+                        if isinstance(item, BaseException) or item.get("type") in {
+                            "cancelled",
+                            "end",
+                            "error",
+                            "sse_event_too_large",
+                            "websocket_close",
+                            "websocket_error",
+                        }:
+                            break
             except (TimeoutError, NativeEgressError):
                 pass
         self._finish_request(request_id, generation, events)

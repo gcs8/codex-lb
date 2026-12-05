@@ -1555,3 +1555,71 @@ async def test_native_long_event_type_uses_bounded_python_handoff(
     assert isinstance(result[0], native_module.NativeResponsesEvent)
     assert result[0].event_type is None
     assert result[0].python_normalization
+
+
+@pytest.mark.asyncio
+async def test_upgrade_rejection_uses_selected_direct_native_http(native_worker, monkeypatch):
+    attempts = []
+    terminal = b'data: {"type":"response.completed","response":{"id":"fallback"}}\n\n'
+
+    async def handler(_reader, writer, head, body):
+        attempts.append((head.split(b" ", 1)[0], body))
+        if head.startswith(b"GET "):
+            writer.write(b"HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+        else:
+            await _start_chunked_response(writer)
+            await _write_chunk(writer, terminal)
+            await _finish_chunks(writer)
+
+    monkeypatch.setattr(proxy_module, "_resolve_stream_transport", lambda **_: "websocket")
+    async with _serve_http(handler) as base_url, aiohttp.ClientSession() as session:
+        monkeypatch.setattr(session, "post", _UnexpectedPythonSession().post)
+        request = _request("fallback")
+        events = [
+            event
+            async for event in stream_responses(
+                request,
+                {},
+                "access",
+                "account",
+                base_url=base_url,
+                session=session,
+                native_egress_client=native_worker,
+                upstream_stream_transport_override="auto",
+            )
+        ]
+    assert events == [terminal.decode()]
+    assert [method for method, _ in attempts] == [b"GET", b"POST"]
+    assert json.loads(attempts[1][1]) == request.to_payload()
+
+
+@pytest.mark.asyncio
+async def test_stream_header_wait_uses_idle_budget(native_worker, routed):
+    async def handler(reader, _writer, _head, _body):
+        await reader.read()
+
+    async with _serve_http(handler) as base_url:
+        with override_stream_timeouts(idle_timeout_seconds=0.1):
+            events = await asyncio.wait_for(
+                _collect(_stream(base_url, native_worker, "header-wait", routed=routed)), timeout=3
+            )
+    assert len(events) == 1
+    response = cast(dict[str, Any], _payload(events[0])["response"])
+    assert response["error"]["code"] == "stream_idle_timeout"
+
+
+@pytest.mark.asyncio
+async def test_blank_sse_separators_preserve_idle_deadline(native_worker):
+    async def handler(_reader, writer, _head, _body):
+        await _start_chunked_response(writer)
+        for _ in range(30):
+            await _write_chunk(writer, b"\n\n")
+            await asyncio.sleep(0.02)
+        await _finish_chunks(writer)
+
+    async with _serve_http(handler) as base_url:
+        with override_stream_timeouts(idle_timeout_seconds=0.3):
+            events = await _collect(_stream(base_url, native_worker, "separators"))
+    response = cast(dict[str, Any], _payload(events[0])["response"])
+    assert response["error"]["code"] == "stream_idle_timeout"

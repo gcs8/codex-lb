@@ -486,9 +486,11 @@ async def test_fetch_usage_native_retry_status_closes_without_reading_body(
     ("body", "expected_message"),
     [
         (b"upstream exploded", "upstream exploded"),
+        (b"invalid \xff", "invalid �"),
+        (b'{"error":{"code":12,"message":{"value":7}}}', "Usage fetch failed (503)"),
         (b'["invalid", "shape"]', "['invalid', 'shape']"),
     ],
-    ids=["invalid-json-text", "valid-non-object-json"],
+    ids=["invalid-json-text", "replacement-text", "non-string-detail", "valid-non-object-json"],
 )
 async def test_fetch_usage_native_error_body_matches_python_safe_json_semantics(
     monkeypatch: pytest.MonkeyPatch,

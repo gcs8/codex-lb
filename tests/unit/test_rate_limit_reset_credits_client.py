@@ -500,3 +500,16 @@ def test_build_snapshot_returns_none_expiry_when_no_available_credit() -> None:
         {"credits": [{"id": "a", "status": "redeemed"}], "available_count": 0}
     )
     assert build_snapshot(response).nearest_expires_at is None
+
+
+@pytest.mark.asyncio
+async def test_reset_credit_error_preserves_status_and_valid_detail() -> None:
+    body = {"error": {"code": 17, "message": "unavailable"}}
+    client = StubRetryClient([StubResponse(403, body, "")], ClientState())
+    with pytest.raises(ResetCreditFetchError) as caught:
+        await fetch_reset_credits(
+            "access", "account", base_url="https://upstream.test", client=cast(Any, client), allow_direct_egress=True
+        )
+    assert caught.value.status_code == 403
+    assert caught.value.message == "unavailable"
+    assert caught.value.code is None

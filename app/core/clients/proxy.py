@@ -456,6 +456,8 @@ async def _service_circuit_breaker_context(
 def _is_process_network_transport_error(exc: BaseException) -> bool:
     # A permanent lookup failure for the configured proxy hostname identifies
     # that endpoint, not a host-wide outage; transient proxy DNS remains neutral.
+    if isinstance(exc, NativeEgressTransportError) and exc.is_helper_failure:
+        return True
     return is_process_network_failure(
         exc,
         include_permanent_dns=not is_proxy_endpoint_failure(exc),
@@ -2920,13 +2922,16 @@ async def _stream_responses_via_websocket(
         _remaining_total_timeout(effective_total_timeout, request_started_at, time.monotonic())
         or effective_connect_timeout,
     )
-    owns_codex_client = False
+    routed_cleanup = contextlib.AsyncExitStack()
     websocket_context: Any | None = None
     active_codex_client: CodexClient | None = None
     if route is not None:
-        owns_codex_client = codex_client is None
-        active_codex_client = codex_client or CodexClient(create_codex_session())
+        if circuit_breaker is not None and await circuit_breaker.pre_call_check():
+            routed_cleanup.push_async_callback(circuit_breaker.release_half_open_probe)
         try:
+            active_codex_client = codex_client or CodexClient(create_codex_session())
+            if codex_client is None:
+                routed_cleanup.push_async_callback(active_codex_client.close)
             opener = getattr(active_codex_client, "open_ws_with_route_metadata", None)
             if callable(opener):
                 result = await opener(
@@ -2957,29 +2962,34 @@ async def _stream_responses_via_websocket(
                     route_trace.record(route=route, fallback_used=False)
                 if not hasattr(websocket_context, "__aenter__"):
                     websocket_context = None
-        except Exception as exc:
-            await _record_lifecycle_failure(exc)
-            if owns_codex_client:
-                await active_codex_client.close()
-            error_code = (
-                exc.error_code
-                if isinstance(exc, CodexTransportError) and exc.error_code is not None
-                else process_network_error_code(
-                    exc,
-                    fallback="upstream_unavailable",
-                    include_permanent_dns=False,
+        except BaseException as exc:
+            try:
+                if not isinstance(exc, Exception):
+                    raise
+                await _record_lifecycle_failure(exc)
+                error_code = (
+                    exc.error_code
+                    if isinstance(exc, CodexTransportError) and exc.error_code is not None
+                    else process_network_error_code(
+                        exc,
+                        fallback="upstream_unavailable",
+                        include_permanent_dns=False,
+                    )
                 )
-            )
-            if error_code == PROCESS_NETWORK_UNAVAILABLE_CODE and not (
-                isinstance(exc, CodexTransportError) and exc.retryable_same_contract
-            ):
-                raise CodexTransportError(
-                    codex_transport_error_message("websocket connect", route.endpoint_id, exc),
-                    status_code=exc.status_code if isinstance(exc, CodexTransportError) else None,
-                    error_code=error_code,
-                    retryable_same_contract=True,
-                ) from exc
-            raise
+                if error_code == PROCESS_NETWORK_UNAVAILABLE_CODE and not (
+                    isinstance(exc, CodexTransportError) and exc.retryable_same_contract
+                ):
+                    raise CodexTransportError(
+                        codex_transport_error_message("websocket connect", route.endpoint_id, exc),
+                        status_code=exc.status_code if isinstance(exc, CodexTransportError) else None,
+                        error_code=error_code,
+                        retryable_same_contract=True,
+                    ) from exc
+                raise
+            finally:
+                cancellation = await _await_cleanup_deferring_cancellation(routed_cleanup.aclose())
+                if cancellation is not None:
+                    raise cancellation
     else:
         try:
             websocket_cm, websocket = await _open_upstream_websocket(
@@ -3100,9 +3110,12 @@ async def _stream_responses_via_websocket(
             else:
                 await _close_unmanaged_websocket(websocket)
         finally:
-            if owns_codex_client and active_codex_client is not None:
-                await active_codex_client.close()
-            await _release_bound_half_open_probe(websocket)
+            if route is not None:
+                cancellation = await _await_cleanup_deferring_cancellation(routed_cleanup.aclose())
+                if cancellation is not None:
+                    raise cancellation
+            else:
+                await _release_bound_half_open_probe(websocket)
 
 
 def _build_websocket_response_create_payload(payload_dict: JsonObject) -> JsonObject:
@@ -3881,6 +3894,10 @@ async def _stream_responses_with_session(
             async with contextlib.aclosing(_stream_via_http_attempt(current_headers, current_timeout)) as attempt:
                 async for event_block in attempt:
                     yield event_block
+        except (NativeEgressTransportError, CodexTransportError) as exc:
+            if exc.failure_phase == "response_head_timeout":
+                raise StreamIdleTimeoutError() from exc
+            raise
         except aiohttp.SocketTimeoutError as exc:
             # A socket read timeout means the connection was established and
             # then produced nothing. That is an idle stream, not a transport
@@ -3905,7 +3922,7 @@ async def _stream_responses_with_session(
                     "json": payload_dict,
                     "headers": current_headers,
                     "skip_auto_headers": frozenset({aiohttp.hdrs.ACCEPT_ENCODING}),
-                    "timeout": remaining_request_timeout or request_total_timeout,
+                    "timeout": current_timeout,
                     "buffer_response": False,
                 }
                 if not non_streaming_http:
@@ -4214,7 +4231,7 @@ async def _stream_responses_with_session(
         rejection_message: str,
     ) -> AsyncGenerator[str, None]:
         nonlocal transport, upstream_headers, method, remaining_request_timeout, timeout, started_at, payload_dict
-        nonlocal payload_json
+        nonlocal payload_json, active_native_egress_client
 
         logger.warning(
             "upstream_websocket_handshake_rejected request_id=%s status=%s target=%s retrying_transport=http",
@@ -4235,9 +4252,11 @@ async def _stream_responses_with_session(
 
         transport = "http"
         payload_dict = http_payload_dict
+        if route is None:
+            active_native_egress_client = native_egress_client or discover_native_egress_client()
         payload_json = (
             json.dumps(payload_dict, ensure_ascii=True, separators=(",", ":"))
-            if "upstream_payload" in settings.trace_channels
+            if active_native_egress_client is not None or "upstream_payload" in settings.trace_channels
             else None
         )
         upstream_headers = _build_upstream_headers(
@@ -4450,8 +4469,10 @@ async def _stream_responses_with_session(
         )
         return
     except NativeEgressTransportError as exc:
-        retryable_same_contract = exc.retryable_same_contract
+        retryable_same_contract = exc.retryable_same_contract and not exc.is_tls_verification_failure
         native_error_code = "upstream_unavailable" if retryable_same_contract else "upstream_error"
+        if exc.is_helper_failure:
+            native_error_code = PROCESS_NETWORK_UNAVAILABLE_CODE
         native_error_message = str(exc) or "Native upstream request failed"
         error_code = native_error_code
         error_message = native_error_message
@@ -5190,12 +5211,7 @@ class _CompactCommandTransport:
                 and transport_error.retryable_same_contract
                 and not transport_error.is_tls_verification_failure
             )
-            process_failure = transport_error is not None and transport_error.failure_phase in {
-                "helper_exit",
-                "helper_read",
-                "helper_write",
-                "shutdown",
-            }
+            process_failure = transport_error is not None and transport_error.is_helper_failure
             error_code = PROCESS_NETWORK_UNAVAILABLE_CODE if process_failure else "upstream_unavailable"
             error_message = "Native compact upstream request failed"
             failure_detail = "native_transport_error"
@@ -5828,6 +5844,7 @@ async def transcribe_audio(
     session: aiohttp.ClientSession | None = None,
     route: ResolvedUpstreamRoute | None = None,
     codex_client: CodexClient | None = None,
+    native_egress_client: NativeEgressClient | None = None,
     route_trace: UpstreamProxyRouteTrace | None = None,
     allow_direct_egress: bool = True,
 ) -> dict[str, JsonValue]:
@@ -5844,6 +5861,7 @@ async def transcribe_audio(
             session=client_session,
             route=route,
             codex_client=codex_client,
+            native_egress_client=native_egress_client,
             route_trace=route_trace,
             allow_direct_egress=allow_direct_egress,
         )
@@ -5862,6 +5880,7 @@ async def _transcribe_audio_with_session(
     base_url: str | None = None,
     route: ResolvedUpstreamRoute | None = None,
     codex_client: CodexClient | None = None,
+    native_egress_client: NativeEgressClient | None = None,
     route_trace: UpstreamProxyRouteTrace | None = None,
     allow_direct_egress: bool = False,
 ) -> dict[str, JsonValue]:
@@ -5932,7 +5951,9 @@ async def _transcribe_audio_with_session(
     try:
         if route is not None:
             owns_codex_client = codex_client is None
-            active_codex_client = codex_client or CodexClient(create_codex_session())
+            active_codex_client = codex_client or CodexClient(
+                create_codex_session(), native_egress_client=native_egress_client
+            )
             data_fields: dict[str, str] = {}
             if prompt is not None:
                 data_fields["prompt"] = prompt

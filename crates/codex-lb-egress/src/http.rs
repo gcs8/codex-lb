@@ -36,6 +36,8 @@ pub(crate) struct ClientKey {
     pub(crate) decode_response: bool,
 }
 
+pub(crate) const MAX_POOLED_CLIENTS: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct ClientPool {
     pub(crate) clients: HashMap<ClientKey, reqwest::Client>,
@@ -64,6 +66,11 @@ impl ClientPool {
             builder = builder.proxy(reqwest::Proxy::all(proxy_url)?);
         }
         let client = builder.build()?;
+        if self.clients.len() >= MAX_POOLED_CLIENTS
+            && let Some(evicted) = self.clients.keys().next().cloned()
+        {
+            self.clients.remove(&evicted);
+        }
         self.clients.insert(key.clone(), client.clone());
         Ok(client)
     }
@@ -157,18 +164,21 @@ async fn execute_sse_body(
     let mut framer = SseFramer::new(options.max_event_bytes);
     let mut collector = options.collect_compact.then(CompactCollector::default);
     let mut batch = EventBatch::default();
+    let mut deadline = tokio::time::Instant::now() + idle_timeout;
     loop {
-        let chunk = tokio::time::timeout(idle_timeout, response.chunk())
+        let chunk = tokio::time::timeout_at(deadline, response.chunk())
             .await
             .map_err(|_| StreamIdleTimeout)??;
         let Some(chunk) = chunk else {
             break;
         };
+        let mut active = framer.event_in_progress();
         for read in chunk.chunks(SSE_READ_CHUNK_SIZE) {
             framer.push(read);
             loop {
                 match framer.next_event() {
                     Ok(Some(text)) => {
+                        active = true;
                         if consume_sse(
                             output,
                             request_id,
@@ -191,6 +201,11 @@ async fn execute_sse_body(
                 }
             }
             batch.flush(output).await?;
+        }
+        if active || framer.event_in_progress() {
+            deadline = tokio::time::Instant::now() + idle_timeout;
+        } else if tokio::time::Instant::now() >= deadline {
+            return Err(StreamIdleTimeout.into());
         }
     }
     match framer.finish() {

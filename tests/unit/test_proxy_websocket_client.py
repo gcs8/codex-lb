@@ -45,6 +45,7 @@ from app.core.clients.proxy_websocket import (
     connect_responses_websocket,
 )
 from app.core.upstream_proxy import ResolvedProxyEndpoint, ResolvedUpstreamRoute
+from app.modules.proxy._service.support import websocket_connect_transport_failure_code
 from tests.unit._proxy_test_helpers import runtime_basic_auth_url
 
 
@@ -635,7 +636,7 @@ async def test_native_direct_websocket_denial_does_not_open_python_transport(mon
             allow_direct_egress=True,
         )
 
-    assert exc_info.value.status_code == 502
+    assert exc_info.value.status_code == 429
     assert _proxy_error_code(exc_info.value) == "rate_limit_exceeded"
     python_connect.assert_not_awaited()
 
@@ -2375,3 +2376,54 @@ async def test_live_connector_preserves_version_specific_alpha_without_synthesis
     assert lowered.get("openai-alpha") == supplied_alpha
     assert "openai-beta" not in lowered
     assert "sec-websocket-protocol" not in lowered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "headers", "fallback"),
+    [
+        (401, (), False),
+        (403, (), False),
+        (426, (), False),
+        (503, (), True),
+        (403, (("cf-mitigated", "challenge"),), True),
+    ],
+)
+async def test_native_upgrade_retains_status_and_transport_provenance(monkeypatch, status, headers, fallback):
+    error = NativeEgressTransportError("upgrade", failure_phase="connect", status_code=status, headers=headers)
+    native = SimpleNamespace(websocket=AsyncMock(side_effect=error))
+    monkeypatch.setattr(proxy_websocket_module, "discover_native_egress_client", lambda: native)
+    with pytest.raises(ProxyResponseError) as caught:
+        await connect_responses_websocket({}, "access", "account", allow_direct_egress=True)
+    assert caught.value.status_code == status
+    assert (
+        caught.value.failure_detail == proxy_websocket_module.UPSTREAM_WEBSOCKET_TRANSPORT_FAILURE_DETAIL
+    ) == fallback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "tls", "retryable", "code", "fallback"),
+    [
+        ("helper_exit", False, False, "proxy_network_unavailable", False),
+        ("connect", True, False, "upstream_unavailable", False),
+        ("timeout", False, False, "upstream_unavailable", True),
+    ],
+)
+async def test_native_connect_classification(monkeypatch, phase, tls, retryable, code, fallback):
+    error = NativeEgressTransportError(
+        "connect", failure_phase=phase, retryable_same_contract=phase != "helper_exit", is_tls_verification_failure=tls
+    )
+    native = SimpleNamespace(websocket=AsyncMock(side_effect=error))
+    monkeypatch.setattr(proxy_websocket_module, "discover_native_egress_client", lambda: native)
+    with pytest.raises(ProxyResponseError) as caught:
+        await connect_responses_websocket({}, "access", "account", allow_direct_egress=True)
+    assert caught.value.retryable_same_contract is retryable
+    assert _proxy_error_code(caught.value) == code
+    decision = websocket_connect_transport_failure_code(
+        caught.value, confirmed_pre_dispatch=is_confirmed_pre_dispatch_transport_error(caught.value)
+    )
+    assert decision == (code if fallback else None)
+    assert (
+        caught.value.failure_detail == proxy_websocket_module.UPSTREAM_WEBSOCKET_TRANSPORT_FAILURE_DETAIL
+    ) == fallback

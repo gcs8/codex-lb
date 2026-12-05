@@ -282,35 +282,17 @@ async def exchange_device_token(
             timeout=timeout_seconds or OAUTH_TIMEOUT_SECONDS,
         )
         data = await _safe_codex_json(resp)
-        payload_data = _validate_oauth_token_payload(data, "Device auth response invalid")
         status = _codex_status(resp)
-        if status in (403, 404):
-            return None
-        if status >= 400:
-            if _is_pending_error(payload_data):
-                return None
-            logger.warning("Device token request failed request_id=%s status=%s", get_request_id(), status)
-            raise _oauth_error_from_payload(payload_data, status)
-        if _is_pending_error(payload_data):
-            return None
     else:
-        async with lease_http_session(session) as client_session:
-            async with client_session.post(url, json=payload, headers=headers, timeout=timeout) as resp:
-                data = await _safe_json(resp)
-                payload_data = _validate_oauth_token_payload(data, "Device auth response invalid")
-                if resp.status in (403, 404):
-                    return None
-                if resp.status >= 400:
-                    if _is_pending_error(payload_data):
-                        return None
-                    logger.warning(
-                        "Device token request failed request_id=%s status=%s",
-                        get_request_id(),
-                        resp.status,
-                    )
-                    raise _oauth_error_from_payload(payload_data, resp.status)
-                if _is_pending_error(payload_data):
-                    return None
+        status, data = await _direct_post_json(url, session=session, json=payload, headers=headers, timeout=timeout)
+    if status in (403, 404):
+        return None
+    payload_data = _validate_oauth_token_payload(data, "Device auth response invalid")
+    if _is_pending_error(payload_data):
+        return None
+    if status >= 400:
+        logger.warning("Device token request failed request_id=%s status=%s", get_request_id(), status)
+        raise _oauth_error_from_payload(payload_data, status)
 
     if payload_data.authorization_code:
         if not payload_data.code_verifier:
@@ -322,6 +304,7 @@ async def exchange_device_token(
             redirect_uri=redirect_uri,
             base_url=base_url,
             client_id=OAUTH_CLIENT_ID,
+            session=session,
             timeout_seconds=timeout_seconds,
             route=route,
             codex_client=codex_client,

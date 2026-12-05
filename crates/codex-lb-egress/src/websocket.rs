@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -88,7 +88,7 @@ pub(crate) async fn execute_websocket(
     request: NativeWebSocketRequest,
     mut commands: mpsc::Receiver<WebSocketCommand>,
     output: &Output,
-) -> Result<(), NativeWebSocketFailure> {
+) -> Result<NativeEvent, NativeWebSocketFailure> {
     let request_id = request.request_id.clone();
     let connect_timeout = Duration::from_millis(request.connect_timeout_ms);
     let connected = tokio::time::timeout(connect_timeout, connect_native_websocket(&request))
@@ -115,7 +115,11 @@ pub(crate) async fn execute_websocket(
     let mut ping_sequence = 0_u64;
     let mut awaiting_pong = None;
 
+    let write_timeout = ping_timeout
+        .unwrap_or(Duration::from_secs(30))
+        .min(Duration::from_secs(30));
     loop {
+        let pending_deadline = awaiting_pong.as_ref().map(|_| pong_deadline.deadline());
         tokio::select! {
             _ = &mut next_ping, if ping_interval.is_some() => {
                 let interval = ping_interval.expect("guarded ping interval");
@@ -123,7 +127,7 @@ pub(crate) async fn execute_websocket(
                 if awaiting_pong.is_none() {
                     ping_sequence = ping_sequence.wrapping_add(1);
                     let payload = Bytes::copy_from_slice(&ping_sequence.to_be_bytes());
-                    websocket.send(Message::Ping(payload.clone())).await?;
+                    send_frame(&mut websocket, Message::Ping(payload.clone()), write_timeout, pending_deadline).await?;
                     if let Some(timeout) = ping_timeout {
                         awaiting_pong = Some(payload);
                         pong_deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
@@ -135,11 +139,11 @@ pub(crate) async fn execute_websocket(
             }
             command = commands.recv() => {
                 let Some(command) = command else {
-                    return Ok(());
+                    return Ok(NativeEvent::Cancelled { request_id });
                 };
                 match command {
                     WebSocketCommand::Send { command_id, message } => {
-                        match websocket.send(message).await {
+                        match send_frame(&mut websocket, message, write_timeout, pending_deadline).await {
                             Ok(()) => {
                                 emit(
                                     output,
@@ -150,13 +154,7 @@ pub(crate) async fn execute_websocket(
                                 ).await?;
                             }
                             Err(error) => {
-                                emit_websocket_error(
-                                    output,
-                                    &request_id,
-                                    Some(command_id),
-                                    &NativeWebSocketFailure::WebSocket(error),
-                                ).await?;
-                                return Ok(());
+                                return Ok(websocket_error(&request_id, Some(command_id), &error));
                             }
                         }
                     }
@@ -165,7 +163,7 @@ pub(crate) async fn execute_websocket(
                             code: CloseCode::from(code),
                             reason: reason.clone().into(),
                         };
-                        match websocket.send(Message::Close(Some(frame))).await {
+                        match send_frame(&mut websocket, Message::Close(Some(frame)), write_timeout, pending_deadline).await {
                             Ok(()) => {
                                 emit(
                                     output,
@@ -174,24 +172,14 @@ pub(crate) async fn execute_websocket(
                                         command_id,
                                     },
                                 ).await?;
-                                emit(
-                                    output,
-                                    &NativeEvent::WebsocketClose {
-                                        request_id,
-                                        code: Some(code),
-                                        reason: (!reason.is_empty()).then_some(reason),
-                                    },
-                                ).await?;
-                                return Ok(());
+                                return Ok(NativeEvent::WebsocketClose {
+                                    request_id,
+                                    code: Some(code),
+                                    reason: (!reason.is_empty()).then_some(reason),
+                                });
                             }
                             Err(error) => {
-                                emit_websocket_error(
-                                    output,
-                                    &request_id,
-                                    Some(command_id),
-                                    &NativeWebSocketFailure::WebSocket(error),
-                                ).await?;
-                                return Ok(());
+                                return Ok(websocket_error(&request_id, Some(command_id), &error));
                             }
                         }
                     }
@@ -239,9 +227,7 @@ pub(crate) async fn execute_websocket(
                         ).await?;
                     }
                     Some(Ok(Message::Ping(payload))) => {
-                        if let Err(error) = websocket.send(Message::Pong(payload)).await {
-                            return Err(error.into());
-                        }
+                        send_frame(&mut websocket, Message::Pong(payload), write_timeout, pending_deadline).await?;
                     }
                     Some(Ok(Message::Pong(payload))) => {
                         if awaiting_pong.as_ref().is_some_and(|expected| expected == &payload) {
@@ -257,24 +243,12 @@ pub(crate) async fn execute_websocket(
                                 )
                             })
                             .unwrap_or((None, None));
-                        emit(
-                            output,
-                            &NativeEvent::WebsocketClose { request_id, code, reason },
-                        ).await?;
-                        return Ok(());
+                        return Ok(NativeEvent::WebsocketClose { request_id, code, reason });
                     }
                     Some(Ok(Message::Frame(_))) => {}
                     Some(Err(error)) => return Err(error.into()),
                     None => {
-                        emit(
-                            output,
-                            &NativeEvent::WebsocketClose {
-                                request_id,
-                                code: None,
-                                reason: None,
-                            },
-                        ).await?;
-                        return Ok(());
+                        return Ok(NativeEvent::WebsocketClose { request_id, code: None, reason: None });
                     }
                 }
             }
@@ -282,15 +256,40 @@ pub(crate) async fn execute_websocket(
     }
 }
 
+async fn send_frame(
+    socket: &mut NativeWebSocket,
+    message: Message,
+    write_timeout: Duration,
+    pong_deadline: Option<tokio::time::Instant>,
+) -> Result<(), NativeWebSocketFailure> {
+    let deadline = tokio::time::Instant::now() + write_timeout;
+    let deadline = pong_deadline.map_or(deadline, |pong| pong.min(deadline));
+    tokio::time::timeout_at(deadline, socket.send(message))
+        .await
+        .map_err(|_| NativeWebSocketFailure::LivenessTimeout)??;
+    Ok(())
+}
+
 pub(crate) async fn connect_native_websocket(
     native_request: &NativeWebSocketRequest,
 ) -> Result<(NativeWebSocket, WebSocketResponse), WebSocketError> {
     let mut request = native_request.url.as_str().into_client_request()?;
     for (name, value) in &native_request.headers {
-        request.headers_mut().append(
-            WebSocketHeaderName::from_bytes(name.as_bytes())?,
-            WebSocketHeaderValue::from_str(value)?,
-        );
+        let name = WebSocketHeaderName::from_bytes(name.as_bytes())?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "connection"
+                | "upgrade"
+                | "sec-websocket-key"
+                | "sec-websocket-version"
+                | "sec-websocket-extensions"
+        ) {
+            continue;
+        }
+        request
+            .headers_mut()
+            .append(name, WebSocketHeaderValue::from_str(value)?);
     }
 
     let host = request
@@ -308,7 +307,11 @@ pub(crate) async fn connect_native_websocket(
         })
         .ok_or(tokio_tungstenite::tungstenite::error::UrlError::UnsupportedUrlScheme)?;
 
-    let tls_config = native_tls_config()?;
+    let connector = if request.uri().scheme_str() == Some("wss") {
+        Connector::Rustls(native_tls_config()?)
+    } else {
+        Connector::Plain
+    };
     let stream: Box<dyn AsyncIo> = match native_request.proxy_url.as_deref() {
         None => Box::new(TcpStream::connect(host_port(&host, port)).await?),
         Some(proxy_url) => {
@@ -316,11 +319,16 @@ pub(crate) async fn connect_native_websocket(
             let stream = TcpStream::connect(proxy.config.authority()).await?;
             let stream: Box<dyn AsyncIo> = if proxy.tls {
                 let server_name = rustls::pki_types::ServerName::try_from(
-                    proxy.config.host.clone(),
+                    proxy
+                        .config
+                        .host
+                        .trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .to_owned(),
                 )
                 .map_err(|_| tokio_tungstenite::tungstenite::error::TlsError::InvalidDnsName)?;
                 Box::new(
-                    TlsConnector::from(tls_config.clone())
+                    TlsConnector::from(native_tls_config()?)
                         .connect(server_name, stream)
                         .await
                         .map_err(WebSocketError::Io)?,
@@ -336,7 +344,7 @@ pub(crate) async fn connect_native_websocket(
         request,
         stream,
         Some(native_websocket_config(native_request.max_message_bytes)),
-        Some(Connector::Rustls(tls_config)),
+        Some(connector),
     )
     .await
 }
@@ -351,19 +359,24 @@ pub(crate) fn native_websocket_config(max_message_bytes: usize) -> WebSocketConf
 }
 
 fn native_tls_config() -> Result<Arc<ClientConfig>, WebSocketError> {
-    let certificates = rustls_native_certs::load_native_certs();
-    let mut roots = RootCertStore::empty();
-    roots.add_parsable_certificates(certificates.certs);
-    if roots.is_empty() {
-        return Err(WebSocketError::Io(std::io::Error::other(
-            "native certificate store is empty",
-        )));
-    }
-    Ok(Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    ))
+    static CONFIG: OnceLock<Option<Arc<ClientConfig>>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let certificates = rustls_native_certs::load_native_certs();
+            let mut roots = RootCertStore::empty();
+            roots.add_parsable_certificates(certificates.certs);
+            (!roots.is_empty()).then(|| {
+                Arc::new(
+                    ClientConfig::builder()
+                        .with_root_certificates(roots)
+                        .with_no_client_auth(),
+                )
+            })
+        })
+        .clone()
+        .ok_or_else(|| {
+            WebSocketError::Io(std::io::Error::other("native certificate store is empty"))
+        })
 }
 
 #[derive(Debug)]
@@ -442,16 +455,23 @@ pub(crate) async fn emit_websocket_setup_error(
     .await
 }
 
-pub(crate) async fn emit_websocket_error(
-    output: &Output,
+pub(crate) fn websocket_error(
     request_id: &str,
     command_id: Option<String>,
     failure: &NativeWebSocketFailure,
-) -> Result<(), std::io::Error> {
+) -> NativeEvent {
+    if matches!(failure, NativeWebSocketFailure::Output(error) if error.kind() == std::io::ErrorKind::InvalidData)
+    {
+        return NativeEvent::WebsocketClose {
+            request_id: request_id.to_owned(),
+            code: Some(1009),
+            reason: Some("websocket event exceeds line limit".to_owned()),
+        };
+    }
     let (message, phase, retryable, tls_verification, status, headers, body) = match failure {
         NativeWebSocketFailure::Timeout => (
             "native websocket connection timed out",
-            "connect",
+            "timeout",
             true,
             false,
             None,
@@ -474,10 +494,9 @@ pub(crate) async fn emit_websocket_error(
             false,
             Some(response.status().as_u16()),
             websocket_headers(response.headers()),
-            response
-                .body()
-                .as_ref()
-                .map(|body| base64::engine::general_purpose::STANDARD.encode(body)),
+            response.body().as_ref().map(|body| {
+                base64::engine::general_purpose::STANDARD.encode(&body[..body.len().min(64 * 1024)])
+            }),
         ),
         NativeWebSocketFailure::Connect(WebSocketError::Io(_)) => {
             let tls_verification = websocket_tls_verification_failure(failure);
@@ -531,21 +550,17 @@ pub(crate) async fn emit_websocket_error(
             None,
         ),
     };
-    emit(
-        output,
-        &NativeEvent::WebsocketError {
-            request_id: request_id.to_owned(),
-            command_id,
-            message: message.to_owned(),
-            failure_phase: phase.to_owned(),
-            retryable_same_contract: retryable,
-            is_tls_verification_failure: tls_verification,
-            status,
-            headers,
-            body,
-        },
-    )
-    .await
+    NativeEvent::WebsocketError {
+        request_id: request_id.to_owned(),
+        command_id,
+        message: message.to_owned(),
+        failure_phase: phase.to_owned(),
+        retryable_same_contract: retryable,
+        is_tls_verification_failure: tls_verification,
+        status,
+        headers,
+        body,
+    }
 }
 
 fn websocket_tls_verification_failure(failure: &NativeWebSocketFailure) -> bool {

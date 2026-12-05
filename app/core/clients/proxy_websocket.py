@@ -488,7 +488,7 @@ def _native_websocket_transport_error(
             f"Upstream websocket {operation} failed",
             error_code=UPSTREAM_WEBSOCKET_LIVENESS_TIMEOUT_CODE,
         )
-    account_neutral = phase in {"helper_exit", "helper_read", "helper_write", "shutdown"}
+    account_neutral = isinstance(exc, NativeEgressTransportError) and exc.is_helper_failure
     return UpstreamWebSocketTransportError(
         f"Upstream websocket {operation} failed",
         error_code=PROCESS_NETWORK_UNAVAILABLE_CODE if account_neutral else "upstream_unavailable",
@@ -1237,6 +1237,8 @@ def _native_websocket_handshake_error(
     policy: _UpstreamWebSocketPolicy,
 ) -> ProxyResponseError:
     status_code = exc.status_code if exc.status_code is not None and 400 <= exc.status_code <= 599 else 502
+    headers = Headers(exc.headers)
+    error_code = PROCESS_NETWORK_UNAVAILABLE_CODE if exc.is_helper_failure else "upstream_unavailable"
     if policy.credential_safe_connect_errors:
         message = (
             f"Upstream websocket handshake failed with HTTP {status_code}"
@@ -1244,12 +1246,11 @@ def _native_websocket_handshake_error(
             else "Upstream websocket connection failed"
         )
         payload = openai_error(
-            "upstream_websocket_handshake_failed" if exc.status_code is not None else "upstream_unavailable",
+            "upstream_websocket_handshake_failed" if exc.status_code is not None else error_code,
             message,
             error_type="server_error",
         )
     elif exc.status_code is not None:
-        headers = Headers(exc.headers)
         payload = _handshake_error_payload(
             status_code,
             f"Upstream websocket error: HTTP {status_code}",
@@ -1262,13 +1263,27 @@ def _native_websocket_handshake_error(
             if exc.failure_phase == "timeout"
             else "Upstream websocket connection failed"
         )
-        payload = openai_error("upstream_unavailable", message, error_type="server_error")
+        payload = openai_error(error_code, message, error_type="server_error")
+    retryable = exc.retryable_same_contract and not exc.is_tls_verification_failure
+    failure_detail = "native_websocket_pre_dispatch" if retryable else "transport_error"
+    if (
+        not exc.is_helper_failure
+        and not exc.is_tls_verification_failure
+        and (
+            exc.failure_phase == "timeout"
+            or (exc.status_code is not None and exc.status_code >= 500)
+            or _is_upstream_edge_challenge(exc.status_code, headers=headers, body=exc.body)
+        )
+    ):
+        # Transport fallback keeps the account and switches to HTTP.
+        retryable = False
+        failure_detail = UPSTREAM_WEBSOCKET_TRANSPORT_FAILURE_DETAIL
     return ProxyResponseError(
-        status_code if policy.preserve_handshake_status else 502,
+        status_code,
         payload,
         failure_phase="connect",
-        retryable_same_contract=exc.retryable_same_contract,
-        failure_detail="native_websocket_pre_dispatch" if exc.retryable_same_contract else "transport_error",
+        retryable_same_contract=retryable,
+        failure_detail=failure_detail,
         failure_exception_type=type(exc).__name__,
     )
 
