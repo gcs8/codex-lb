@@ -1406,7 +1406,7 @@ class _HTTPBridgeStreamingMixin:
                     api_key_reservation=reservation,
                     request_id=request_id,
                     client_ip=client_ip,
-                    preserve_responses_lite_client_metadata=bridge_uses_responses_lite,
+                    **({"preserve_responses_lite_client_metadata": True} if bridge_uses_responses_lite else {}),
                 )
             request_state.file_required_preferred_account = rewritten_file_account_id is not None
             request_state.capacity_startup_wait_event = capacity_startup_wait_event

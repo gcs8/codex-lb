@@ -112,6 +112,7 @@ from app.modules.dashboard_auth.service import (
     get_invite_lookup_rate_limiter,
     get_login_failed_audit_rate_limiter,
     get_password_address_rate_limiter,
+    get_password_management_rate_limiter,
     get_password_rate_limiter,
     get_step_up_cookie_store,
     get_totp_rate_limiter,
@@ -586,7 +587,7 @@ async def get_dashboard_auth_session(
 
 async def _limit_password_management(request: Request, context: DashboardAuthContext) -> None:
     try:
-        await get_password_rate_limiter().check_and_increment(
+        await get_password_management_rate_limiter().check_and_increment(
             _session_client_key(request, prefix="password_management"), context.session
         )
     except DashboardRateLimitError as exc:

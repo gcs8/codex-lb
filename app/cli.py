@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.codex_sessions_retag import RetagProgress, RetagResult, default_codex_home, retag_codex_sessions
 from app.core.ingress_limits import MAX_DECOMPRESSED_RESPONSES_BODY_BYTES
+from app.core.metrics import set_metrics_bind_host
 
 if TYPE_CHECKING:
     from app.core.runtime_logging import LogConfig
@@ -159,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     port = _parse_server_port(args.port)
     timeout_keep_alive = _parse_server_timeout_keep_alive(args.timeout_keep_alive)
     ws_max_size = _parse_server_ws_max_size(args.ws_max_size)
-    os.environ["HOST"] = args.host
+    set_metrics_bind_host(args.host)
     os.environ["PORT"] = str(port)
 
     _run_server(

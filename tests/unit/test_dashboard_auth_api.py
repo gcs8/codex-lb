@@ -396,7 +396,7 @@ async def test_password_change_reissued_cookie_never_outlives_the_replaced_sessi
     )
     runtime = _runtime_settings()
     with (
-        patch("app.modules.dashboard_auth.api.get_password_rate_limiter", return_value=limiter),
+        patch("app.modules.dashboard_auth.api.get_password_management_rate_limiter", return_value=limiter),
         patch("app.modules.dashboard_auth.api.time", return_value=now),
         patch("app.core.auth.dashboard_session_ttl._get_settings", return_value=runtime),
         patch("app.core.request_locality.get_settings", return_value=runtime),

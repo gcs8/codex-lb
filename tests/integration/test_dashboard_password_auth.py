@@ -763,9 +763,9 @@ async def test_roles_without_all_scope_dashboard_read_are_refused_by_the_session
 
 @pytest.mark.asyncio
 async def test_management_endpoints_share_a_bounded_address_budget(async_client, monkeypatch):
-    from app.modules.dashboard_auth.service import get_password_rate_limiter
+    from app.modules.dashboard_auth.service import get_password_management_rate_limiter
 
-    monkeypatch.setattr(get_password_rate_limiter(), "max_attempts", 1)
+    monkeypatch.setattr(get_password_management_rate_limiter(), "max_attempts", 1)
     await _setup(async_client)
     for method, path, payload in (
         ("POST", "/setup", {"password": "another-sample"}),

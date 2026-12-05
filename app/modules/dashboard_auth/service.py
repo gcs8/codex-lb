@@ -1285,6 +1285,7 @@ _dashboard_session_store = DashboardSessionStore()
 _step_up_cookie_store = StepUpCookieStore()
 _totp_rate_limiter = DatabaseRateLimiter(max_attempts=8, window_seconds=60, type="totp")
 _password_rate_limiter = DatabaseRateLimiter(max_attempts=8, window_seconds=60, type="password")
+_password_management_rate_limiter = DatabaseRateLimiter(max_attempts=8, window_seconds=60, type="password_management")
 #: The ceiling on failed password logins from one address, whatever usernames
 #: they name. The per-(address, username) bucket above keeps one account's
 #: failures from barring another, which also means one address can mint a fresh
@@ -1331,6 +1332,10 @@ def get_totp_rate_limiter() -> DatabaseRateLimiter:
 
 def get_password_rate_limiter() -> DatabaseRateLimiter:
     return _password_rate_limiter
+
+
+def get_password_management_rate_limiter() -> DatabaseRateLimiter:
+    return _password_management_rate_limiter
 
 
 def get_password_address_rate_limiter() -> DatabaseRateLimiter:

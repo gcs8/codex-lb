@@ -6,6 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Protocol
 
+from pydantic.alias_generators import to_snake
+
 from app.core.audit.types import (
     AuditActor,
     AuditAuthMethod,
@@ -41,7 +43,7 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-_REDACTED_DETAIL_FRAGMENTS = ("secret", "token", "password", "api_key", "authorization")
+_REDACTED_DETAIL_FRAGMENTS = ("secret", "token", "password", "apikey", "privatekey", "authorization")
 _MAX_AUDIT_TASKS = 128
 _AUDIT_LOG_TASKS: set[asyncio.Task[None]] = set()
 
@@ -52,9 +54,12 @@ def _sanitize_details(details: AuditDetails | None) -> dict[str, AuditDetailValu
 
     sanitized = {}
     for key, value in details.items():
-        normalized = key.strip().casefold().replace("-", "_")
-        if normalized != "key" and not any(fragment in normalized for fragment in _REDACTED_DETAIL_FRAGMENTS):
-            sanitized[key] = value
+        normalized = to_snake(key.strip())
+        if not normalized.endswith(("_id", "_prefix")):
+            compact = normalized.replace("_", "")
+            if compact == "key" or any(fragment in compact for fragment in _REDACTED_DETAIL_FRAGMENTS):
+                continue
+        sanitized[key] = value
     return sanitized or None
 
 
