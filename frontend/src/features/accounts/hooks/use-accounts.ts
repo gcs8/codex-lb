@@ -17,6 +17,7 @@ import {
   pauseAccount,
   probeAccount,
   reactivateAccount,
+  recalibrateCapacity,
   setAccountAlias,
   updateAccount,
   updateAccountLimitWarmup,
@@ -204,6 +205,14 @@ export function useAccountMutations() {
     },
   });
 
+  const recalibrateMutation = useMutation({
+    mutationFn: recalibrateCapacity,
+    onSuccess: async (_data, accountId) => {
+      await invalidateAccountRelatedQueries(queryClient, accountId);
+      toast.success(t("accounts.calibration.refreshed"));
+    },
+  });
+
   const quotaTierMutation = useMutation({
     mutationFn: ({
       accountId,
@@ -276,6 +285,7 @@ export function useAccountMutations() {
     limitWarmupMutation,
     routingPolicyMutation,
     quotaTierMutation,
+    recalibrateMutation,
     updateMutation,
     resetCreditConsumeMutation,
   };

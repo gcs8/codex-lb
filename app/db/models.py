@@ -106,15 +106,20 @@ class Account(Base):
         server_default=text("'normal'"),
         nullable=False,
     )
-    # Owner-set subscription tier (x Plus monthly quota) when the auth plan claim
-    # can't tell tiers apart (e.g. grandfathered Pro 200 at 20x vs new at 10x,
-    # Pro 500 at 25x). NULL = derive from plan_type. After the optional expiry
-    # the plan default applies again.
+    # Owner-set subscription tier (x Plus monthly quota) and optional expiry.
     quota_tier_multiplier: Mapped[float | None] = mapped_column(Float, nullable=True)
     quota_tier_multiplier_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Alternative to the multiplier: the account's raw monthly credit allowance.
     # Mutually exclusive with quota_tier_multiplier; shares its expiry.
     quota_monthly_credits: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    calibrated_weekly_capacity_credits: Mapped[float | None] = mapped_column(Float)
+    calibrated_weekly_window_count: Mapped[int | None] = mapped_column(Integer)
+    calibrated_weekly_confidence: Mapped[str | None] = mapped_column(String)
+    calibrated_weekly_rule_version: Mapped[str | None] = mapped_column(String)
+    calibrated_weekly_plan_type: Mapped[str | None] = mapped_column(String)
+    calibrated_weekly_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    plan_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
@@ -539,6 +544,8 @@ class RequestLog(Base):
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
     allowance_credits: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The fixed default identifies legacy #101 writers during rolling upgrades.
+    allowance_rule_version: Mapped[str | None] = mapped_column(String, server_default="2026-10-11")
     reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

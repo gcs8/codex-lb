@@ -497,6 +497,7 @@ async def test_archive_and_proxy_settings_require_security_write_and_step_up(
         ("get", "/api/accounts", Permission.ACCOUNTS_READ),
         ("get", "/api/accounts/example/trends", Permission.ACCOUNTS_READ),
         ("get", "/api/accounts/example/usage-reset-credits", Permission.ACCOUNTS_WRITE),
+        ("post", "/api/accounts/example/calibrate-capacity", Permission.ACCOUNTS_WRITE),
         ("get", "/api/reports", Permission.ACCOUNTS_READ),
         ("get", "/api/request-logs/options", Permission.ACCOUNTS_READ),
         ("get", "/api/reports?api_key_id=example", Permission.API_KEYS_READ),

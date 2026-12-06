@@ -51,6 +51,10 @@ export function importAccount(file: File) {
   });
 }
 
+export function recalibrateCapacity(accountId: string) {
+  return post(`${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/calibrate-capacity`, AccountActionResponseSchema);
+}
+
 export function pauseAccount(accountId: string) {
   return post(
     `${ACCOUNTS_BASE_PATH}/${encodeURIComponent(accountId)}/pause`,

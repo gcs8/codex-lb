@@ -251,10 +251,14 @@ class ApiKeysRepository:
                     Account.id,
                     Account.plan_type,
                     Account.status,
-                    # Capacity resolution reads the tier override (#7).
+                    # Include all inputs needed by the pooled-capacity resolver.
                     Account.quota_tier_multiplier,
                     Account.quota_tier_multiplier_expires_at,
                     Account.quota_monthly_credits,
+                    Account.calibrated_weekly_capacity_credits,
+                    Account.calibrated_weekly_window_count,
+                    Account.calibrated_weekly_rule_version,
+                    Account.calibrated_weekly_plan_type,
                 )
             )
             .where(Account.id.in_(account_ids))
@@ -280,10 +284,14 @@ class ApiKeysRepository:
                     Account.id,
                     Account.plan_type,
                     Account.status,
-                    # Capacity resolution reads the tier override (#7).
+                    # Include all inputs needed by the pooled-capacity resolver.
                     Account.quota_tier_multiplier,
                     Account.quota_tier_multiplier_expires_at,
                     Account.quota_monthly_credits,
+                    Account.calibrated_weekly_capacity_credits,
+                    Account.calibrated_weekly_window_count,
+                    Account.calibrated_weekly_rule_version,
+                    Account.calibrated_weekly_plan_type,
                 )
             )
             .where(~Account.status.in_((AccountStatus.DEACTIVATED, AccountStatus.PAUSED)))

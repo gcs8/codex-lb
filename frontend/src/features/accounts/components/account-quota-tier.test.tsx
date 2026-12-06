@@ -30,7 +30,7 @@ describe("AccountQuotaTier", () => {
     expect(screen.getByTestId("account-quota-tier-effective")).toHaveTextContent(
       "10× Plus · 17.64K / week (≈ 75.6K / month)",
     );
-    expect(screen.queryByRole("button", { name: "Use plan default" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear override" })).not.toBeInTheDocument();
   });
 
   it("saves a preset tier with an end date", async () => {
@@ -69,7 +69,7 @@ describe("AccountQuotaTier", () => {
     expect(onSave).toHaveBeenCalledWith("acc_tier", { kind: "multiplier", value: 20 }, "2026-10-30T07:00:00.000Z");
   });
 
-  it("clears an existing override back to the plan default", async () => {
+  it("clears an existing override", async () => {
     const user = userEvent.setup();
     const body = vi.fn();
     server.use(
@@ -86,7 +86,7 @@ describe("AccountQuotaTier", () => {
     );
     renderTier({ quotaTierMultiplier: 20, effectiveQuotaTierMultiplier: 20 });
 
-    await user.click(screen.getByRole("button", { name: "Use plan default" }));
+    await user.click(screen.getByRole("button", { name: "Clear override" }));
     await waitFor(() =>
       expect(body).toHaveBeenCalledWith({
         quotaTierMultiplier: null,
@@ -166,7 +166,7 @@ describe("AccountQuotaTier", () => {
     expect(screen.getByLabelText("Tier multiplier")).toHaveValue("");
     expect(screen.getByLabelText("Override ends")).toHaveValue("");
     expect(screen.getByLabelText("Tier multiplier")).toHaveAttribute("placeholder", "plan: 5×");
-    expect(screen.queryByRole("button", { name: "Use plan default" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clear override" })).not.toBeInTheDocument();
     expect(onSave).not.toHaveBeenCalled();
   });
 
@@ -179,8 +179,8 @@ describe("AccountQuotaTier", () => {
   it("retains a quota override when a reset fails", async () => {
     const { onSave } = renderTier({ quotaTierMultiplier: 3, quotaTierMultiplierExpiresAt: "2026-10-30T07:00:00Z" });
     onSave.mockRejectedValueOnce(new Error("Save unavailable"));
-    await userEvent.setup().click(screen.getByRole("button", { name: "Use plan default" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Use plan default" })).toBeEnabled());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Clear override" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Clear override" })).toBeEnabled());
     expect(onSave).toHaveBeenCalledWith("acc_tier", null, null);
     expect(screen.getByLabelText("Tier multiplier")).toHaveValue("3");
     expect(screen.getByLabelText("Override ends")).toHaveValue("2026-10-29");

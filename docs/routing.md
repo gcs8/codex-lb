@@ -4,6 +4,8 @@ The dashboard setting **Routing strategy** controls how eligible accounts are se
 
 For low-volume, policy-compliant personal use, start with **Capacity weighted** or **Relative availability** and keep sticky threads enabled. Those strategies preserve session locality while avoiding sudden all-traffic shifts to a single account.
 
+For mixed-plan pools, use **Capacity weighted** (`capacity_weighted`). An account with twice the remaining weekly credits gets twice the base draw weight. Weekly capacity uses an active owner override first, then a measured capacity from at least two weekly windows priced under the current allowance rule, then the plan default. The Accounts detail panel shows the measurement, confidence and active source. An operator with account write access can select **Recalibrate** after new usage arrives. [Account routing specification](https://github.com/gcs8/codex-lb/tree/ryoko/integration/openspec/specs/account-routing)
+
 | Routing strategy | Behavior | Trade-offs and recommended use |
 |---|---|---|
 | Capacity weighted | Prefers accounts with more usable quota headroom. | Good default for mixed pools and normal compliant usage. |

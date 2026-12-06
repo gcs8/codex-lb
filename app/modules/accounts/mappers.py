@@ -271,7 +271,7 @@ def _account_to_summary(
     )
     window_minutes_monthly = monthly_usage.window_minutes if monthly_usage is not None else None
     capacity_primary = usage_core.capacity_for_account(account, "primary")
-    capacity_secondary = usage_core.capacity_for_account(account, "secondary")
+    capacity_secondary, weekly_source = usage_core.weekly_capacity(account)
     capacity_monthly = usage_core.capacity_for_account(account, "monthly")
     remaining_credits_primary = usage_core.remaining_credits_from_percent(
         primary_used_percent,
@@ -366,6 +366,12 @@ def _account_to_summary(
         capacity_credits_secondary_monthly_equivalent=(
             usage_core.monthly_credits_from_weekly(capacity_secondary) if capacity_secondary is not None else None
         ),
+        calibrated_weekly_capacity_credits=account.calibrated_weekly_capacity_credits,
+        calibrated_weekly_window_count=account.calibrated_weekly_window_count or 0,
+        calibrated_weekly_confidence=account.calibrated_weekly_confidence or "none",
+        calibrated_weekly_rule_version=account.calibrated_weekly_rule_version,
+        calibrated_weekly_updated_at=account.calibrated_weekly_updated_at,
+        effective_weekly_capacity_source=weekly_source,
         quota_tier_multiplier=account.quota_tier_multiplier,
         quota_tier_multiplier_expires_at=account.quota_tier_multiplier_expires_at,
         quota_monthly_credits=account.quota_monthly_credits,

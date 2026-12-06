@@ -11,6 +11,7 @@ import pytest
 
 from app.core.resilience.toggles import resolve_resilience_toggles
 from app.core.usage import refresh_scheduler as refresh_scheduler_module
+from app.core.utils.time import utcnow
 from app.db.models import Account, AccountStatus, DashboardSettings, UsageHistory
 from app.modules.proxy.load_balancer import effective_routing_tunables
 
@@ -37,6 +38,7 @@ def _make_account(
         refresh_token_encrypted=b"refresh",
         id_token_encrypted=b"id",
         last_refresh=datetime(2025, 1, 1),
+        calibrated_weekly_updated_at=utcnow(),
         status=status,
         reset_at=reset_at,
         blocked_at=blocked_at,

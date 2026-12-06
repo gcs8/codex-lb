@@ -37,12 +37,14 @@ const AccountTrendChart = lazy(() =>
 
 export type AccountUsagePanelProps = {
   account: AccountSummary;
+  onRecalibrate?: (accountId: string) => void;
   quotaPolicyEditor?: QuotaPolicyEditor;
   trends?: AccountTrendsResponse | null;
   resetCredits?: AccountUsageResetCredits | null;
   resetCreditsLoading?: boolean;
   resetCreditsUnavailable?: boolean;
   resetDisabled?: boolean;
+  recalibrateDisabled?: boolean;
   onReset?: (accountId: string) => void;
 };
 
@@ -289,10 +291,12 @@ export function AccountUsagePanel(props: AccountUsagePanelProps) {
 function AccountUsagePanelContent({
   account,
   quotaPolicyEditor,
+  onRecalibrate,
   trends,
   resetCredits,
   resetCreditsLoading,
   resetCreditsUnavailable,
+  recalibrateDisabled,
   resetDisabled = false,
   onReset,
 }: AccountUsagePanelProps) {
@@ -330,6 +334,30 @@ function AccountUsagePanelContent({
           </>
         )}
       </div>
+      {account.effectiveWeeklyCapacitySource && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background/60 px-3 py-2 text-xs">
+          <div className="space-y-1">
+            <p className="font-medium">{t("accounts.calibration.title")}</p>
+            <p className="tabular-nums">
+              {account.calibratedWeeklyCapacityCredits == null
+                ? t("accounts.calibration.noEstimate")
+                : t("accounts.calibration.measurement", { credits: account.calibratedWeeklyCapacityCredits.toLocaleString(undefined, { maximumFractionDigits: 0 }) })}
+            </p>
+            <p className="text-muted-foreground">
+              {t("accounts.calibration.evidence", {
+                count: account.calibratedWeeklyWindowCount ?? 0,
+                confidence: t(`accounts.calibration.confidence.${account.calibratedWeeklyConfidence ?? "none"}`),
+                source: t(`accounts.calibration.source.${account.effectiveWeeklyCapacitySource}`),
+              })}
+            </p>
+          </div>
+          {onRecalibrate && (
+            <Button size="sm" variant="outline" disabled={recalibrateDisabled} onClick={() => onRecalibrate(account.accountId)}>
+              {t("accounts.calibration.recalibrate")}
+            </Button>
+          )}
+        </div>
+      )}
       <ResetCreditsRow
         accountId={account.accountId}
         resetCredits={resetCredits}
