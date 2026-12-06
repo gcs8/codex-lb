@@ -1931,6 +1931,7 @@ async def v1_usage(
         total_tokens=usage.total_tokens,
         cached_input_tokens=usage.cached_input_tokens,
         total_cost_usd=usage.total_cost_usd,
+        allowance_credits=usage.allowance_credits,
         limits=own_limits or upstream_limits,
         upstream_limits=upstream_limits,
         account_pool_usage=account_pool_usage,

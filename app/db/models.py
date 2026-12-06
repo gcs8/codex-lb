@@ -220,6 +220,7 @@ class AccountUsageRollup(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     cached_input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
+    allowance_credits: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
 
 
 class ApiKeyUsageRollup(Base):
@@ -240,6 +241,7 @@ class ApiKeyUsageRollup(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     cached_input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     total_cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
+    allowance_credits: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
 
 
 class AccountUsageRollupState(Base):
@@ -321,6 +323,7 @@ class RequestReportHourlyRollup(Base):
     reasoning_usage_known_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     cached_input_tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"))
     cost_usd: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
+    allowance_credits: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
 
 
 class RequestUsageHourlyRollup(Base):
@@ -376,6 +379,7 @@ class RequestUsageHourlyRollup(Base):
         BigInteger, default=0, server_default=text("0"), nullable=False
     )
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
+    allowance_credits: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
     # count(cost_usd IS NOT NULL) — preserves the "all-NULL model excluded"
     # rule of cost-by-model aggregations.
     cost_count: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
@@ -436,6 +440,7 @@ class RequestDemandQuarterRollup(Base):
     )
     cached_input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
+    allowance_credits: Mapped[float] = mapped_column(Float, default=0.0, server_default=text("0"), nullable=False)
 
 
 class RequestConversationHourlyRollup(Base):
@@ -533,6 +538,7 @@ class RequestLog(Base):
     cached_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reasoning_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    allowance_credits: Mapped[float | None] = mapped_column(Float, nullable=True)
     reasoning_effort: Mapped[str | None] = mapped_column(String, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_first_token_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

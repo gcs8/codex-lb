@@ -15,6 +15,7 @@ const ApiKeyAccountCostSchema = z.object({
   accountId: z.string().nullable().default(null),
   email: z.string().nullable().default(null),
   costUsd: z.number().default(0),
+  allowanceCredits: z.number().optional(),
   isDeleted: z.boolean().default(false),
 });
 
@@ -22,6 +23,7 @@ export const ApiKeyUsage7DayResponseSchema = z.object({
   keyId: z.string(),
   totalTokens: z.number().int(),
   totalCostUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   totalRequests: z.number().int(),
   cachedInputTokens: z.number().int(),
   accountCosts: z.array(ApiKeyAccountCostSchema).default([]),

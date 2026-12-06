@@ -949,6 +949,7 @@ describe("ReportsPage", () => {
       asUseReportsResult({
         data: {
           ...EMPTY_REPORT,
+          summary: { ...EMPTY_REPORT.summary, allowanceCredits: 3.125 },
           daily: [
             {
               date: "2030-01-15",
@@ -960,6 +961,7 @@ describe("ReportsPage", () => {
               reasoningTokens: 0,
               cachedInputTokens: 50,
               costUsd: 0.15,
+              allowanceCredits: 3.125,
               activeAccounts: 1,
               cancelledCount: 0,
               errorCount: 0,
@@ -985,11 +987,13 @@ describe("ReportsPage", () => {
       />,
     );
 
+    expect(screen.getByText("Subscription allowance credits · 3.125")).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "3.125" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /csv/i }));
 
     expect(createObjectURL).toHaveBeenCalledOnce();
     const csvContent = await blobText();
-    expect(csvContent).toContain("2030-01-15,42,2,3,1000,200,0,50,0.1500,1,0,0");
+    expect(csvContent).toContain("2030-01-15,42,2,3,1000,200,0,50,0.1500,3.125,1,0,0");
   });
 });
 

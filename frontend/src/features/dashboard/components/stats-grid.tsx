@@ -58,6 +58,7 @@ export function StatsGrid({ stats }: StatsGridProps) {
                   </p>
                 ) : null}
               </div>
+              {stat.allowance && <p className="text-xs text-foreground">{stat.allowance}</p>}
               {stat.meta ? (
                 <p className="mt-1 text-xs text-muted-foreground">{stat.meta}</p>
               ) : null}

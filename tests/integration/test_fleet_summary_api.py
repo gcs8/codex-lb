@@ -703,6 +703,7 @@ async def test_fleet_observability_reports_pressure_and_sticky_without_sensitive
             "cachedInputTokens": 70,
             "outputTokens": 35,
             "costUsd": 1.75,
+            "allowanceCredits": 0.0,
             "lastSelectedAt": thirty["byAccount"][0]["lastSelectedAt"],
         }
     ]

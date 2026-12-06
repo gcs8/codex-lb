@@ -18,6 +18,7 @@ class UsageWindow(DashboardModel):
 class UsageCost(DashboardModel):
     currency: str
     total_usd_7d: float = Field(alias="totalUsd7d")
+    allowance_credits: float = 0.0
 
 
 class UsageMetrics(DashboardModel):

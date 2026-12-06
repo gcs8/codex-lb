@@ -261,10 +261,12 @@ class TestUsage7d:
                 total_output_tokens=50,
                 cached_input_tokens=25,
                 total_cost_usd=1.8,
+                total_credits=45.0,
                 account_id="acc_1",
                 email="alice@example.com",
                 is_deleted=False,
                 cost_usd=1.0,
+                allowance_credits=25.0,
             ),
             SimpleNamespace(
                 total_requests=3,
@@ -272,10 +274,12 @@ class TestUsage7d:
                 total_output_tokens=50,
                 cached_input_tokens=25,
                 total_cost_usd=1.8,
+                total_credits=45.0,
                 account_id="acc_del",
                 email=None,
                 is_deleted=True,
                 cost_usd=0.8,
+                allowance_credits=20.0,
             ),
         ]
 
@@ -286,18 +290,21 @@ class TestUsage7d:
         assert result.total_requests == 3
         assert result.total_tokens == 250
         assert result.cached_input_tokens == 25
+        assert result.allowance_credits == 45.0
         assert result.total_cost_usd == 1.8
         assert result.account_costs == [
             ApiKeyAccountCost(
                 account_id="acc_1",
                 email="alice@example.com",
                 cost_usd=1.0,
+                allowance_credits=25.0,
                 is_deleted=False,
             ),
             ApiKeyAccountCost(
                 account_id=None,
                 email=None,
                 cost_usd=0.8,
+                allowance_credits=20.0,
                 is_deleted=True,
             ),
         ]

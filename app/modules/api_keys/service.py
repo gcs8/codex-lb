@@ -377,6 +377,7 @@ class ApiKeyUsageSummaryData:
     total_tokens: int
     cached_input_tokens: int
     total_cost_usd: float
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1342,6 +1343,7 @@ class ApiKeysService:
             total_tokens=usage.total_tokens,
             cached_input_tokens=usage.cached_input_tokens,
             total_cost_usd=usage.total_cost_usd,
+            allowance_credits=usage.allowance_credits,
             limits=limits,
         )
 
@@ -1356,6 +1358,7 @@ class ApiKeysService:
             key_id=key_id,
             total_tokens=data.total_tokens,
             total_cost_usd=data.total_cost_usd,
+            allowance_credits=data.allowance_credits,
             total_requests=data.total_requests,
             cached_input_tokens=data.cached_input_tokens,
             account_costs=[
@@ -1363,6 +1366,7 @@ class ApiKeysService:
                     account_id=ac.account_id,
                     email=ac.email,
                     cost_usd=ac.cost_usd,
+                    allowance_credits=ac.allowance_credits,
                     is_deleted=ac.is_deleted,
                 )
                 for ac in data.account_costs
@@ -1389,6 +1393,7 @@ class ApiKeyAccountCostData:
     email: str | None
     cost_usd: float
     is_deleted: bool = False
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1399,6 +1404,7 @@ class ApiKeyUsage7DayData:
     total_requests: int = 0
     cached_input_tokens: int = 0
     account_costs: list[ApiKeyAccountCostData] = field(default_factory=list)
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1420,6 +1426,7 @@ class ApiKeySelfUsageData:
     cached_input_tokens: int = 0
     total_cost_usd: float = 0.0
     limits: list[ApiKeySelfLimitData] = field(default_factory=list)
+    allowance_credits: float = 0.0
 
 
 def _normalize_name(name: str) -> str:
@@ -1958,6 +1965,7 @@ def _to_usage_summary_data(summary: ApiKeyUsageSummary | None) -> ApiKeyUsageSum
         total_tokens=summary.total_tokens,
         cached_input_tokens=summary.cached_input_tokens,
         total_cost_usd=summary.total_cost_usd,
+        allowance_credits=summary.allowance_credits,
     )
 
 

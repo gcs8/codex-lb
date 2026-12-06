@@ -22,6 +22,7 @@ class DashboardOverviewTimeframe(DashboardModel):
 class DashboardUsageCost(DashboardModel):
     currency: str
     total_usd: float = Field(alias="totalUsd")
+    allowance_credits: float = 0.0
 
 
 class DashboardUsageMetrics(DashboardModel):
@@ -42,6 +43,7 @@ class DashboardMetricsComparisonPrevious(DashboardModel):
     requests: int
     tokens: int
     cost_usd: float = Field(alias="costUsd")
+    allowance_credits: float = 0.0
 
 
 class DashboardMetricsComparison(DashboardModel):

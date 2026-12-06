@@ -17,6 +17,7 @@ const AccountRequestUsageSchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative(),
   totalCostUsd: z.number().nonnegative(),
+  allowanceCredits: z.number().optional(),
 });
 
 export const AccountUsageResetCreditsSchema = z.object({

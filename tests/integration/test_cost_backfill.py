@@ -142,6 +142,7 @@ async def test_backfill_preserves_folded_history_filters_and_idempotency(async_c
     rows = response.json()["requests"]
     astra = next(row for row in rows if row["requestId"] == "r0")
     assert astra["costUsd"] == pytest.approx(0.0105)
+    assert astra["allowanceCredits"] == pytest.approx(0.0105 / 0.04)
 
 
 async def test_failed_mirror_rolls_back_raw_and_all_aggregates(db_setup, monkeypatch):

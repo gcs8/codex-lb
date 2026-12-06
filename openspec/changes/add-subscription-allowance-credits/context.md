@@ -1,0 +1,5 @@
+The subscription estimate uses the request timestamp in UTC and the known standard model rates. Pricing and quota enforcement continue to use the existing API-equivalent USD measure. External model-source requests consume no subscription allowance and have a null estimate. An unpriced request can acquire an estimate during the existing catalog cost repair.
+
+The migration commits 400 request IDs per page. Request updates and their five rollup deltas share a transaction and the fold-state lock. A null raw estimate marks work that can be retried. Pre-migration requests already pruned by retention cannot supply their tier and per-request context length. Their existing folded USD and token totals survive, and historical credit totals reflect the retained portion.
+
+For example, a post-cutoff priority gpt-6.1-sol request with 300,000 uncached input tokens and no output has a $2.40 API equivalent. Its $0.60 standard subscription base divided by $0.04 and multiplied by 2.5 gives 37.5 credits. The Dashboard and Reports screenshots use these values with synthetic data.

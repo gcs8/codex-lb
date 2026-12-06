@@ -56,6 +56,7 @@ const DashboardOverviewTimeframeSchema = z.object({
 const UsageCostSchema = z.object({
   currency: z.string(),
   totalUsd: z.number(),
+  allowanceCredits: z.number().optional(),
 });
 
 const DashboardMetricsSchema = z.object({
@@ -76,6 +77,7 @@ const DashboardMetricsComparisonPreviousSchema = z.object({
   requests: z.number(),
   tokens: z.number(),
   costUsd: z.number(),
+  allowanceCredits: z.number().optional(),
 });
 
 const DashboardMetricsComparisonSchema = z.object({
@@ -264,6 +266,7 @@ export const RequestLogSchema = z.object({
   cachedInputTokens: z.number().nullable(),
   reasoningEffort: z.string().nullable(),
   costUsd: z.number().nullable(),
+  allowanceCredits: z.number().nullish(),
   costBreakdown: RequestLogCostBreakdownSchema.nullable().optional().default(null),
   latencyMs: z.number().nullable(),
   latencyFirstTokenMs: z.number().nullable().optional().default(null),
@@ -354,6 +357,7 @@ export const ConversationModelStatSchema = z.object({
   cachedInputTokens: z.number().int().nonnegative().nullable(),
   totalOutputTokens: z.number().int().nonnegative(),
   totalCostUsd: z.number(),
+  allowanceCredits: z.number().optional(),
 });
 
 export const ConversationEntrySchema = z.object({
@@ -370,6 +374,7 @@ export const ConversationEntrySchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative().nullable(),
   totalCostUsd: z.number(),
+  allowanceCredits: z.number().optional(),
 });
 
 export const ConversationsResponseSchema = z.object({

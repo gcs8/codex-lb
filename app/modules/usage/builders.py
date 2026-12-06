@@ -47,6 +47,7 @@ class ActivityCostSummary:
     currency: str
     total_usd: float
     by_model: list[UsageCostByModel]
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,7 @@ def build_trends_from_buckets(
     total_tokens = 0
     total_cached_tokens = 0
     total_cost_usd = 0.0
+    allowance_credits = 0.0
 
     for row in rows:
         epoch = row.bucket_epoch
@@ -130,6 +132,7 @@ def build_trends_from_buckets(
         total_tokens += row.input_tokens + row.output_tokens
         total_cached_tokens += row.cached_input_tokens
         total_cost_usd += float(row.cost_usd)
+        allowance_credits += row.allowance_credits
 
     for row in conversation_rows or []:
         if row.bucket_epoch in slot_set:
@@ -182,6 +185,7 @@ def build_trends_from_buckets(
     total_cost = ActivityCostSummary(
         currency="USD",
         total_usd=round(total_cost_usd, 6),
+        allowance_credits=round(allowance_credits, 6),
         by_model=[
             UsageCostByModel(model=model, usd=round(cost, 6)) for model, cost in sorted(total_costs_by_model.items())
         ],
@@ -218,6 +222,7 @@ def build_activity_summaries(
         ActivityCostSummary(
             currency="USD",
             total_usd=round(aggregate.cost_usd, 6),
+            allowance_credits=round(aggregate.allowance_credits, 6),
             by_model=[],
         ),
     )
@@ -350,6 +355,7 @@ def build_usage_cost_from_aggregate(aggregate: UsageSummaryLogsAggregate | None)
     by_model = aggregate.cost_by_model if aggregate else []
     return UsageCostSummary(
         currency="USD",
+        allowance_credits=round(aggregate.allowance_credits, 6) if aggregate else 0.0,
         total_usd_7d=round(sum(cost for _, cost in by_model), 6),
         by_model=[UsageCostByModel(model=model, usd=round(cost, 6)) for model, cost in sorted(by_model)],
     )
@@ -366,6 +372,7 @@ def _cost_summary_from_logs(logs: list[RequestLog]) -> UsageCostSummary:
         by_model[log.model] += cost
     return UsageCostSummary(
         currency="USD",
+        allowance_credits=round(sum(log.allowance_credits or 0.0 for log in logs), 6),
         total_usd_7d=round(total, 6),
         by_model=[UsageCostByModel(model=model, usd=round(cost, 6)) for model, cost in sorted(by_model.items())],
     )
@@ -449,6 +456,7 @@ def _cost_summary_to_model(cost: UsageCostSummary) -> UsageCost:
     return UsageCost(
         currency=cost.currency,
         totalUsd7d=cost.total_usd_7d,
+        allowance_credits=cost.allowance_credits,
     )
 
 

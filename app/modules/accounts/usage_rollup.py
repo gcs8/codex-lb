@@ -61,6 +61,7 @@ class UsageRollupSums:
     output_tokens: int
     cached_input_tokens: int
     total_cost_usd: float
+    allowance_credits: float = 0.0
 
 
 def deduped_usage_aggregate_stmt(
@@ -68,7 +69,7 @@ def deduped_usage_aggregate_stmt(
     account_ids: list[str] | None = None,
     after_exclusive: datetime | None = None,
     until_inclusive: datetime | None = None,
-) -> Select[tuple[str | None, int, int | None, int, int | None, float | None]]:
+) -> Select[tuple[str | None, int, int | None, int, int | None, float | None, float | None]]:
     """Per-account usage aggregate collapsing duplicate rows to the latest id.
 
     Duplicate request-log rows share the exact `(account_id, request_id,
@@ -107,6 +108,7 @@ def deduped_usage_aggregate_stmt(
             func.coalesce(func.sum(output_tokens_expr), 0).label("output_tokens"),
             func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
             func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("total_cost_usd"),
+            func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
         )
         .join(latest_request_log_ids, RequestLog.id == latest_request_log_ids.c.request_log_id)
         .group_by(RequestLog.account_id)
@@ -118,7 +120,7 @@ def api_key_usage_aggregate_stmt(
     api_key_ids: list[str] | None = None,
     after_exclusive: datetime | None = None,
     until_inclusive: datetime | None = None,
-) -> Select[tuple[str | None, int, int | None, int, int | None, float | None]]:
+) -> Select[tuple[str | None, int, int | None, int, int | None, float | None, float | None]]:
     """Per-API-key usage aggregate matching the API-key summary semantics:
     no duplicate collapsing, soft-deleted rows included, warmup kinds
     excluded. Bounds are `requested_at`-based, governed by the same fold
@@ -142,13 +144,21 @@ def api_key_usage_aggregate_stmt(
             func.coalesce(func.sum(output_tokens_expr), 0).label("output_tokens"),
             func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
             func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("total_cost_usd"),
+            func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
         )
         .where(*conditions)
         .group_by(RequestLog.api_key_id)
     )
 
 
-_SUM_COLUMNS = ("request_count", "input_tokens", "output_tokens", "cached_input_tokens", "total_cost_usd")
+_SUM_COLUMNS = (
+    "request_count",
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "total_cost_usd",
+    "allowance_credits",
+)
 
 
 def _add_rollup_sums_stmt(session: AsyncSession, model, key_field: str, key_value: str, sums: UsageRollupSums):
@@ -159,6 +169,7 @@ def _add_rollup_sums_stmt(session: AsyncSession, model, key_field: str, key_valu
         output_tokens=sums.output_tokens,
         cached_input_tokens=sums.cached_input_tokens,
         total_cost_usd=sums.total_cost_usd,
+        allowance_credits=sums.allowance_credits,
     )
     return stmt.on_conflict_do_update(
         index_elements=[getattr(model, key_field)],
@@ -209,6 +220,7 @@ async def merge_rollups_into(session: AsyncSession, canonical_account_id: str, d
         output_tokens=sum(row.output_tokens for row in duplicates),
         cached_input_tokens=sum(row.cached_input_tokens for row in duplicates),
         total_cost_usd=sum(row.total_cost_usd for row in duplicates),
+        allowance_credits=sum(row.allowance_credits for row in duplicates),
     )
     for row in duplicates:
         await session.delete(row)
@@ -240,6 +252,7 @@ class AccountUsageRollupRepository:
                 AccountUsageRollup.output_tokens,
                 AccountUsageRollup.cached_input_tokens,
                 AccountUsageRollup.total_cost_usd,
+                AccountUsageRollup.allowance_credits,
             )
             .select_from(AccountUsageRollupState)
             .outerjoin(AccountUsageRollup, join_on)
@@ -250,15 +263,16 @@ class AccountUsageRollupRepository:
             return {}, None
         watermark = rows[0][0]
         sums = {
-            account_id: UsageRollupSums(
-                request_count=request_count,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_input_tokens=cached_input_tokens,
-                total_cost_usd=total_cost_usd,
+            row.account_id: UsageRollupSums(
+                request_count=row.request_count,
+                input_tokens=row.input_tokens,
+                output_tokens=row.output_tokens,
+                cached_input_tokens=row.cached_input_tokens,
+                total_cost_usd=row.total_cost_usd,
+                allowance_credits=row.allowance_credits,
             )
-            for (_, account_id, request_count, input_tokens, output_tokens, cached_input_tokens, total_cost_usd) in rows
-            if account_id is not None
+            for row in rows
+            if row.account_id is not None
         }
         return sums, watermark
 
@@ -281,6 +295,7 @@ async def read_api_key_rollup_state(
             ApiKeyUsageRollup.output_tokens,
             ApiKeyUsageRollup.cached_input_tokens,
             ApiKeyUsageRollup.total_cost_usd,
+            ApiKeyUsageRollup.allowance_credits,
         )
         .select_from(AccountUsageRollupState)
         .outerjoin(ApiKeyUsageRollup, join_on)
@@ -291,15 +306,16 @@ async def read_api_key_rollup_state(
         return {}, None
     watermark = rows[0][0]
     sums = {
-        api_key_id: UsageRollupSums(
-            request_count=request_count,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=cached_input_tokens,
-            total_cost_usd=total_cost_usd,
+        row.api_key_id: UsageRollupSums(
+            request_count=row.request_count,
+            input_tokens=row.input_tokens,
+            output_tokens=row.output_tokens,
+            cached_input_tokens=row.cached_input_tokens,
+            total_cost_usd=row.total_cost_usd,
+            allowance_credits=row.allowance_credits,
         )
-        for (_, api_key_id, request_count, input_tokens, output_tokens, cached_input_tokens, total_cost_usd) in rows
-        if api_key_id is not None
+        for row in rows
+        if row.api_key_id is not None
     }
     return sums, watermark
 
@@ -447,15 +463,17 @@ async def _fold_next_slice(session: AsyncSession, target: datetime) -> tuple[_Fo
             existing_ids = set(
                 (await session.execute(select(Account.id).where(Account.id.in_(candidate_ids)))).scalars().all()
             )
-        for account_id, request_count, input_tokens, output_tokens, cached_input_tokens, total_cost_usd in rows:
+        for row in rows:
+            account_id = row.account_id
             if not account_id or account_id not in existing_ids:
                 continue
             sums = UsageRollupSums(
-                request_count=int(request_count or 0),
-                input_tokens=int(input_tokens or 0),
-                output_tokens=int(output_tokens or 0),
-                cached_input_tokens=int(cached_input_tokens or 0),
-                total_cost_usd=float(total_cost_usd or 0.0),
+                request_count=int(row.request_count or 0),
+                input_tokens=int(row.input_tokens or 0),
+                output_tokens=int(row.output_tokens or 0),
+                cached_input_tokens=int(row.cached_input_tokens or 0),
+                total_cost_usd=float(row.total_cost_usd or 0.0),
+                allowance_credits=float(row.allowance_credits or 0.0),
             )
             await session.execute(_add_sums_stmt(session, account_id, sums))
 
@@ -465,17 +483,19 @@ async def _fold_next_slice(session: AsyncSession, target: datetime) -> tuple[_Fo
             existing_key_ids = set(
                 (await session.execute(select(ApiKey.id).where(ApiKey.id.in_(candidate_key_ids)))).scalars().all()
             )
-        for key_id, request_count, input_tokens, output_tokens, cached_input_tokens, total_cost_usd in key_rows:
-            if not key_id or key_id not in existing_key_ids:
+        for row in key_rows:
+            api_key_id = row.api_key_id
+            if not api_key_id or api_key_id not in existing_key_ids:
                 continue
             sums = UsageRollupSums(
-                request_count=int(request_count or 0),
-                input_tokens=int(input_tokens or 0),
-                output_tokens=int(output_tokens or 0),
-                cached_input_tokens=int(cached_input_tokens or 0),
-                total_cost_usd=float(total_cost_usd or 0.0),
+                request_count=int(row.request_count or 0),
+                input_tokens=int(row.input_tokens or 0),
+                output_tokens=int(row.output_tokens or 0),
+                cached_input_tokens=int(row.cached_input_tokens or 0),
+                total_cost_usd=float(row.total_cost_usd or 0.0),
+                allowance_credits=float(row.allowance_credits or 0.0),
             )
-            await session.execute(_add_rollup_sums_stmt(session, ApiKeyUsageRollup, "api_key_id", key_id, sums))
+            await session.execute(_add_rollup_sums_stmt(session, ApiKeyUsageRollup, "api_key_id", api_key_id, sums))
         await session.execute(
             update(AccountUsageRollupState)
             .where(AccountUsageRollupState.id == _STATE_ROW_ID)

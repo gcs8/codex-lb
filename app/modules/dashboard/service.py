@@ -139,6 +139,7 @@ class DashboardService:
                 requests=previous_metrics.requests or 0,
                 tokens=previous_metrics.tokens or 0,
                 costUsd=previous_cost.total_usd,
+                allowance_credits=previous_cost.allowance_credits,
             ),
         )
 

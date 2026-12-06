@@ -93,6 +93,7 @@ class ReportsService:
                 reasoning_tokens=row.reasoning_tokens,
                 cached_input_tokens=row.cached_input_tokens,
                 cost_usd=round(row.cost_usd, 4),
+                allowance_credits=round(row.allowance_credits, 4),
                 active_accounts=row.active_accounts,
                 conversations=row.conversation_count,
                 sessions=row.session_count,
@@ -125,6 +126,7 @@ class ReportsService:
             can_compare=earliest_activity_at is not None and earliest_activity_at <= previous_start_at,
             previous=ReportComparisonPrevious(
                 total_cost_usd=round(previous_summary.total_cost_usd, 4),
+                allowance_credits=round(previous_summary.allowance_credits, 4),
                 total_tokens=previous_summary.total_input_tokens + previous_summary.total_output_tokens,
                 total_requests=previous_summary.total_requests,
             ),
@@ -135,6 +137,7 @@ class ReportsService:
             speed_metrics_max_days=MAX_SPEED_REPORT_DAYS,
             summary=ReportSummary(
                 total_cost_usd=round(summary.total_cost_usd, 4),
+                allowance_credits=round(summary.allowance_credits, 4),
                 total_input_tokens=summary.total_input_tokens,
                 total_output_tokens=summary.total_output_tokens,
                 total_reasoning_tokens=summary.total_reasoning_tokens,
@@ -155,6 +158,7 @@ class ReportsService:
                 ModelCostEntry(
                     model=m.model,
                     cost_usd=round(m.cost_usd, 4),
+                    allowance_credits=round(m.allowance_credits, 4),
                     requests=m.request_count,
                     percentage=round((m.cost_usd / model_total * 100), 1) if model_total > 0 else 0,
                 )
@@ -165,6 +169,7 @@ class ReportsService:
                     account_id=a.account_id,
                     alias=a.alias,
                     cost_usd=round(a.cost_usd, 4),
+                    allowance_credits=round(a.allowance_credits, 4),
                     requests=a.request_count,
                 )
                 for a in by_account
@@ -173,6 +178,7 @@ class ReportsService:
                 UserAgentCostEntry(
                     useragent=u.useragent_group,
                     cost_usd=round(u.cost_usd, 4),
+                    allowance_credits=round(u.allowance_credits, 4),
                     requests=u.request_count,
                     percentage=round((u.cost_usd / useragent_total * 100), 1) if useragent_total > 0 else 0,
                 )

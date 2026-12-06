@@ -1,4 +1,5 @@
 {
+  "usage.allowanceCredits": "구독 할당 크레딧",
   "accounts.actions.disableWarmup": "Warm-up 끄기",
   "accounts.actions.enableWarmup": "Warm-up 켜기",
   "accounts.actions.forceProbe": "강제 probe",
@@ -1133,6 +1134,7 @@
   "reports.charts.tokensByDay": "일별 token",
   "reports.charts.tokensPerSecond": "Tokens per Second",
   "reports.dailyBreakdown.columns.accounts": "Accounts",
+  "reports.dailyBreakdown.columns.allowanceCredits": "크레딧",
   "reports.dailyBreakdown.columns.cancelled": "취소됨",
   "reports.dailyBreakdown.columns.cost": "비용",
   "reports.dailyBreakdown.columns.day": "일자",

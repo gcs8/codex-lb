@@ -117,6 +117,7 @@ async def _build_pressure_window(
         cached_input_tokens=totals.cached_input_tokens,
         output_tokens=totals.output_tokens,
         cost_usd=totals.cost_usd,
+        allowance_credits=totals.allowance_credits,
         truncated=accounts_truncated or kinds_truncated or clients_truncated,
         top_error_code=await _top_error_code(session, conditions),
         by_account=by_account,
@@ -156,6 +157,7 @@ def _metric_columns():
             "output_tokens"
         ),
         func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+        func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
     )
 
 
@@ -168,6 +170,7 @@ def _metric_from_row(row) -> FleetPressureMetric:
         cached_input_tokens=int(row.cached_input_tokens or 0),
         output_tokens=int(row.output_tokens or 0),
         cost_usd=float(row.cost_usd or 0.0),
+        allowance_credits=float(row.allowance_credits or 0.0),
     )
 
 
