@@ -203,8 +203,7 @@ from app.core.utils.sse import (
     inject_sse_keepalives,
     parse_sse_data_json,
 )
-from app.core.utils.time import naive_utc_to_epoch, utcnow
-from app.db.models import Account, AccountStatus, ModelSource
+from app.db.models import Account, AccountStatus, ModelSource, UsageHistory
 from app.db.session import detach_session_objects, get_background_session
 from app.dependencies import ProxyContext, get_proxy_context, get_proxy_websocket_context
 from app.modules.accounts.auth_manager import AuthManager
@@ -1905,6 +1904,7 @@ async def v1_usage(
         aggregate_limits = (
             await _build_aggregate_credit_limits(
                 session,
+                clock=REAL_CLOCK,
                 assigned_account_ids=api_key.assigned_account_ids if api_key.account_assignment_scope_enabled else None,
             )
             if "upstream_limits" in usage_sections and not hide_upstream_limits
@@ -2664,40 +2664,66 @@ def _attach_codex_usage_reset_credits(
     return replace(payload, rate_limit_reset_credits=reset_credits)
 
 
+def _later_usage_fetch(row: UsageHistory, previous: UsageHistory) -> bool:
+    return (row.recorded_at - previous.recorded_at).total_seconds() > usage_core.SIBLING_FETCH_MARGIN_SECONDS
+
+
+def _current_aggregate_samples(
+    account: Account, primary: UsageHistory | None, secondary: UsageHistory | None, monthly: UsageHistory | None
+) -> tuple[UsageHistory | None, UsageHistory | None, UsageHistory | None]:
+    if monthly is None:
+        return primary, secondary, None
+
+    # A later weekly fetch replaces a monthly window. On plans without monthly
+    # credits, a later short window also signals a plan change.
+    for row in (primary, secondary):
+        if row is None or row.window_minutes == 0 or usage_core.is_monthly_window_minutes(row.window_minutes):
+            continue
+        if _later_usage_fetch(row, monthly) and (
+            usage_core.is_weekly_window_minutes(row.window_minutes)
+            or usage_core.capacity_for_plan(account.plan_type, "monthly") is None
+        ):
+            return primary, secondary, None
+
+    if primary is not None and _later_usage_fetch(monthly, primary):
+        primary = None
+    if secondary is not None and _later_usage_fetch(monthly, secondary):
+        secondary = None
+    return primary, secondary, monthly
+
+
 async def _build_aggregate_credit_limits(
-    session: AsyncSession, *, assigned_account_ids: Sequence[str] | None = None
+    session: AsyncSession, *, clock: Clock, assigned_account_ids: Sequence[str] | None = None
 ) -> dict[str, V1UsageLimitResponse]:
     usage_repository = UsageRepository(session)
     primary_latest = await usage_repository.latest_by_account(window="primary", account_ids=assigned_account_ids)
     secondary_latest = await usage_repository.latest_by_account(window="secondary", account_ids=assigned_account_ids)
     monthly_latest = await usage_repository.latest_by_account(window="monthly", account_ids=assigned_account_ids)
 
-    primary_rows = [usage_history_to_window_row(entry) for entry in primary_latest.values()]
-    secondary_rows = [usage_history_to_window_row(entry) for entry in secondary_latest.values()]
-    monthly_rows = [usage_history_to_window_row(entry) for entry in monthly_latest.values()]
+    account_ids = primary_latest.keys() | secondary_latest.keys() | monthly_latest.keys()
+    accounts = await _load_accounts_by_id(session, account_ids)
+    account_map = {account.id: account for account in accounts}
+    primary_rows = []
+    secondary_rows = []
+    monthly_rows = []
+    for account in accounts:
+        primary, secondary, monthly = _current_aggregate_samples(
+            account, primary_latest.get(account.id), secondary_latest.get(account.id), monthly_latest.get(account.id)
+        )
+        if monthly is not None:
+            monthly_rows.append(usage_history_to_window_row(monthly))
+        if primary is not None:
+            primary_rows.append(usage_history_to_window_row(primary))
+        if secondary is not None:
+            secondary_rows.append(usage_history_to_window_row(secondary))
+
     primary_rows, secondary_rows = usage_core.normalize_weekly_only_rows(primary_rows, secondary_rows)
-    # Silent accounts retain their last sample; elapsed resets must not freeze
-    # the aggregate. Keep secondary raw, as the weekly pooled-credit policy does.
-    now_epoch = naive_utc_to_epoch(utcnow())
+    now_epoch = int(clock.time())
     primary_rows = usage_core.expire_elapsed_window_rows(primary_rows, now_epoch=now_epoch)
     monthly_rows = usage_core.expire_elapsed_window_rows(monthly_rows, now_epoch=now_epoch)
-
-    account_ids = (
-        {row.account_id for row in primary_rows}
-        | {row.account_id for row in secondary_rows}
-        | {row.account_id for row in monthly_rows}
-    )
-    if not account_ids:
-        return {}
-
-    account_map = {account.id: account for account in await _load_accounts_by_id(session, account_ids)}
-    if not account_map:
-        return {}
-
-    active_account_ids = set(account_map)
-    primary_rows = [row for row in primary_rows if row.account_id in active_account_ids]
-    secondary_rows = [row for row in secondary_rows if row.account_id in active_account_ids]
-    monthly_rows = [row for row in monthly_rows if row.account_id in active_account_ids]
+    # An elapsed weekly sample can belong to an account that no longer refreshes.
+    # Counting its capacity would advertise credits the pool cannot serve.
+    secondary_rows = [row for row in secondary_rows if row.reset_at is None or row.reset_at > now_epoch]
     limits: dict[str, V1UsageLimitResponse] = {}
 
     for window_key, rows, label in (

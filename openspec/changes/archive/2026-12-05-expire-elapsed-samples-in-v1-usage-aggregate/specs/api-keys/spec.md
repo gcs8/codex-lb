@@ -14,7 +14,7 @@ The system SHALL expose `GET /v1/usage` for self-service usage lookup by API-key
 
 Validation failures MUST use the existing OpenAI error envelope used by `/v1/*` routes.
 
-After weekly-only normalization, primary and monthly aggregate samples whose known `reset_at` is at or before the current time MUST be projected as zero usage with no reset deadline, without rewriting or deleting historical rows. Duration and capacity MUST remain unchanged by this projection. Samples with no known reset MUST retain their existing meaning. A window with no remaining reset deadline MUST be omitted from aggregate limits. Secondary samples MUST retain their existing raw aggregation and pooled-credit behavior; this projection MUST NOT change quota admission, assignment scopes, section visibility or key-specific usage and configured limits.
+After weekly-only normalization, primary and monthly aggregate samples whose known `reset_at` is at or before the current time MUST be projected as zero usage with no reset deadline, without rewriting or deleting historical rows. Duration and capacity MUST remain unchanged by this projection. Samples with no known reset MUST retain their existing meaning. A window with no remaining reset deadline MUST be omitted from aggregate limits. For the 7d aggregate, a normalized weekly sample whose known reset is at or before the current time MUST contribute neither capacity, usage nor a reset deadline. These aggregate rules MUST preserve stored history, account pool percentages, quota admission, assignment scopes, section visibility and key-specific usage and configured limits.
 
 #### Scenario: Missing API key is rejected
 
@@ -73,3 +73,17 @@ After weekly-only normalization, primary and monthly aggregate samples whose kno
 - **WHEN** the aggregate normalizes and projects historical rows
 - **THEN** the row remains secondary and does not create a primary limit
 - **AND** an exhausted elapsed weekly sample is not made free by aggregate expiration
+
+#### Scenario: Only live weekly samples have capacity after a reset
+
+- **GIVEN** two Plus accounts with default tiers, one with an elapsed weekly reset and one with a future weekly reset at 20% used
+- **WHEN** the key reads its visible aggregate limits
+- **THEN** the 7d limit SHALL have the live account's reset, 1,764 maximum credits and 353 used credits
+- **AND** if both weekly resets have elapsed, the 7d limit SHALL be omitted
+
+#### Scenario: A Free account switches between monthly and weekly windows
+
+- **GIVEN** a Free account has monthly and weekly samples with future resets, with the weekly sample in either storage slot
+- **WHEN** the key reads its visible aggregate limits
+- **THEN** a sample recorded more than five seconds after its sibling SHALL supersede the older window
+- **AND** when the samples are within five seconds of each other, both windows SHALL contribute
