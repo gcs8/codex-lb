@@ -25,7 +25,7 @@ from app.core.balancer import (
     plausible_rate_limit_reset_at,
     select_account,
 )
-from app.core.balancer.logic import DRAIN_PRIMARY_THRESHOLD_PCT, PROBE_QUIET_SECONDS
+from app.core.balancer.logic import DRAIN_PRIMARY_THRESHOLD_PCT, PROBE_QUIET_SECONDS, ResetPreferenceWindow
 from app.core.usage import capacity_for_plan
 from app.core.usage.quota import apply_usage_quota
 from app.db.models import Account, AccountStatus, UsageHistory
@@ -2230,7 +2230,13 @@ def test_bypass_quota_exceeded_keeps_reauth_request_routable():
     paused = AccountState("p", AccountStatus.PAUSED, used_percent=5.0)
     reauth = AccountState("r", AccountStatus.REAUTH_REQUIRED, used_percent=5.0)
     deactivated = AccountState("d", AccountStatus.DEACTIVATED, used_percent=5.0)
-    quota = AccountState("q", AccountStatus.QUOTA_EXCEEDED, used_percent=100.0, reset_at=int(now) + 3600)
+    quota = AccountState(
+        "q",
+        AccountStatus.QUOTA_EXCEEDED,
+        used_percent=100.0,
+        priority_secondary_used_percent=100.0,
+        reset_at=int(now) + 3600,
+    )
 
     result = select_account([paused, reauth, deactivated, quota], now=now, bypass_quota_exceeded=True)
     assert result.account is not None
@@ -2793,6 +2799,7 @@ def test_state_from_account_treats_monthly_usage_as_advisory_long_window_pressur
     assert state.reset_at is None
     assert state.secondary_used_percent == 100.0
     assert state.secondary_reset_at == future_reset
+    assert state.secondary_window_minutes == 43200
     assert state.capacity_credits == usage_core.capacity_for_plan("free", "monthly")
 
 
@@ -5577,37 +5584,35 @@ def test_select_account_capacity_weighted_three_tiers_distribution_matches_capac
     assert pro_ratio > plus_ratio > free_ratio
 
 
-def test_select_account_capacity_weighted_prefers_earlier_reset_bucket():
-    random.seed(55)
-    now = time.time()
-    early = AccountState(
-        "early",
+@pytest.mark.parametrize(
+    ("weekly_used", "window_minutes", "expected_share"),
+    [(0.0, 10080, 0.5), (None, 10080, 0.125), (0.0, 43200, 0.125)],
+)
+def test_select_account_capacity_weighted_recognizes_an_unstarted_weekly_window(
+    weekly_used, window_minutes, expected_share, monkeypatch
+):
+    now = 1_700_000_000
+    # Both have 100 credits remaining. Only observed zero weekly usage with
+    # a full-week deadline is evidence that the window has not started.
+    rolling = AccountState(
+        "rolling",
         AccountStatus.ACTIVE,
-        used_percent=80.0,
-        secondary_used_percent=80.0,
-        secondary_reset_at=int(now + 2 * 3600),
-        plan_type="plus",
-        capacity_credits=7560.0,
+        capacity_credits=100.0,
+        secondary_used_percent=weekly_used,
+        secondary_window_minutes=window_minutes,
+        secondary_reset_at=now + 7 * 86400 - 60,
     )
-    late = AccountState(
-        "late",
+    running = AccountState(
+        "running",
         AccountStatus.ACTIVE,
-        used_percent=10.0,
-        secondary_used_percent=10.0,
-        secondary_reset_at=int(now + 4 * 24 * 3600),
-        plan_type="pro",
-        capacity_credits=50400.0,
+        capacity_credits=200.0,
+        secondary_used_percent=50.0,
+        secondary_reset_at=now + 60,
     )
-
-    for _ in range(100):
-        result = select_account(
-            [early, late],
-            now=now,
-            prefer_earlier_reset=True,
-            routing_strategy="capacity_weighted",
-        )
-        assert result.account is not None
-        assert result.account.account_id == "early"
+    monkeypatch.setattr(random, "choices", random.Random(55).choices)
+    picks = [select_account([rolling, running], now, prefer_earlier_reset=True).account for _ in range(2000)]
+    assert picks.count(rolling) / len(picks) == pytest.approx(expected_share, abs=0.03)
+    assert None not in picks
 
 
 def test_all_primary_pressured_fallback_skips_unavailable_account():
@@ -5983,7 +5988,7 @@ def test_sticky_budget_threshold_uses_requested_limit_pressure():
     assert _state_above_sticky_budget_threshold(state, 95.0) is False
 
 
-def test_select_account_capacity_weighted_prefers_capacity_within_same_reset_bucket():
+def test_select_account_capacity_weighted_distributes_across_reset_days():
     random.seed(66)
     n = 2000
     now = time.time()
@@ -6026,10 +6031,9 @@ def test_select_account_capacity_weighted_prefers_capacity_within_same_reset_buc
         assert result.account is not None
         counts[result.account.account_id] += 1
 
-    assert counts["late"] == 0
-    pro_ratio = counts["pro"] / n
-    expected_pro_ratio = 50400.0 / (50400.0 + 7560.0)
-    assert abs(pro_ratio - expected_pro_ratio) <= 0.05
+    weights = {"pro": 50400 * 0.9, "plus": 7560 * 0.9, "late": 50400 / 5}
+    for account_id, weight in weights.items():
+        assert counts[account_id] / n == pytest.approx(weight / sum(weights.values()), abs=0.03)
 
 
 def test_select_account_capacity_weighted_preserves_sampling_with_equal_planner_costs():
@@ -6102,79 +6106,44 @@ def test_select_account_capacity_weighted_filters_higher_planner_costs_before_sa
         assert result.account.account_id == "low-cost-plus"
 
 
-def test_select_account_capacity_weighted_with_prefer_deprioritizes_missing_reset():
-    random.seed(77)
-    now = time.time()
-    missing_reset = AccountState(
-        "missing-reset",
-        AccountStatus.ACTIVE,
-        used_percent=0.0,
-        secondary_used_percent=0.0,
-        secondary_reset_at=None,
-        plan_type="pro",
-        capacity_credits=50400.0,
-    )
-    known_reset = AccountState(
-        "known-reset",
-        AccountStatus.ACTIVE,
-        used_percent=95.0,
-        secondary_used_percent=95.0,
-        secondary_reset_at=int(now + 2 * 3600),
-        plan_type="plus",
-        capacity_credits=7560.0,
-    )
+def test_select_account_capacity_weighted_uses_primary_reset_and_falls_back_when_missing():
+    now = 1_700_000_000
+    unknown = AccountState("unknown", AccountStatus.ACTIVE)
+    short = AccountState("short", AccountStatus.ACTIVE, primary_reset_at=now + 3600, secondary_reset_at=now + 6 * 86400)
+    weekly = AccountState("weekly", AccountStatus.ACTIVE, secondary_reset_at=now + 4 * 86400)
 
-    for _ in range(100):
+    cases: tuple[tuple[ResetPreferenceWindow, AccountState], ...] = (
+        ("primary", short),
+        ("secondary", weekly),
+    )
+    for window, expected in cases:
         result = select_account(
-            [missing_reset, known_reset],
-            now=now,
+            [unknown, weekly, short],
+            now,
             prefer_earlier_reset=True,
-            routing_strategy="capacity_weighted",
+            prefer_earlier_reset_window=window,
+            deterministic_probe=True,
         )
-        assert result.account is not None
-        assert result.account.account_id == "known-reset"
+        assert result.account is expected
 
 
-def test_select_account_capacity_weighted_with_prefer_falls_back_when_earliest_bucket_zero_weight():
-    random.seed(88)
-    now = time.time()
-    earliest_high_usage = AccountState(
-        "earliest-high-usage",
-        AccountStatus.ACTIVE,
-        used_percent=30.0,
-        secondary_used_percent=100.0,
-        secondary_reset_at=int(now + 2 * 3600),
-        plan_type="plus",
-        capacity_credits=7560.0,
+@pytest.mark.parametrize("seed", [None, "retained-thread"])
+def test_select_account_capacity_weighted_skips_spent_earliest_reset_even_when_cheapest(seed):
+    now = 1_700_000_000
+    spent = AccountState("spent", AccountStatus.ACTIVE, secondary_used_percent=100, secondary_reset_at=now + 60)
+    disabled = AccountState(
+        "disabled", AccountStatus.ACTIVE, selection_weight_multiplier=0, secondary_reset_at=now + 60
     )
-    earliest_lower_usage = AccountState(
-        "earliest-lower-usage",
-        AccountStatus.ACTIVE,
-        used_percent=20.0,
-        secondary_used_percent=100.0,
-        secondary_reset_at=int(now + 3 * 3600),
-        plan_type="pro",
-        capacity_credits=50400.0,
-    )
-    later_healthy = AccountState(
-        "later-healthy",
-        AccountStatus.ACTIVE,
-        used_percent=0.0,
-        secondary_used_percent=0.0,
-        secondary_reset_at=int(now + 3 * 24 * 3600),
-        plan_type="enterprise",
-        capacity_credits=50400.0,
-    )
+    live = AccountState("live", AccountStatus.ACTIVE, secondary_reset_at=now + 3 * 86400)
 
-    for _ in range(100):
-        result = select_account(
-            [earliest_high_usage, earliest_lower_usage, later_healthy],
-            now=now,
-            prefer_earlier_reset=True,
-            routing_strategy="capacity_weighted",
-        )
-        assert result.account is not None
-        assert result.account.account_id == "earliest-lower-usage"
+    result = select_account(
+        [spent, disabled, live],
+        now,
+        prefer_earlier_reset=True,
+        routing_costs={"live": RoutingCost(total=10)},
+        selection_seed=seed,
+    )
+    assert result.account is live
 
 
 def test_apply_usage_quota_allows_secondary_100_when_credits_exist():

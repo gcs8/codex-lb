@@ -51,7 +51,9 @@ Account pages display each window as **percent remaining**; the sticky reallocat
 
 ### Prefer earlier reset
 
-When enabled and several accounts are otherwise eligible, selection is restricted to the accounts whose selected quota window (5h or weekly) resets soonest. Weekly resets are compared in whole-day buckets; when the selected window has no known reset time, the other window is used as a fallback. The preference applies to the `Capacity weighted`, `Usage weighted`, and `Fill first` strategies; the fixed-order and draw-based strategies (`Round robin`, `Relative availability`, `Sequential drain`, `Reset drain`, `Single account`) ignore it.
+With **Capacity weighted**, the preference increases an account’s share as its selected quota window approaches reset. Accounts with later resets still receive traffic according to their remaining credits. An unused weekly window whose reported reset keeps moving around seven days out receives its full capacity weight so a new conversation can start the window.
+
+**Usage weighted** and **Fill first** prefer the earliest reset group, comparing secondary resets in whole-day buckets. All three strategies use the other window when the selected reset time is missing. The remaining strategies ignore this preference.
 
 ### Relative latency weighting
 
