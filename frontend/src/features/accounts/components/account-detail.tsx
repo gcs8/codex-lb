@@ -10,7 +10,7 @@ import { usePrivacyStore } from "@/hooks/use-privacy";
 import { AccountActions } from "@/features/accounts/components/account-actions";
 import { AccountProxyBinding } from "@/features/accounts/components/account-proxy-binding";
 import { AccountTokenInfo } from "@/features/accounts/components/account-token-info";
-import { AccountUsagePanel } from "@/features/accounts/components/account-usage-panel";
+import { AccountUsagePanel, type QuotaPolicyEditor } from "@/features/accounts/components/account-usage-panel";
 import type {
   AccountRoutingPolicy,
   AccountSummary,
@@ -28,6 +28,7 @@ import { formatSlug } from "@/utils/formatters";
 
 export type AccountDetailProps = {
   account: AccountSummary | null;
+  quotaPolicyEditor?: QuotaPolicyEditor;
   showAccountId?: boolean;
   busy: boolean;
   readOnly?: boolean;
@@ -58,6 +59,7 @@ export type AccountDetailProps = {
 
 export function AccountDetail({
   account,
+  quotaPolicyEditor,
   showAccountId = false,
   busy,
   readOnly = false,
@@ -167,6 +169,7 @@ export function AccountDetail({
       ) : null}
       <AccountUsagePanel
         account={account}
+        quotaPolicyEditor={quotaPolicyEditor}
         trends={trends}
         resetCredits={resetCredits}
         resetCreditsLoading={resetCreditsLoading}

@@ -4,9 +4,12 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { AdditionalQuotaRoutingPolicy, DashboardSettings } from "@/features/settings/schemas";
 import { cn } from "@/lib/utils";
 import type { AccountTrendChartProps } from "@/features/accounts/components/account-trend-chart";
 import type {
+  AccountAdditionalQuota,
   AccountSummary,
   AccountTrendsResponse,
   AccountUsageResetCredits,
@@ -34,6 +37,7 @@ const AccountTrendChart = lazy(() =>
 
 export type AccountUsagePanelProps = {
   account: AccountSummary;
+  quotaPolicyEditor?: QuotaPolicyEditor;
   trends?: AccountTrendsResponse | null;
   resetCredits?: AccountUsageResetCredits | null;
   resetCreditsLoading?: boolean;
@@ -149,11 +153,65 @@ function AdditionalQuotaRow({
   );
 }
 
-const ADDITIONAL_ROUTING_POLICY_LABELS: Record<string, string> = {
-  burn_first: "Burn first",
-  normal: "Normal",
-  preserve: "Preserve",
+export type QuotaPolicyEditor = {
+  policies: DashboardSettings["additionalQuotaPolicies"];
+  overrides: DashboardSettings["additionalQuotaRoutingPolicies"];
+  busy: boolean;
+  save: (quotaKey: string, policy: AdditionalQuotaRoutingPolicy | "default") => void;
 };
+
+const policyLabels = {
+  burn_first: "common.routingPolicies.burnFirst",
+  normal: "common.routingPolicies.normal",
+  preserve: "common.routingPolicies.preserve",
+  inherit: "common.routingPolicies.inherit",
+} as const;
+
+function AdditionalQuotaPolicy({ quota, editor }: { quota: AccountAdditionalQuota; editor?: QuotaPolicyEditor }) {
+  const { t } = useTranslation();
+  if (quota.state === "not_offered") return null;
+
+  const policy = editor?.policies.find((entry) => entry.quotaKey === quota.quotaKey);
+  if (editor && policy) {
+    const override = editor.overrides?.[policy.quotaKey];
+    return (
+      <Select
+        value={override ?? "default"}
+        disabled={editor.busy}
+        onValueChange={(value: AdditionalQuotaRoutingPolicy | "default") => editor.save(policy.quotaKey, value)}
+      >
+        <SelectTrigger
+          size="sm"
+          className="max-w-full text-xs"
+          aria-label={t("settings.routing.additionalQuota.policyAria", { quotaKey: policy.displayLabel })}
+        >
+          <SelectValue>
+            {override
+              ? t(policyLabels[override])
+              : t("accounts.usage.defaultPolicy", { policy: t(policyLabels[policy.routingPolicy]) })}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectLabel>{t("accounts.usage.routingForAllAccounts")}</SelectLabel>
+            <SelectItem value="default">{t("accounts.usage.useDefault")}</SelectItem>
+            {Object.entries(policyLabels).map(([value, label]) => (
+              <SelectItem key={value} value={value}>{t(label)}</SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    );
+  }
+
+  if (!quota.routingPolicy || quota.routingPolicy === "inherit") return null;
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-medium text-orange-700 dark:border-orange-900/60 dark:bg-orange-950/40 dark:text-orange-300">
+      <Flame className="h-3 w-3" aria-hidden="true" />
+      {t(policyLabels[quota.routingPolicy])}
+    </span>
+  );
+}
 
 function ResetCreditsRow({
   accountId,
@@ -230,6 +288,7 @@ export function AccountUsagePanel(props: AccountUsagePanelProps) {
 /** Present the selected account's usage, quota windows, and trend chart. */
 function AccountUsagePanelContent({
   account,
+  quotaPolicyEditor,
   trends,
   resetCredits,
   resetCreditsLoading,
@@ -302,17 +361,10 @@ function AccountUsagePanelContent({
           </p>
           {account.additionalQuotas.map((quota) => (
             <div key={quota.quotaKey ?? quota.limitName} className="rounded-md border bg-background/60 px-3 py-2 space-y-2">
-              <p className="text-xs font-medium">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
                 <span>{quota.displayLabel ?? formatAdditionalLimitName(quota.limitName, quota.quotaKey)}</span>
-                {quota.routingPolicy != null && quota.routingPolicy !== "inherit" ? (
-                  <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-medium text-orange-700 dark:border-orange-900/60 dark:bg-orange-950/40 dark:text-orange-300">
-                    <Flame className="h-3 w-3" aria-hidden="true" />
-                    {t(`common.routingPolicies.${quota.routingPolicy === "burn_first" ? "burnFirst" : quota.routingPolicy}`, {
-                      defaultValue: ADDITIONAL_ROUTING_POLICY_LABELS[quota.routingPolicy] ?? quota.routingPolicy,
-                    })}
-                  </span>
-                ) : null}
-              </p>
+                <AdditionalQuotaPolicy quota={quota} editor={quotaPolicyEditor} />
+              </div>
               {quota.state === "standby" ? (
                 <p className="text-xs text-muted-foreground">{t("accounts.usage.reserveStandby")}</p>
               ) : quota.state === "not_offered" ? (
