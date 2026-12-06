@@ -230,6 +230,24 @@ The dashboard request logs view SHALL allow operators to filter rows by one or m
 - **THEN** the API key filter options continue to show other matching API keys instead of collapsing to only the selected key
 - **AND** the user can add another API key without clearing the existing selection first
 
+### Requirement: Dashboard credit reserves
+
+The dashboard overview SHALL report available reset credits, their earliest known expiry, the sum of positive finite purchased balances, the number of accounts holding purchased credits, and the presence of unlimited purchased credit. The aggregate SHALL use the same account snapshots as Accounts and exclude paused and deactivated accounts. Unlimited accounts SHALL count as holders and contribute no numeric balance. An unquantified purchased-credit entitlement SHALL count as a holder without contributing a balance.
+
+#### Scenario: Reserves accompany subscription projections
+
+- **WHEN** eligible accounts hold six available reset credits with different expiries and 62,500 purchased credits
+- **THEN** Weekly credits pace and Pool burn projection SHALL each label both reserves and show the earliest available expiry using the dashboard date preference
+- **AND** changing reserves alone SHALL preserve subscription capacity, remaining credits, burn ratio and rate, shortfall, verdict and depletion ETA, including when a purchased balance allows routing past a subscription quota block
+- **AND** reading the dashboard SHALL NOT redeem a credit
+
+#### Scenario: Empty or unlimited reserves
+
+- **WHEN** both reserve balances are zero and no account has unlimited credit
+- **THEN** both cards SHALL omit the reserves section
+- **WHEN** an eligible account reports unlimited purchased credit
+- **THEN** both cards SHALL identify unlimited purchased credit and show any finite balance held by other accounts
+
 ### Requirement: Dashboard weekly credits pace
 
 The dashboard SHALL show weekly quota runway when account weekly capacity credits, remaining credits, reset time, and window length are available. The card MUST present, in priority order: fleet headroom (percent and credits), depletion ETA at the recent burn rate, the next reset relief (arrival time and credits returned), a survives-to-relief verdict, and per-API-key burn attribution for the trailing two hours. The runway calculation MUST use credit totals rather than averaging per-account percentages, because weekly ChatGPT quota credits are not the same unit as raw request tokens. The dashboard MUST render the card immediately from the `weeklyCreditPace` object in `GET /api/dashboard/overview` without waiting for any other request, and MAY refine it when the projections payload arrives; it MAY fall back to a local calculation only for older responses that do not include that field. Card status MUST reflect fleet runway and whether an included account is on pace to exhaust its own weekly quota before reset. Linear-schedule pace fields SHALL remain populated in the response for one release for wire compatibility. The dashboard projections payload SHALL expose smoothed weekly pace gap fields for display while preserving instantaneous live usage fields.

@@ -492,7 +492,7 @@ export function DashboardPage() {
               monthlyItems={view.monthlyUsageItems}
               shareGridWithPace={shareGridWithPace}
             />
-            {view.weeklyCreditPace && <WeeklyCreditsPaceCard pace={view.weeklyCreditPace} />}
+            {view.weeklyCreditPace && <WeeklyCreditsPaceCard pace={view.weeklyCreditPace} reserves={overview?.summary.creditReserves} />}
           </div>
 
           <section className="space-y-4">

@@ -3,6 +3,7 @@ import { Activity, AlertTriangle, Coins, DollarSign, Flame, MessageSquare, type 
 import i18n from "@/i18n";
 import type {
   AccountSummary,
+  CreditReserves,
   DashboardOverview,
   DashboardProjections,
   Depletion,
@@ -44,6 +45,7 @@ export type DashboardStat = {
   value: string;
   meta?: string;
   comparison?: DashboardStatComparison;
+  creditReserves?: CreditReserves;
   icon: LucideIcon;
   trend: { value: number }[];
   trendColor: string;
@@ -307,7 +309,7 @@ function projectPoolBurn(
     }
 
     let used = (100 - clampPercent(remainingPercent)) / 100;
-    if (windowKey === "secondary" && account.status === "quota_exceeded") {
+    if (windowKey === "secondary" && (account.subscriptionQuotaExceeded ?? (account.status === "quota_exceeded"))) {
       used = Math.max(used, 1);
     }
     const windowHours = windowMinutes / 60;
@@ -858,6 +860,7 @@ export function buildDashboardView(
         ? `${formatBurnRatio(primaryBurn)} / ${formatBurnRatio(secondaryBurn)}`
         : formatBurnRatio(secondaryBurn),
       meta: metaParts.join(" · "),
+      creditReserves: overview.summary.creditReserves,
       icon: Flame,
       trend: buildBurnTrend(trends.tokens, combinedBurnRatio),
       trendColor: TREND_COLORS[3],

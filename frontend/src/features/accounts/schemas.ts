@@ -87,6 +87,7 @@ export const AccountSummarySchema = z.object({
   effectiveQuotaMonthlyCredits: z.number().nullable().optional(),
   capacityCreditsSecondaryMonthlyEquivalent: z.number().nullable().optional(),
   status: z.string(),
+  subscriptionQuotaExceeded: z.boolean().optional(),
   securityWorkAuthorized: z.boolean().optional(),
   usage: AccountUsageSchema.nullable().optional(),
   resetAtPrimary: z.iso.datetime({ offset: true }).nullable().optional(),

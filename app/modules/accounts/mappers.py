@@ -292,20 +292,32 @@ def _account_to_summary(
         primary_usage,
         secondary_usage,
     )
-    effective_status = _effective_status_from_usage(
-        account,
-        status_seed=status_seed,
-        primary_usage=status_primary_usage,
-        primary_used_percent=status_primary_used_percent,
-        secondary_usage=effective_secondary_usage,
-        secondary_used_percent=secondary_used_percent,
-        monthly_usage=monthly_usage,
-        monthly_used_percent=monthly_used_percent,
-        runtime_reset=status_runtime_reset,
-        credits_has=credits_has,
-        credits_unlimited=credits_unlimited,
-        credits_balance=credits_balance,
-        allow_missing_runtime_reset_recovery=allow_missing_runtime_reset_recovery,
+
+    def status_with_credits(has: bool | None, unlimited: bool | None, balance: float | None) -> AccountStatus:
+        return _effective_status_from_usage(
+            account,
+            status_seed=status_seed,
+            primary_usage=status_primary_usage,
+            primary_used_percent=status_primary_used_percent,
+            secondary_usage=effective_secondary_usage,
+            secondary_used_percent=secondary_used_percent,
+            monthly_usage=monthly_usage,
+            monthly_used_percent=monthly_used_percent,
+            runtime_reset=status_runtime_reset,
+            credits_has=has,
+            credits_unlimited=unlimited,
+            credits_balance=balance,
+            allow_missing_runtime_reset_recovery=allow_missing_runtime_reset_recovery,
+        )
+
+    effective_status = status_with_credits(credits_has, credits_unlimited, credits_balance)
+    # A paid balance can lift a routing block while the subscription is still exhausted.
+    subscription_status = (
+        status_with_credits(False, False, None)
+        if _has_credit_override(
+            credits_has=credits_has, credits_unlimited=credits_unlimited, credits_balance=credits_balance
+        )
+        else effective_status
     )
     # Display-only expiry for the SHORT window: a primary sample whose reset
     # elapsed is not an active window — show it as absent instead of
@@ -332,6 +344,7 @@ def _account_to_summary(
         seat_type=account.seat_type,
         plan_type=plan_type,
         status=effective_status.value,
+        subscription_quota_exceeded=subscription_status == AccountStatus.QUOTA_EXCEEDED,
         routing_policy=_normalize_account_routing_policy(account.routing_policy),
         security_work_authorized=bool(account.security_work_authorized),
         usage=AccountUsage(

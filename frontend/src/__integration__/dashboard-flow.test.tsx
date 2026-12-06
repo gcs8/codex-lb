@@ -118,6 +118,40 @@ describe("dashboard flow integration", () => {
     expect(overviewCalls).toBe(overviewAfterTimeframe);
   });
 
+  it("shows independent reserves on pace and pool burn as the overview refreshes", async () => {
+    const overview = createDashboardOverview();
+    const expiry = "2027-02-03T12:00:00Z";
+    overview.summary.creditReserves = {
+      availableResetCredits: 6, nearestResetCreditExpiresAt: expiry,
+      purchasedCredits: 62500, purchasedAccountCount: 2, hasUnlimitedPurchasedCredits: false,
+    };
+    server.use(http.get("/api/dashboard/overview", () => HttpResponse.json(overview)));
+    window.history.pushState({}, "", "/dashboard");
+    const { queryClient } = renderWithProviders(<App />);
+
+    const pace = await screen.findByRole("region", { name: "Weekly credits pace" });
+    const burn = (await screen.findByText(/Pool burn projection/)).closest<HTMLElement>(".card-hover")!;
+    const burnValue = within(burn).getByTestId("stat-value-row").textContent;
+    for (const card of [pace, burn]) {
+      expect(within(card).getByText("62,500 purchased credits")).toBeVisible();
+      expect(within(card).getByText(/6 reset credits/)).toHaveTextContent(formatDateTimeInline(expiry));
+    }
+
+    overview.summary.creditReserves = {
+      availableResetCredits: 0, nearestResetCreditExpiresAt: null,
+      purchasedCredits: 0, purchasedAccountCount: 1, hasUnlimitedPurchasedCredits: true,
+    };
+    await act(() => queryClient.refetchQueries({ queryKey: ["dashboard", "overview"] }));
+    expect(await screen.findAllByText("Unlimited purchased credits")).toHaveLength(2);
+    expect(screen.queryByText(/6 reset credits/)).toBeNull();
+
+    overview.summary.creditReserves.hasUnlimitedPurchasedCredits = false;
+    overview.summary.creditReserves.purchasedAccountCount = 0;
+    await act(() => queryClient.refetchQueries({ queryKey: ["dashboard", "overview"] }));
+    await waitFor(() => expect(screen.queryByText("Reserves")).toBeNull());
+    expect(within(burn).getByTestId("stat-value-row").textContent).toBe(burnValue);
+  });
+
   it("renders only the monthly donut for a monthly-only overview, including its reset and consumption", async () => {
     const resetAt = "2027-02-03T12:00:00Z";
     const account = createAccountSummary({

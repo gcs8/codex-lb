@@ -1,6 +1,8 @@
 import { Gauge } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { CreditReserveLines } from "@/features/dashboard/components/credit-reserve-lines";
+import type { CreditReserves } from "@/features/dashboard/schemas";
 import type { WeeklyCreditPace, WeeklyCreditRunwayStatus } from "@/features/dashboard/utils";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { cn } from "@/lib/utils";
@@ -10,6 +12,7 @@ import { PRO_WEEKLY_CAPACITY_CREDITS } from "@/features/dashboard/capacity";
 
 export type WeeklyCreditsPaceCardProps = {
   pace: WeeklyCreditPace | null;
+  reserves?: CreditReserves;
 };
 
 function formatPercent(value: number): string {
@@ -218,11 +221,13 @@ function buildRunwayTimeline(
 
 function RunwayWeeklyCreditsPaceCard({
   pace,
+  reserves,
   runwayStatus,
   headroomPercent,
   headroomCredits,
 }: {
   pace: WeeklyCreditPace;
+  reserves?: CreditReserves;
   runwayStatus: WeeklyCreditRunwayStatus;
   headroomPercent: number;
   headroomCredits: number;
@@ -408,6 +413,8 @@ function RunwayWeeklyCreditsPaceCard({
           </div>
         ) : null}
 
+        {reserves && <CreditReserveLines reserves={reserves} />}
+
         {showRecommendations ? (
           <div className="rounded-lg border bg-background/60 px-3 py-2 text-xs" data-testid="runway-recommendations">
             <p className="font-medium">{t("dashboard.weeklyPace.recommendations.title")}</p>
@@ -442,7 +449,7 @@ function RunwayWeeklyCreditsPaceCard({
   );
 }
 
-function LegacyWeeklyCreditsPaceCard({ pace }: { pace: WeeklyCreditPace }) {
+function LegacyWeeklyCreditsPaceCard({ pace, reserves }: { pace: WeeklyCreditPace; reserves?: CreditReserves }) {
   const { t } = useTranslation();
   const statusClass =
     pace.status === "danger"
@@ -517,6 +524,8 @@ function LegacyWeeklyCreditsPaceCard({ pace }: { pace: WeeklyCreditPace }) {
           </div>
         </div>
 
+        {reserves && <CreditReserveLines reserves={reserves} />}
+
         {showRecommendations ? (
           <div className="rounded-lg border bg-background/60 px-3 py-2 text-xs">
 	            <p className="font-medium">{t("dashboard.weeklyPace.recommendations.title")}</p>
@@ -547,7 +556,7 @@ function LegacyWeeklyCreditsPaceCard({ pace }: { pace: WeeklyCreditPace }) {
   );
 }
 
-export function WeeklyCreditsPaceCard({ pace }: WeeklyCreditsPaceCardProps) {
+export function WeeklyCreditsPaceCard({ pace, reserves }: WeeklyCreditsPaceCardProps) {
   if (!pace) {
     return null;
   }
@@ -558,11 +567,12 @@ export function WeeklyCreditsPaceCard({ pace }: WeeklyCreditsPaceCardProps) {
     return (
       <RunwayWeeklyCreditsPaceCard
         pace={pace}
+        reserves={reserves}
         runwayStatus={pace.runwayStatus}
         headroomPercent={pace.headroomPercent}
         headroomCredits={pace.headroomCredits}
       />
     );
   }
-  return <LegacyWeeklyCreditsPaceCard pace={pace} />;
+  return <LegacyWeeklyCreditsPaceCard pace={pace} reserves={reserves} />;
 }

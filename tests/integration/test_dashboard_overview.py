@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from app.core.clients.rate_limit_reset_credits import RateLimitResetCreditsSnapshot
 from app.core.crypto import TokenEncryptor
 from app.core.usage import capacity_for_plan
 from app.core.utils.time import naive_utc_to_epoch, utcnow
@@ -14,6 +15,7 @@ from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.weekly_pace import _weekly_timing
+from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
 from app.modules.request_logs.repository import RequestLogsRepository
 from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository
 
@@ -192,6 +194,70 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
     assert any(v > 0 for v in request_values)
     conversation_values = [p["v"] for p in trends["conversations"]]
     assert any(v > 0 for v in conversation_values)
+
+
+@pytest.mark.asyncio
+async def test_dashboard_reserves_preserve_subscription_forecast(async_client, monkeypatch):
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr("app.modules.dashboard.service.utcnow", lambda: now)
+    reset = naive_utc_to_epoch(now + timedelta(hours=4))
+    accounts = [
+        ("Orion", AccountStatus.QUOTA_EXCEEDED, 2, 4, 60_000, False),
+        ("Vega", AccountStatus.ACTIVE, 4, 2, 2500, False),
+        ("Lyra", AccountStatus.ACTIVE, 0, 1, 1000, True),
+        ("Corvus", AccountStatus.ACTIVE, 0, 1, None, False),
+        ("Hydra", AccountStatus.PAUSED, 8, 1, 50_000, False),
+        ("Draco", AccountStatus.DEACTIVATED, 8, 1, 50_000, False),
+    ]
+    async with SessionLocal() as session:
+        usage = UsageRepository(session)
+        latest = {}
+        for name, status, *_ in accounts:
+            account = _make_account(name, f"{name}@example.test", plan_type="pro", status=status)
+            account.chatgpt_account_id = name
+            account.reset_at = reset
+            await AccountsRepository(session).upsert(account)
+            for minutes_ago, used in [(120, 60), (0, 95)]:
+                latest[name] = await usage.add_entry(
+                    name,
+                    used,
+                    window="secondary",
+                    window_minutes=10080,
+                    reset_at=reset,
+                    recorded_at=now - timedelta(minutes=minutes_ago),
+                )
+
+        before_response = await async_client.get("/api/dashboard/overview")
+        before_response.raise_for_status()
+        before = before_response.json()
+        assert before["summary"]["creditReserves"]["purchasedAccountCount"] == 0
+        assert before["weeklyCreditPace"]["depletionEtaHours"] > 0
+        assert before["weeklyCreditPace"]["burnRateRecentCreditsPerHour"] > 0
+        for name, _, count, days, balance, unlimited in accounts:
+            latest[name].credits_has = True
+            latest[name].credits_balance = balance
+            latest[name].credits_unlimited = unlimited
+            await get_rate_limit_reset_credits_store().set(
+                name,
+                RateLimitResetCreditsSnapshot(available_count=count, nearest_expires_at=now + timedelta(days=days)),
+            )
+        await session.commit()
+
+    after_response = await async_client.get("/api/dashboard/overview")
+    after_response.raise_for_status()
+    after = after_response.json()
+    assert after["summary"]["creditReserves"] == {
+        "availableResetCredits": 6,
+        "nearestResetCreditExpiresAt": (now + timedelta(days=2)).isoformat() + "Z",
+        "purchasedCredits": 62_500,
+        "purchasedAccountCount": 4,
+        "hasUnlimitedPurchasedCredits": True,
+    }
+    assert before["summary"]["secondaryWindow"] == after["summary"]["secondaryWindow"]
+    assert before["weeklyCreditPace"] == after["weeklyCreditPace"]
+    orion = next(account for account in after["accounts"] if account["accountId"] == "Orion")
+    assert orion["status"] == "active"
+    assert orion["subscriptionQuotaExceeded"] is True
 
 
 @pytest.mark.asyncio
