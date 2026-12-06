@@ -75,6 +75,7 @@ class ApiKeyUsageSummary:
     total_tokens: int
     cached_input_tokens: int
     total_cost_usd: float
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +92,7 @@ class ApiKeyUsageTotals:
     cached_input_tokens: int
     total_cost_usd: float
     account_costs: list["ApiKeyAccountCost"] = field(default_factory=list)
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +101,7 @@ class ApiKeyAccountCost:
     email: str | None
     cost_usd: float
     is_deleted: bool = False
+    allowance_credits: float = 0.0
 
 
 class _Unset(Enum):
@@ -118,30 +121,35 @@ class ApiKeysRepository:
     def _build_account_costs(rows: Sequence[object]) -> list[ApiKeyAccountCost]:
         account_costs: list[ApiKeyAccountCost] = []
         deleted_cost = 0.0
+        deleted_credits = 0.0
 
         for row in rows:
             cost = round(float(getattr(row, "cost_usd", 0.0) or 0.0), 6)
-            if cost <= 0:
+            credits = float(getattr(row, "allowance_credits", 0.0) or 0.0)
+            if cost <= 0 and credits <= 0:
                 continue
             is_deleted = bool(getattr(row, "is_deleted", False))
             if is_deleted:
                 deleted_cost += cost
+                deleted_credits += credits
                 continue
             account_costs.append(
                 ApiKeyAccountCost(
                     account_id=getattr(row, "account_id", None),
                     email=getattr(row, "email", None),
                     cost_usd=cost,
+                    allowance_credits=round(credits, 6),
                     is_deleted=False,
                 )
             )
 
-        if deleted_cost > 0:
+        if deleted_cost > 0 or deleted_credits > 0:
             account_costs.append(
                 ApiKeyAccountCost(
                     account_id=None,
                     email=None,
                     cost_usd=round(deleted_cost, 6),
+                    allowance_credits=round(deleted_credits, 6),
                     is_deleted=True,
                 )
             )
@@ -296,6 +304,7 @@ class ApiKeysRepository:
                 sums.output_tokens,
                 sums.cached_input_tokens,
                 sums.total_cost_usd,
+                sums.allowance_credits,
             ]
             for key_id, sums in folded.items()
         }
@@ -308,18 +317,27 @@ class ApiKeysRepository:
             output_tokens,
             cached_input_tokens,
             total_cost_usd,
+            allowance_credits,
         ) in result.all():
             if not api_key_id:
                 continue
-            totals = merged.setdefault(api_key_id, [0, 0, 0, 0, 0.0])
+            totals = merged.setdefault(api_key_id, [0, 0, 0, 0, 0.0, 0.0])
             totals[0] += int(request_count or 0)
             totals[1] += int(input_tokens or 0)
             totals[2] += int(output_tokens or 0)
             totals[3] += int(cached_input_tokens or 0)
             totals[4] += float(total_cost_usd or 0.0)
+            totals[5] += float(allowance_credits or 0.0)
 
         summaries: dict[str, ApiKeyUsageSummary] = {}
-        for api_key_id, (request_count, input_sum, output_sum, cached_sum, total_cost_usd) in merged.items():
+        for api_key_id, (
+            request_count,
+            input_sum,
+            output_sum,
+            cached_sum,
+            total_cost_usd,
+            allowance_credits,
+        ) in merged.items():
             input_total = int(input_sum)
             output_total = int(output_sum)
             cached_total = max(0, min(int(cached_sum), input_total))
@@ -328,6 +346,7 @@ class ApiKeysRepository:
                 total_tokens=input_total + output_total,
                 cached_input_tokens=cached_total,
                 total_cost_usd=round(float(total_cost_usd), 6),
+                allowance_credits=round(float(allowance_credits), 6),
             )
         return summaries
 
@@ -1056,6 +1075,7 @@ class ApiKeysRepository:
                 Account.email,
                 deleted_expr.label("is_deleted"),
                 func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
             )
             .outerjoin(Account, Account.id == RequestLog.account_id)
             .where(
@@ -1162,6 +1182,7 @@ class ApiKeysRepository:
                 RequestLog.reasoning_tokens.label("reasoning_tokens"),
                 RequestLog.cached_input_tokens.label("cached_input_tokens"),
                 RequestLog.cost_usd.label("cost_usd"),
+                RequestLog.allowance_credits.label("allowance_credits"),
             )
             .where(
                 RequestLog.api_key_id == key_id,
@@ -1180,6 +1201,7 @@ class ApiKeysRepository:
             ).label("total_output_tokens"),
             func.coalesce(func.sum(filtered_logs.c.cached_input_tokens), 0).label("cached_input_tokens"),
             func.coalesce(func.sum(filtered_logs.c.cost_usd), 0.0).label("total_cost_usd"),
+            func.coalesce(func.sum(filtered_logs.c.allowance_credits), 0.0).label("allowance_credits"),
         ).cte("usage_totals")
         deleted_expr = func.coalesce(filtered_logs.c.deleted_at.is_not(None), False)
         usage_grouped = (
@@ -1188,6 +1210,7 @@ class ApiKeysRepository:
                 Account.email.label("email"),
                 deleted_expr.label("is_deleted"),
                 func.coalesce(func.sum(filtered_logs.c.cost_usd), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(filtered_logs.c.allowance_credits), 0.0).label("allowance_credits"),
             )
             .select_from(filtered_logs.outerjoin(Account, Account.id == filtered_logs.c.account_id))
             .group_by(filtered_logs.c.account_id, Account.email, deleted_expr)
@@ -1199,10 +1222,12 @@ class ApiKeysRepository:
             usage_totals.c.total_output_tokens,
             usage_totals.c.cached_input_tokens,
             usage_totals.c.total_cost_usd,
+            usage_totals.c.allowance_credits.label("total_credits"),
             usage_grouped.c.account_id,
             usage_grouped.c.email,
             usage_grouped.c.is_deleted,
             usage_grouped.c.cost_usd,
+            usage_grouped.c.allowance_credits,
         ).select_from(usage_totals.outerjoin(usage_grouped, true()))
         result = await self._session.execute(stmt)
         rows = result.all()
@@ -1216,6 +1241,7 @@ class ApiKeysRepository:
             total_tokens=input_sum + output_sum,
             cached_input_tokens=cached_sum,
             total_cost_usd=round(float(row.total_cost_usd or 0.0), 6),
+            allowance_credits=round(float(row.total_credits or 0.0), 6),
             account_costs=self._build_account_costs(rows),
         )
 

@@ -167,6 +167,7 @@ class AccountsService:
                 total_tokens=row.total_tokens,
                 cached_input_tokens=row.cached_input_tokens,
                 total_cost_usd=row.total_cost_usd,
+                allowance_credits=row.allowance_credits,
             )
             for account_id, row in request_usage_rows.items()
         }

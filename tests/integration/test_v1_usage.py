@@ -292,6 +292,7 @@ async def test_v1_usage_returns_zero_usage_for_key_without_logs(async_client):
         "total_tokens": 0,
         "cached_input_tokens": 0,
         "total_cost_usd": 0.0,
+        "allowance_credits": 0.0,
         "limits": [],
         "upstream_limits": [],
         "account_pool_usage": {
@@ -316,6 +317,7 @@ async def test_v1_usage_omits_disabled_account_pool_usage_section(async_client):
         "total_tokens": 0,
         "cached_input_tokens": 0,
         "total_cost_usd": 0.0,
+        "allowance_credits": 0.0,
         "limits": [],
         "upstream_limits": [],
         "account_pool_usage": None,

@@ -37,6 +37,7 @@ MEASURES = (
     "reasoning_usage_known_requests",
     "cached_input_tokens",
     "cost_usd",
+    "allowance_credits",
 )
 
 
@@ -51,6 +52,7 @@ def raw_measures() -> list:
         func.count(RequestLog.reasoning_tokens).label("reasoning_usage_known_requests"),
         func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
         func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+        func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
     ]
 
 

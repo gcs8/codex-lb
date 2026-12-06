@@ -216,6 +216,7 @@ class HourlyUsageRollupRow:
     cached_input_tokens_clamped: int = 0
     cost_usd: float = 0.0
     cost_count: int = 0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +242,7 @@ class QuarterDemandRollupRow:
     output_or_reasoning_tokens: int = 0
     cached_input_tokens: int = 0
     cost_usd: float = 0.0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,6 +275,7 @@ _HOURLY_MEASURE_COLUMNS = (
     "cached_input_tokens_clamped",
     "cost_usd",
     "cost_count",
+    "allowance_credits",
 )
 _ERROR_KEY_COLUMNS = ("bucket_epoch", "account_id", "error_code")
 _ERROR_MEASURE_COLUMNS = ("error_count",)
@@ -292,6 +295,7 @@ _QUARTER_MEASURE_COLUMNS = (
     "output_or_reasoning_tokens",
     "cached_input_tokens",
     "cost_usd",
+    "allowance_credits",
 )
 _CONVERSATION_KEY_COLUMNS = ("bucket_epoch", "conversation_id", "account_id", "is_deleted")
 _CONVERSATION_MEASURE_COLUMNS = ("request_count",)
@@ -489,7 +493,10 @@ def _requested_at_epoch_bucket_expr(session: AsyncSession, bucket_seconds: int) 
     """Dialect-split bucket expression, identical arithmetic to the runtime
     bucketing the read paths use (`RequestLogsRepository._bucket_epoch_expr`),
     so folded buckets and legacy raw bucketing can never disagree."""
-    dialect = session.get_bind().dialect.name
+    return request_epoch_bucket(session.get_bind().dialect.name, bucket_seconds)
+
+
+def request_epoch_bucket(dialect: str, bucket_seconds: int) -> ColumnElement:
     if dialect == "postgresql":
         return cast(
             func.floor(func.extract("epoch", RequestLog.requested_at) / bucket_seconds) * bucket_seconds,
@@ -539,6 +546,7 @@ def _hourly_fold_insert(session: AsyncSession, window: tuple[ColumnElement, ...]
             func.coalesce(func.sum(cached_clamped), 0),
             func.coalesce(func.sum(RequestLog.cost_usd), 0.0),
             func.coalesce(func.sum(case((RequestLog.cost_usd.is_not(None), 1), else_=0)), 0),
+            func.coalesce(func.sum(RequestLog.allowance_credits), 0.0),
         )
         .where(*window)
         .group_by(bucket, account_id, api_key_id, RequestLog.model, service_tier, RequestLog.request_kind, is_deleted)
@@ -593,6 +601,7 @@ def _demand_fold_insert(session: AsyncSession, window: tuple[ColumnElement, ...]
             func.coalesce(func.sum(output_or_reasoning), 0),
             func.coalesce(func.sum(RequestLog.cached_input_tokens), 0),
             func.coalesce(func.sum(RequestLog.cost_usd), 0.0),
+            func.coalesce(func.sum(RequestLog.allowance_credits), 0.0),
         )
         .where(*window)
         .group_by(

@@ -45,6 +45,7 @@ function createZeroRow(date: string): DailyReportRow {
     reasoningTokens: 0,
     cachedInputTokens: 0,
     costUsd: 0,
+    allowanceCredits: 0,
     activeAccounts: 0,
     cancelledCount: 0,
     errorCount: 0,

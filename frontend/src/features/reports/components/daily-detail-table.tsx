@@ -7,7 +7,7 @@ import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
 import { buildContinuousDailyRows } from "../daily-series";
 import type { DailyReportRow } from "../schemas";
 import { formatReportBucketDate } from "../date";
-import { formatCurrency } from "@/utils/formatters";
+import { formatCurrency, formatNumber } from "@/utils/formatters";
 
 export type DailyDetailTableProps = {
   startDate: string;
@@ -17,7 +17,7 @@ export type DailyDetailTableProps = {
 
 const DAILY_BREAKDOWN_SCROLL_HEIGHT_CLASS = "max-h-[17.5rem]";
 
-type SortKey = "date" | "requests" | "conversations" | "sessions" | "inputTokens" | "outputTokens" | "reasoningTokens" | "costUsd" | "activeAccounts" | "cancelledCount" | "errorCount";
+type SortKey = "date" | "requests" | "conversations" | "sessions" | "inputTokens" | "outputTokens" | "reasoningTokens" | "costUsd" | "allowanceCredits" | "activeAccounts" | "cancelledCount" | "errorCount";
 type SortDirection = "asc" | "desc";
 
 function formatTokens(v: number): string {
@@ -63,9 +63,9 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
         data-testid="daily-breakdown-scroll-body"
         className={`${DAILY_BREAKDOWN_SCROLL_HEIGHT_CLASS} overflow-x-auto overflow-y-auto`}
       >
-        <table className="w-full table-fixed text-xs min-w-[920px]">
+        <table className="w-full table-fixed text-xs min-w-[760px]">
           <ColumnGroup />
-          <thead className="sticky top-0 z-10 bg-card">
+          <thead className="sticky top-0 z-10 bg-card text-[11px]">
             <tr className="border-b text-left text-muted-foreground">
               <SortableHeader
                 align="left"
@@ -117,6 +117,13 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
                 onClick={() => toggleSort("costUsd")}
               />
               <SortableHeader
+                label={t("reports.dailyBreakdown.columns.allowanceCredits")}
+                title={t("usage.allowanceCredits")}
+                isActive={sort.key === "allowanceCredits"}
+                direction={sort.direction}
+                onClick={() => toggleSort("allowanceCredits")}
+              />
+              <SortableHeader
                 label={t("reports.dailyBreakdown.columns.accounts")}
                 isActive={sort.key === "activeAccounts"}
                 direction={sort.direction}
@@ -143,33 +150,34 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
                 data-testid={`daily-breakdown-row-${row.date}`}
                 className="border-b border-border/50 last:border-0"
               >
-                <td className="py-2.5 pr-4 font-medium text-foreground">
+                <td className="py-2.5 pr-2 font-medium text-foreground">
                   {formatReportBucketDate(row.date, dateDisplayFormat)}
                 </td>
-                <td className="py-2.5 pr-4 text-right text-foreground">{row.requests}</td>
-                <td className="py-2.5 pr-4 text-right text-foreground">
+                <td className="py-2.5 pr-2 text-right text-foreground">{row.requests}</td>
+                <td className="py-2.5 pr-2 text-right text-foreground">
                   {row.conversations}
                 </td>
-                <td className="py-2.5 pr-4 text-right text-foreground">{row.sessions ?? 0}</td>
-                <td className="py-2.5 pr-4 text-right text-foreground">
+                <td className="py-2.5 pr-2 text-right text-foreground">{row.sessions ?? 0}</td>
+                <td className="py-2.5 pr-2 text-right text-foreground">
                   <span>{formatTokens(row.inputTokens)}</span>{" "}
                   <span className="text-[11px] text-muted-foreground">
                     ({formatTokens(row.cachedInputTokens)})
                   </span>
                 </td>
-                <td className="py-2.5 pr-4 text-right text-foreground">
+                <td className="py-2.5 pr-2 text-right text-foreground">
                   {formatTokens(row.outputTokens)}
                 </td>
-                <td className="py-2.5 pr-4 text-right text-foreground">
+                <td className="py-2.5 pr-2 text-right text-foreground">
                   {row.reasoningTokens == null ? "—" : formatTokens(row.reasoningTokens)}
                 </td>
-                <td className="py-2.5 pr-4 text-right font-medium text-emerald-600 dark:text-emerald-400">
+                <td className="py-2.5 pr-2 text-right font-medium text-emerald-600 dark:text-emerald-400">
                   {formatCurrency(row.costUsd)}
                 </td>
-                <td className="py-2.5 pr-4 text-right text-muted-foreground">
+                <td className="py-2.5 pr-2 text-right">{formatNumber(row.allowanceCredits)}</td>
+                <td className="py-2.5 pr-2 text-right text-muted-foreground">
                   {row.activeAccounts}
                 </td>
-                <td className="py-2.5 pr-4 text-right text-foreground">
+                <td className="py-2.5 pr-2 text-right text-foreground">
                   {row.cancelledCount}
                 </td>
                 <td className="py-2.5 text-right text-foreground">{row.errorCount}</td>
@@ -185,6 +193,7 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
 type SortableHeaderProps = {
   align?: "left" | "right";
   label: string;
+  title?: string;
   isActive: boolean;
   direction: SortDirection;
   onClick: () => void;
@@ -193,6 +202,7 @@ type SortableHeaderProps = {
 function SortableHeader({
   align = "right",
   label,
+  title,
   isActive,
   direction,
   onClick,
@@ -204,12 +214,14 @@ function SortableHeader({
 
   return (
     <th
-      className={`pb-2 ${align === "left" ? "pr-4" : align === "right" ? "pr-4 text-right" : ""} font-medium`}
+      className={`pb-2 ${align === "left" ? "pr-2" : align === "right" ? "pr-2 text-right" : ""} font-medium`}
       aria-sort={ariaSort}
+      title={title}
     >
       <button
         type="button"
-        className={`flex w-full items-center gap-1 ${align === "left" ? "justify-start text-left" : "justify-end text-right"} font-medium text-inherit`}
+        title={title}
+        className={`flex w-full items-center gap-0.5 ${align === "left" ? "justify-start text-left" : "justify-end text-right"} font-medium text-inherit`}
         onClick={onClick}
       >
         <span>{label}</span>
@@ -227,17 +239,18 @@ function SortableHeader({
 function ColumnGroup() {
   return (
     <colgroup>
-      <col style={{ width: "12%" }} />
-      <col style={{ width: "7%" }} />
-      <col style={{ width: "11%" }} />
-      <col style={{ width: "8%" }} />
-      <col style={{ width: "11%" }} />
-      <col style={{ width: "11%" }} />
-      <col style={{ width: "12%" }} />
-      <col style={{ width: "8%" }} />
-      <col style={{ width: "7%" }} />
-      <col style={{ width: "7%" }} />
+      <col style={{ width: "10%" }} />
       <col style={{ width: "6%" }} />
+      <col style={{ width: "11%" }} />
+      <col style={{ width: "7.5%" }} />
+      <col style={{ width: "11%" }} />
+      <col style={{ width: "7.5%" }} />
+      <col style={{ width: "9.5%" }} />
+      <col style={{ width: "6.5%" }} />
+      <col style={{ width: "7.5%" }} />
+      <col style={{ width: "8.5%" }} />
+      <col style={{ width: "8.5%" }} />
+      <col style={{ width: "6.5%" }} />
     </colgroup>
   );
 }
@@ -282,12 +295,13 @@ function exportCSV(rows: DailyReportRow[], t: TFunction) {
     t("reports.dailyBreakdown.csvColumns.reasoningTokens"),
     t("reports.dailyBreakdown.csvColumns.cachedTokens"),
     t("reports.dailyBreakdown.csvColumns.costUsd"),
+    t("usage.allowanceCredits"),
     t("reports.dailyBreakdown.csvColumns.activeAccounts"),
     t("reports.dailyBreakdown.csvColumns.cancelled"),
     t("reports.dailyBreakdown.csvColumns.errors"),
   ];
   const lines = rows.map((r) =>
-    [r.date, r.requests, r.conversations, r.sessions ?? 0, r.inputTokens, r.outputTokens, r.reasoningTokens ?? "", r.cachedInputTokens, r.costUsd.toFixed(4), r.activeAccounts, r.cancelledCount, r.errorCount].join(","),
+    [r.date, r.requests, r.conversations, r.sessions ?? 0, r.inputTokens, r.outputTokens, r.reasoningTokens ?? "", r.cachedInputTokens, r.costUsd.toFixed(4), r.allowanceCredits ?? "", r.activeAccounts, r.cancelledCount, r.errorCount].join(","),
   );
   const csv = [headers.join(","), ...lines].join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });

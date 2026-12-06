@@ -45,6 +45,7 @@ class DailyReportAggregateRow:
     conversation_count: int = 0
     cancelled_count: int = 0
     session_count: int = 0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ class SummaryAggregateRow:
     conversation_count: int = 0
     total_cancelled: int = 0
     session_count: int = 0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class ModelAggregateRow:
     model: str
     cost_usd: float
     request_count: int
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,7 @@ class AccountAggregateRow:
     alias: str | None
     cost_usd: float
     request_count: int
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,7 @@ class UserAgentAggregateRow:
     useragent_group: str
     cost_usd: float
     request_count: int
+    allowance_credits: float = 0.0
 
 
 class ReportsRepository:
@@ -154,6 +159,7 @@ class ReportsRepository:
                         reasoning_tokens=int(row.reasoning_tokens) if row.reasoning_usage_known_requests else None,
                         cached_input_tokens=int(row.cached_input_tokens),
                         cost_usd=float(row.cost_usd),
+                        allowance_credits=float(row.allowance_credits),
                         active_accounts=int(row.active_accounts),
                         error_count=int(row.error_count),
                         cancelled_count=int(row.cancelled_count),
@@ -198,6 +204,7 @@ class ReportsRepository:
         )
         return SummaryAggregateRow(
             total_cost_usd=float(row.cost_usd),
+            allowance_credits=float(row.allowance_credits),
             total_input_tokens=int(row.input_tokens),
             total_output_tokens=int(row.output_tokens),
             total_reasoning_tokens=int(row.reasoning_tokens),
@@ -227,12 +234,16 @@ class ReportsRepository:
             select(
                 source.c.model,
                 func.sum(source.c.cost_usd).label("cost_usd"),
+                func.sum(source.c.allowance_credits).label("allowance_credits"),
                 func.sum(source.c.request_count).label("request_count"),
             )
             .group_by(source.c.model)
             .order_by(func.sum(source.c.cost_usd).desc(), source.c.model)
         )
-        return [ModelAggregateRow(row.model, float(row.cost_usd), int(row.request_count)) for row in result]
+        return [
+            ModelAggregateRow(row.model, float(row.cost_usd), int(row.request_count), float(row.allowance_credits))
+            for row in result
+        ]
 
     async def aggregate_by_account(
         self,
@@ -251,6 +262,7 @@ class ReportsRepository:
                 source.c.account_id,
                 Account.alias,
                 func.sum(source.c.cost_usd).label("cost_usd"),
+                func.sum(source.c.allowance_credits).label("allowance_credits"),
                 func.sum(source.c.request_count).label("request_count"),
             )
             .outerjoin(Account, Account.id == source.c.account_id)
@@ -258,7 +270,9 @@ class ReportsRepository:
             .order_by(func.sum(source.c.cost_usd).desc(), source.c.account_id)
         )
         return [
-            AccountAggregateRow(row.account_id, row.alias, float(row.cost_usd), int(row.request_count))
+            AccountAggregateRow(
+                row.account_id, row.alias, float(row.cost_usd), int(row.request_count), float(row.allowance_credits)
+            )
             for row in result
         ]
 
@@ -279,6 +293,7 @@ class ReportsRepository:
             select(
                 group.label("useragent_group"),
                 func.sum(source.c.cost_usd).label("cost_usd"),
+                func.sum(source.c.allowance_credits).label("allowance_credits"),
                 func.sum(source.c.request_count).label("request_count"),
             )
             .where(or_(source.c.useragent_group.is_(None), func.trim(source.c.useragent_group) != ""))
@@ -286,7 +301,10 @@ class ReportsRepository:
             .order_by(func.sum(source.c.cost_usd).desc(), group)
         )
         return [
-            UserAgentAggregateRow(row.useragent_group, float(row.cost_usd), int(row.request_count)) for row in result
+            UserAgentAggregateRow(
+                row.useragent_group, float(row.cost_usd), int(row.request_count), float(row.allowance_credits)
+            )
+            for row in result
         ]
 
     async def count_active_accounts(

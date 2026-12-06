@@ -226,6 +226,7 @@ async def test_conversation_list_contract_search_and_aggregate(async_client, db_
         "totalTokens",
         "cachedInputTokens",
         "totalCostUsd",
+        "allowanceCredits",
     }
     assert entry["conversationId"] == "Conv-A"
     assert entry["requestCount"] == 3
@@ -637,6 +638,7 @@ async def test_conversation_details_exact_rows_elapsed_order_and_404(async_clien
             "cachedInputTokens",
             "totalOutputTokens",
             "totalCostUsd",
+            "allowanceCredits",
         }
         for row in body["modelStats"]
     )
@@ -849,6 +851,7 @@ async def test_conversation_details_excludes_warmups_and_soft_deleted_rows(async
             "cachedInputTokens": None,
             "totalOutputTokens": 15,
             "totalCostUsd": pytest.approx(3.0),
+            "allowanceCredits": pytest.approx(0.0),
         }
     ]
 

@@ -1,4 +1,5 @@
 {
+  "usage.allowanceCredits": "Subscription allowance credits",
   "accounts.actions.disableWarmup": "Disable Warmup",
   "accounts.actions.enableWarmup": "Enable Warmup",
   "accounts.actions.forceProbe": "Force probe",
@@ -1126,6 +1127,7 @@
   "reports.charts.tokensByDay": "Tokens by Day",
   "reports.charts.tokensPerSecond": "Tokens per Second",
   "reports.dailyBreakdown.columns.accounts": "Accounts",
+  "reports.dailyBreakdown.columns.allowanceCredits": "Credits",
   "reports.dailyBreakdown.columns.cancelled": "Cancelled",
   "reports.dailyBreakdown.columns.cost": "Cost",
   "reports.dailyBreakdown.columns.day": "Day",

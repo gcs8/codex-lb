@@ -630,6 +630,7 @@ async def test_usage_7d_sums_only_recent_request_logs(async_client):
         "keyId": key_id,
         "totalTokens": 174,
         "totalCostUsd": 0.53,
+        "allowanceCredits": 0.0,
         "totalRequests": 3,
         "cachedInputTokens": 21,
         "accountCosts": [
@@ -637,6 +638,7 @@ async def test_usage_7d_sums_only_recent_request_logs(async_client):
                 "accountId": None,
                 "email": None,
                 "costUsd": 0.53,
+                "allowanceCredits": 0.0,
                 "isDeleted": False,
             }
         ],
@@ -682,6 +684,7 @@ async def test_usage_7d_clamps_cached_input_tokens_to_total_input(async_client):
         "keyId": key_id,
         "totalTokens": 19,
         "totalCostUsd": 0.15,
+        "allowanceCredits": 0.0,
         "totalRequests": 2,
         "cachedInputTokens": 14,
         "accountCosts": [
@@ -689,6 +692,7 @@ async def test_usage_7d_clamps_cached_input_tokens_to_total_input(async_client):
                 "accountId": None,
                 "email": None,
                 "costUsd": 0.15,
+                "allowanceCredits": 0.0,
                 "isDeleted": False,
             }
         ],
@@ -735,12 +739,14 @@ async def test_usage_7d_keeps_unknown_account_usage_separate_from_deleted_accoun
             "accountId": None,
             "email": None,
             "costUsd": 0.29,
+            "allowanceCredits": 0.0,
             "isDeleted": True,
         },
         {
             "accountId": None,
             "email": None,
             "costUsd": 0.11,
+            "allowanceCredits": 0.0,
             "isDeleted": False,
         },
     ]

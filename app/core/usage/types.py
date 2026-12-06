@@ -63,6 +63,7 @@ class UsageCostSummary:
     currency: str
     total_usd_7d: float
     by_model: list[UsageCostByModel]
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class BucketModelAggregate:
     reasoning_tokens: int
     cost_usd: float = 0.0
     cancelled_count: int = 0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,7 @@ class RequestActivityAggregate:
     # session, not a Conversations-API conversation_id (gcs8/codex-lb#9).
     session_count: int = 0
     session_request_count: int = 0
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -166,6 +169,7 @@ class UsageSummaryLogsAggregate:
     top_error: str | None
     cost_by_model: list[tuple[str, float]]
     cancelled_count: int = 0
+    allowance_credits: float = 0.0
 
     @property
     def cost_total_usd(self) -> float:

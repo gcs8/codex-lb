@@ -49,6 +49,7 @@ class FleetPressureMetric(DashboardModel):
     cached_input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    allowance_credits: float = 0.0
 
 
 class FleetPressureAccountBreakdown(FleetPressureMetric):

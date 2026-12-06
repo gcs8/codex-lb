@@ -277,6 +277,7 @@ class V1UsageResponse(BaseModel):
     total_tokens: int
     cached_input_tokens: int
     total_cost_usd: float
+    allowance_credits: float
     limits: list[V1UsageLimitResponse]
     upstream_limits: list[V1UsageLimitResponse] = []
     account_pool_usage: AccountPoolUsageResponse | None = None

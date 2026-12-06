@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, make_transient_to_detached
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.usage.allowance import allowance_from_log
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CLIENT_DISCONNECT_ERROR_CODE,
@@ -179,6 +180,7 @@ class ConversationListSummary:
     total_tokens: int
     cached_input_tokens: int | None
     cost_usd: float
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +209,7 @@ class ConversationModelStatRow:
     cached_input_tokens: int | None
     output_tokens: int
     cost_usd: float
+    allowance_credits: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +314,7 @@ class RequestLogsRepository:
                 func.coalesce(func.sum(func.coalesce(RequestLog.input_tokens, 0) + output), 0).label("total_tokens"),
                 func.sum(cached).label("cached_input_tokens"),
                 func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
             )
             .where(*summary_conditions)
             .group_by(conversation_id)
@@ -351,6 +355,7 @@ class RequestLogsRepository:
                 total_tokens=int(row.total_tokens),
                 cached_input_tokens=(int(row.cached_input_tokens) if row.cached_input_tokens is not None else None),
                 cost_usd=float(row.cost_usd or 0.0),
+                allowance_credits=float(row.allowance_credits or 0.0),
             )
             for row in page_rows
         ]
@@ -457,6 +462,7 @@ class RequestLogsRepository:
                     func.sum(cached).label("cached_input_tokens"),
                     func.coalesce(func.sum(output), 0).label("output_tokens"),
                     func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+                    func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
                 )
                 .where(*conditions)
                 .group_by(RequestLog.model, RequestLog.reasoning_effort)
@@ -485,6 +491,7 @@ class RequestLogsRepository:
                     cached_input_tokens=(int(row.cached_input_tokens) if row.cached_input_tokens is not None else None),
                     output_tokens=int(row.output_tokens),
                     cost_usd=float(row.cost_usd or 0.0),
+                    allowance_credits=float(row.allowance_credits or 0.0),
                 )
                 for row in model_rows
             ],
@@ -589,8 +596,10 @@ class RequestLogsRepository:
         # granularity degrades to the full raw scan.
         merged: dict[tuple[int, str, str | None], list[float]] = {}
 
-        def _add(key: tuple[int, str, str | None], values: tuple[int, int, int, int, int, int, int, float]) -> None:
-            entry = merged.setdefault(key, [0, 0, 0, 0, 0, 0, 0, 0.0])
+        def _add(
+            key: tuple[int, str, str | None], values: tuple[int, int, int, int, int, int, int, float, float]
+        ) -> None:
+            entry = merged.setdefault(key, [0, 0, 0, 0, 0, 0, 0, 0.0, 0.0])
             for index, value in enumerate(values):
                 entry[index] += value
 
@@ -616,6 +625,7 @@ class RequestLogsRepository:
                     "cached_input_tokens",
                     "reasoning_tokens",
                     "cost_usd",
+                    "allowance_credits",
                 ),
                 filters=(RequestUsageHourlyRollup.request_kind.not_in(WARMUP_REQUEST_KINDS),),
             )
@@ -635,6 +645,7 @@ class RequestLogsRepository:
                         rollup.cached_input_tokens,
                         rollup.reasoning_tokens,
                         rollup.cost_usd,
+                        rollup.allowance_credits,
                     ),
                 )
         if raw_windows:
@@ -652,6 +663,7 @@ class RequestLogsRepository:
                     func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
                     func.coalesce(func.sum(RequestLog.reasoning_tokens), 0).label("reasoning_tokens"),
                     func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+                    func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
                 )
                 .where(raw_windows_clause(raw_windows))
                 .where(self._exclude_warmup_clause())
@@ -669,6 +681,7 @@ class RequestLogsRepository:
                         int(row.cached_input_tokens),
                         int(row.reasoning_tokens),
                         float(row.cost_usd or 0.0),
+                        float(row.allowance_credits or 0.0),
                     ),
                 )
         return [
@@ -684,6 +697,7 @@ class RequestLogsRepository:
                 cached_input_tokens=int(entry[5]),
                 reasoning_tokens=int(entry[6]),
                 cost_usd=float(entry[7]),
+                allowance_credits=float(entry[8]),
             )
             for key, entry in sorted(merged.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or ""))
         ]
@@ -759,11 +773,13 @@ class RequestLogsRepository:
                 "output_tokens",
                 "cached_input_tokens",
                 "cost_usd",
+                "allowance_credits",
             ),
             filters=(RequestUsageHourlyRollup.request_kind.not_in(WARMUP_REQUEST_KINDS),),
         )
         request_count = error_count = input_tokens = output_tokens = cached_input_tokens = 0
         cost_usd = 0.0
+        allowance_credits = 0.0
         for rollup in rollup_rows:
             request_count += rollup.request_count
             error_count += rollup.error_count
@@ -771,6 +787,7 @@ class RequestLogsRepository:
             output_tokens += rollup.output_tokens
             cached_input_tokens += rollup.cached_input_tokens
             cost_usd += rollup.cost_usd
+            allowance_credits += rollup.allowance_credits
         if raw_windows:
             totals_stmt = select(
                 func.count().label("request_count"),
@@ -782,6 +799,7 @@ class RequestLogsRepository:
                 func.coalesce(func.sum(RequestLog.output_tokens), 0).label("output_tokens"),
                 func.coalesce(func.sum(RequestLog.cached_input_tokens), 0).label("cached_input_tokens"),
                 func.coalesce(func.sum(RequestLog.cost_usd), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(RequestLog.allowance_credits), 0.0).label("allowance_credits"),
             ).where(
                 raw_windows_clause(raw_windows),
                 self._exclude_warmup_clause(),
@@ -793,10 +811,17 @@ class RequestLogsRepository:
             output_tokens += int(row.output_tokens)
             cached_input_tokens += int(row.cached_input_tokens)
             cost_usd += float(row.cost_usd or 0.0)
+            allowance_credits += float(row.allowance_credits or 0.0)
 
         if not include_details:
             return RequestActivityAggregate(
-                request_count, error_count, input_tokens, output_tokens, cached_input_tokens, cost_usd
+                request_count,
+                error_count,
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+                cost_usd,
+                allowance_credits=allowance_credits,
             )
 
         # Distinct conversation counts are not additive across the fold
@@ -827,6 +852,7 @@ class RequestLogsRepository:
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
             cost_usd=cost_usd,
+            allowance_credits=allowance_credits,
             cancelled_count=await self._cancelled_count(since, until),
             conversation_count=int(conversation_row.conversation_count or 0),
             conversation_request_count=int(conversation_row.conversation_request_count or 0),
@@ -921,6 +947,7 @@ class RequestLogsRepository:
                     func.coalesce(func.sum(tokens_expr), 0).label("total_tokens"),
                     func.coalesce(func.sum(cached_expr), 0).label("cached_input_tokens"),
                     func.sum(RequestLog.cost_usd).label("cost_usd"),
+                    func.sum(RequestLog.allowance_credits).label("allowance_credits"),
                     func.count(RequestLog.cost_usd).label("cost_count"),
                 )
                 .where(*window)
@@ -935,6 +962,7 @@ class RequestLogsRepository:
         cached_input_tokens = 0
         error_code_counts: dict[str, int] = {}
         cost_sums: dict[str, float] = {}
+        allowance_credits = 0.0
         cost_counts: dict[str, int] = {}
         for (
             model,
@@ -945,6 +973,7 @@ class RequestLogsRepository:
             group_tokens,
             group_cached,
             group_cost,
+            group_credits,
             cost_count,
         ) in rows:
             group_count = int(group_count or 0)
@@ -957,6 +986,7 @@ class RequestLogsRepository:
                     error_code_counts[error_code] = error_code_counts.get(error_code, 0) + group_count
             elif is_cancelled:
                 cancelled_count += group_count
+            allowance_credits += float(group_credits or 0.0)
             cost_sums[model] = cost_sums.get(model, 0.0) + float(group_cost or 0.0)
             cost_counts[model] = cost_counts.get(model, 0) + int(cost_count or 0)
 
@@ -975,6 +1005,7 @@ class RequestLogsRepository:
             top_error=top_error,
             # Models whose costs are all NULL stay out, matching the legacy
             # per-row skip of None costs.
+            allowance_credits=allowance_credits,
             cost_by_model=sorted((model, cost_sums[model]) for model, count in cost_counts.items() if count > 0),
         )
 
@@ -1180,6 +1211,7 @@ class RequestLogsRepository:
                 if model_source_id is not None
                 else calculated_cost_from_log(typing_cast(RequestLogLike, log))
             )
+            log.allowance_credits = allowance_from_log(log)
             # Core insert instead of unit-of-work: the row is fully built
             # above, so the ORM flush (relationship cascade scan,
             # per-attribute history snapshots) is pure overhead on every
@@ -1296,6 +1328,7 @@ class RequestLogsRepository:
                     return 0
                 for log in logs:
                     log.model = model
+                    log.allowance_credits = allowance_from_log(log)
                     log.cost_usd = calculated_cost_from_log(typing_cast(RequestLogLike, log))
                 await self._session.commit()
             except sa_exc.ResourceClosedError:

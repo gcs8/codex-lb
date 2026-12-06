@@ -8,6 +8,7 @@ from typing import cast
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.usage.allowance import allowance_from_log
 from app.core.usage.logs import RequestLogLike, calculated_cost_from_log
 from app.db.models import (
     AccountUsageRollup,
@@ -67,7 +68,10 @@ async def backfill_missing_costs(session: AsyncSession, *, after_id: int = 0, li
                 cost = calculated_cost_from_log(cast(RequestLogLike, log))
                 if cost is None:
                     continue
-                await _mirror_cost(session, state, log, cost)
+                credits = allowance_from_log(log) if log.allowance_credits is None else None
+                await _mirror_cost(session, state, log, cost, credits or 0.0)
+                if credits is not None:
+                    log.allowance_credits = credits
                 log.cost_usd = cost
                 updated += 1
             await session.commit()
@@ -77,7 +81,9 @@ async def backfill_missing_costs(session: AsyncSession, *, after_id: int = 0, li
             raise
 
 
-async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, log: RequestLog, cost: float) -> None:
+async def _mirror_cost(
+    session: AsyncSession, state: AccountUsageRollupState, log: RequestLog, cost: float, credits: float
+) -> None:
     normal = log.request_kind not in _EXCLUDED_KINDS
     if log.requested_at <= state.folded_through and normal:
         if log.api_key_id is not None:
@@ -86,7 +92,10 @@ async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, lo
                 .where(
                     ApiKeyUsageRollup.api_key_id == log.api_key_id,
                 )
-                .values(total_cost_usd=ApiKeyUsageRollup.total_cost_usd + cost)
+                .values(
+                    total_cost_usd=ApiKeyUsageRollup.total_cost_usd + cost,
+                    allowance_credits=ApiKeyUsageRollup.allowance_credits + credits,
+                )
             )
         if log.account_id is not None and log.deleted_at is None:
             # Only the latest visible duplicate contributes to account lifetime sums.
@@ -105,7 +114,10 @@ async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, lo
                     .where(
                         AccountUsageRollup.account_id == log.account_id,
                     )
-                    .values(total_cost_usd=AccountUsageRollup.total_cost_usd + cost)
+                    .values(
+                        total_cost_usd=AccountUsageRollup.total_cost_usd + cost,
+                        allowance_credits=AccountUsageRollup.allowance_credits + credits,
+                    )
                 )
     epoch = epoch_seconds(log.requested_at)
     if log.requested_at < state.hourly_folded_through:
@@ -121,7 +133,9 @@ async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, lo
                 RequestUsageHourlyRollup.is_deleted == (log.deleted_at is not None),
             )
             .values(
-                cost_usd=RequestUsageHourlyRollup.cost_usd + cost, cost_count=RequestUsageHourlyRollup.cost_count + 1
+                cost_usd=RequestUsageHourlyRollup.cost_usd + cost,
+                allowance_credits=RequestUsageHourlyRollup.allowance_credits + credits,
+                cost_count=RequestUsageHourlyRollup.cost_count + 1,
             )
         )
         await session.execute(
@@ -136,7 +150,10 @@ async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, lo
                 RequestDemandQuarterRollup.status == log.status,
                 RequestDemandQuarterRollup.is_deleted == (log.deleted_at is not None),
             )
-            .values(cost_usd=RequestDemandQuarterRollup.cost_usd + cost)
+            .values(
+                cost_usd=RequestDemandQuarterRollup.cost_usd + cost,
+                allowance_credits=RequestDemandQuarterRollup.allowance_credits + credits,
+            )
         )
     if log.requested_at < state.reports_folded_through and normal and log.source != "limit_warmup":
         conversation = (log.conversation_id or "").strip(CONVERSATION_WHITESPACE) or None
@@ -150,5 +167,8 @@ async def _mirror_cost(session: AsyncSession, state: AccountUsageRollupState, lo
                 RequestReportHourlyRollup.useragent_group == to_dimension(log.useragent_group),
                 RequestReportHourlyRollup.conversation_id == to_dimension(conversation),
             )
-            .values(cost_usd=RequestReportHourlyRollup.cost_usd + cost)
+            .values(
+                cost_usd=RequestReportHourlyRollup.cost_usd + cost,
+                allowance_credits=RequestReportHourlyRollup.allowance_credits + credits,
+            )
         )

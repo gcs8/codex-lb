@@ -323,6 +323,7 @@ def _to_conversations(result: ConversationListResult, api_key_names: dict[str, s
                 total_tokens=summary.total_tokens,
                 cached_input_tokens=summary.cached_input_tokens,
                 total_cost_usd=summary.cost_usd,
+                allowance_credits=summary.allowance_credits,
             )
         )
     return entries
@@ -345,6 +346,7 @@ def _to_conversation_details(result: ConversationDetailsResult) -> ConversationD
                 cached_input_tokens=row.cached_input_tokens,
                 total_output_tokens=row.output_tokens,
                 total_cost_usd=row.cost_usd,
+                allowance_credits=row.allowance_credits,
             )
             for row in result.model_stats
         ],

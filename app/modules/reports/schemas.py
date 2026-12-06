@@ -15,6 +15,7 @@ class DailyReportRow(DashboardModel):
     reasoning_tokens: int | None
     cached_input_tokens: int
     cost_usd: float
+    allowance_credits: float
     active_accounts: int
     conversations: int = 0
     sessions: int = 0
@@ -28,6 +29,7 @@ class DailyReportRow(DashboardModel):
 class ModelCostEntry(DashboardModel):
     model: str
     cost_usd: float
+    allowance_credits: float
     requests: int = 0
     percentage: float = 0.0
 
@@ -36,18 +38,21 @@ class AccountCostEntry(DashboardModel):
     account_id: str | None
     alias: str | None = None
     cost_usd: float = 0.0
+    allowance_credits: float = 0.0
     requests: int = 0
 
 
 class UserAgentCostEntry(DashboardModel):
     useragent: str
     cost_usd: float = 0.0
+    allowance_credits: float = 0.0
     requests: int = 0
     percentage: float = 0.0
 
 
 class ReportSummary(DashboardModel):
     total_cost_usd: float
+    allowance_credits: float
     total_input_tokens: int
     total_output_tokens: int
     total_reasoning_tokens: int
@@ -67,6 +72,7 @@ class ReportSummary(DashboardModel):
 
 class ReportComparisonPrevious(DashboardModel):
     total_cost_usd: float
+    allowance_credits: float
     total_tokens: int
     total_requests: int
 

@@ -1,4 +1,5 @@
 {
+  "usage.allowanceCredits": "订阅配额点数",
   "accounts.actions.disableWarmup": "禁用 Warm-up",
   "accounts.actions.enableWarmup": "启用 Warm-up",
   "accounts.actions.forceProbe": "强制探测",
@@ -1126,6 +1127,7 @@
   "reports.charts.tokensByDay": "按天 token",
   "reports.charts.tokensPerSecond": "每秒 token",
   "reports.dailyBreakdown.columns.accounts": "账户",
+  "reports.dailyBreakdown.columns.allowanceCredits": "点数",
   "reports.dailyBreakdown.columns.cancelled": "已取消",
   "reports.dailyBreakdown.columns.cost": "费用",
   "reports.dailyBreakdown.columns.day": "日期",

@@ -51,6 +51,7 @@ async def test_get_reports_averages_use_inclusive_local_calendar_days(
 ) -> None:
     summary = SimpleNamespace(
         total_cost_usd=60.0,
+        allowance_credits=0.0,
         total_input_tokens=0,
         total_output_tokens=0,
         total_reasoning_tokens=0,
@@ -145,6 +146,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
             side_effect=[
                 SimpleNamespace(
                     total_cost_usd=1.2,
+                    allowance_credits=0.0,
                     total_input_tokens=12,
                     total_output_tokens=6,
                     total_reasoning_tokens=4,
@@ -159,6 +161,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
                 ),
                 SimpleNamespace(
                     total_cost_usd=0.4,
+                    allowance_credits=0.0,
                     total_input_tokens=4,
                     total_output_tokens=2,
                     total_reasoning_tokens=2,
@@ -185,6 +188,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
                     reasoning_tokens=None,
                     cached_input_tokens=2,
                     cost_usd=1.2,
+                    allowance_credits=0.0,
                     active_accounts=1,
                     error_count=0,
                     cancelled_count=0,
@@ -194,12 +198,24 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
                 )
             ]
         ),
-        aggregate_by_model=AsyncMock(return_value=[SimpleNamespace(model="gpt-5.1", cost_usd=1.2, request_count=2)]),
+        aggregate_by_model=AsyncMock(
+            return_value=[SimpleNamespace(model="gpt-5.1", cost_usd=1.2, allowance_credits=0.0, request_count=2)]
+        ),
         aggregate_by_account=AsyncMock(
-            return_value=[SimpleNamespace(account_id="acc_reports", alias="Reports", cost_usd=1.2, request_count=2)]
+            return_value=[
+                SimpleNamespace(
+                    account_id="acc_reports",
+                    alias="Reports",
+                    cost_usd=1.2,
+                    allowance_credits=0.0,
+                    request_count=2,
+                )
+            ]
         ),
         aggregate_by_useragent=AsyncMock(
-            return_value=[SimpleNamespace(useragent_group="opencode", cost_usd=1.2, request_count=2)]
+            return_value=[
+                SimpleNamespace(useragent_group="opencode", cost_usd=1.2, allowance_credits=0.0, request_count=2)
+            ]
         ),
         earliest_report_activity_at=AsyncMock(return_value=datetime(2026, 5, 1, 0, 0, 0)),
     )

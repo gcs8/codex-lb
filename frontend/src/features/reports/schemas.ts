@@ -10,6 +10,7 @@ const DailyReportRowSchema = z.object({
   reasoningTokens: z.number().nullable(),
   cachedInputTokens: z.number(),
   costUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   activeAccounts: z.number(),
   cancelledCount: z.number(),
   errorCount: z.number(),
@@ -21,6 +22,7 @@ const DailyReportRowSchema = z.object({
 const ModelCostEntrySchema = z.object({
   model: z.string(),
   costUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   requests: z.number(),
   percentage: z.number(),
 });
@@ -28,6 +30,7 @@ const ModelCostEntrySchema = z.object({
 const UseragentCostEntrySchema = z.object({
   useragent: z.string(),
   costUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   requests: z.number(),
   percentage: z.number(),
 });
@@ -36,11 +39,13 @@ const AccountCostEntrySchema = z.object({
   accountId: z.string().nullable(),
   alias: z.string().nullable(),
   costUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   requests: z.number(),
 });
 
 const ReportSummarySchema = z.object({
   totalCostUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   totalInputTokens: z.number(),
   totalOutputTokens: z.number(),
   totalReasoningTokens: z.number(),
@@ -58,6 +63,7 @@ const ReportSummarySchema = z.object({
 
 const ReportComparisonPreviousSchema = z.object({
   totalCostUsd: z.number(),
+  allowanceCredits: z.number().optional(),
   totalTokens: z.number(),
   totalRequests: z.number(),
 });

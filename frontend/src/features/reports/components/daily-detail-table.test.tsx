@@ -379,9 +379,9 @@ describe("DailyDetailTable", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:daily-breakdown");
     await expect(blobText()).resolves.toBe(
       [
-        "Date,Requests,Conversations,Sessions,Input Tokens,Output Tokens,Reported Reasoning Tokens,Cached Tokens,Cost USD,Active Accounts,Cancelled,Errors",
-        "2026-06-05,4,0,0,100,20,12,1,1.0000,3,2,1",
-        "2026-06-06,0,0,0,0,0,0,0,0.0000,0,0,0",
+        "Date,Requests,Conversations,Sessions,Input Tokens,Output Tokens,Reported Reasoning Tokens,Cached Tokens,Cost USD,Subscription allowance credits,Active Accounts,Cancelled,Errors",
+        "2026-06-05,4,0,0,100,20,12,1,1.0000,,3,2,1",
+        "2026-06-06,0,0,0,0,0,0,0,0.0000,0,0,0,0",
       ].join("\n"),
     );
   });
@@ -682,7 +682,7 @@ describe("DailyDetailTable", () => {
         startDate="2026-06-05"
         endDate="2026-06-07"
         data={[
-          { date: "2026-06-05", requests: 8, conversations: 1, sessions: 4, inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, costUsd: 1, activeAccounts: 1, cancelledCount: 0, errorCount: 0 },
+          { date: "2026-06-05", requests: 8, conversations: 1, sessions: 4, allowanceCredits: 16.75, inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, costUsd: 1, activeAccounts: 1, cancelledCount: 0, errorCount: 0 },
           { date: "2026-06-06", requests: 2, conversations: 5, inputTokens: 200, outputTokens: 30, cachedInputTokens: 1, costUsd: 2, activeAccounts: 1, cancelledCount: 0, errorCount: 0 },
           { date: "2026-06-07", requests: 5, conversations: 3, inputTokens: 300, outputTokens: 40, cachedInputTokens: 2, costUsd: 3, activeAccounts: 1, cancelledCount: 0, errorCount: 0 },
         ]}
@@ -701,13 +701,14 @@ describe("DailyDetailTable", () => {
     const headerRow = screen.getAllByRole("row")[0];
     const headerCells = Array.from(headerRow?.querySelectorAll("th") ?? []);
     const labels = headerCells.map((c) => c.textContent?.trim() ?? "");
-    expect(labels).toEqual(["Day", "Reqs", "Conversations", "Sessions", "Input Tokens", "Output Tokens", "Reported Reasoning Tokens", "Cost", "Accounts", "Cancelled", "Errors"]);
+    expect(labels).toEqual(["Day", "Reqs", "Conversations", "Sessions", "Input Tokens", "Output Tokens", "Reported Reasoning Tokens", "Cost", "Credits", "Accounts", "Cancelled", "Errors"]);
+    expect(headerCells[8]).toHaveAttribute("title", "Subscription allowance credits");
 
     await user.click(screen.getByRole("button", { name: /csv/i }));
     const csv = await blobText();
     const csvLines = csv.split("\n");
-    expect(csvLines[0]).toBe("Date,Requests,Conversations,Sessions,Input Tokens,Output Tokens,Reported Reasoning Tokens,Cached Tokens,Cost USD,Active Accounts,Cancelled,Errors");
-    expect(csvLines[1]).toMatch(/2026-06-05,8,1,4,100,20,0,0,1\.0000,1,0,0/);
+    expect(csvLines[0]).toBe("Date,Requests,Conversations,Sessions,Input Tokens,Output Tokens,Reported Reasoning Tokens,Cached Tokens,Cost USD,Subscription allowance credits,Active Accounts,Cancelled,Errors");
+    expect(csvLines[1]).toMatch(/2026-06-05,8,1,4,100,20,0,0,1\.0000,16.75,1,0,0/);
   });
 
   it("zero-filled gap rows have conversations=0 in column 2", () => {

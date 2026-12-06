@@ -43,6 +43,7 @@ export type DashboardStat = {
   label: string;
   value: string;
   meta?: string;
+  allowance?: string;
   comparison?: DashboardStatComparison;
   icon: LucideIcon;
   trend: { value: number }[];
@@ -799,6 +800,8 @@ export function buildDashboardView(
       label: t("dashboard.stats.estimatedCost", { timeframe: timeframeLabel }),
       value: formatCurrency(cost),
       meta: costMeta,
+      allowance: overview.summary.cost.allowanceCredits == null ? undefined :
+        `${t("usage.allowanceCredits")} · ${formatNumber(overview.summary.cost.allowanceCredits)}`,
       comparison: buildStatComparison(cost, comparison?.previous.costUsd ?? 0, canCompare),
       icon: DollarSign,
       trend: trendPointsToValues(trends.cost),

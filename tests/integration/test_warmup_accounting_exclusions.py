@@ -135,6 +135,7 @@ async def test_warmup_request_logs_are_excluded_from_dashboard_api_key_and_accou
                 email="warmup-exclusion@example.com",
                 cost_usd=key_usage_7d.total_cost_usd,
                 is_deleted=False,
+                allowance_credits=key_usage_7d.allowance_credits,
             )
         ]
 

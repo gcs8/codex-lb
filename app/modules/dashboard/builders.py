@@ -118,6 +118,7 @@ def build_dashboard_overview_summary(
         cost=DashboardUsageCost(
             currency=activity_cost.currency,
             totalUsd=activity_cost.total_usd,
+            allowance_credits=activity_cost.allowance_credits,
         ),
         metrics=DashboardUsageMetrics.model_validate(
             {

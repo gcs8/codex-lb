@@ -28,6 +28,7 @@ const ApiKeyUsageSummarySchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   cachedInputTokens: z.number().int().nonnegative(),
   totalCostUsd: z.number().nonnegative().default(0),
+  allowanceCredits: z.number().optional(),
 });
 
 const SERVICE_TIERS = ["auto", "default", "priority", "flex", "ultrafast"] as const;
