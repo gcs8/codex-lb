@@ -1231,6 +1231,10 @@ describe("buildDashboardView", () => {
 
     // Quota-exceeded counts as a fully used weekly window regardless of the sample.
     expect(burn.value).toBe("0.00× / 1.00×");
+
+    // Routing resumes on purchased credit while the subscription stays blocked.
+    Object.assign(overview.accounts[0], { status: "active", subscriptionQuotaExceeded: true, creditsBalance: 62_500 });
+    expect(buildDashboardView(overview, false).stats[3].value).toBe(burn.value);
   });
 
   it("rounds 'runs out in' to whole hours before splitting off days (#29)", () => {

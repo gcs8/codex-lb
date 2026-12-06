@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 
 import type { SparklineChartProps } from "@/components/sparkline-chart";
+import { CreditReserveLines } from "@/features/dashboard/components/credit-reserve-lines";
 import type { DashboardStat } from "@/features/dashboard/utils";
 import { cn } from "@/lib/utils";
 
@@ -61,6 +62,7 @@ export function StatsGrid({ stats }: StatsGridProps) {
                 <p className="mt-1 text-xs text-muted-foreground">{stat.meta}</p>
               ) : null}
             </div>
+            {stat.creditReserves && <CreditReserveLines reserves={stat.creditReserves} />}
             {stat.trend.length > 0 ? (
               <div className="mt-1">
                 <Suspense fallback={<div style={{ height: 40 }} />}>

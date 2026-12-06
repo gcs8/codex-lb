@@ -58,7 +58,16 @@ class DashboardMonthlyWindow(DashboardModel):
     remaining_credits: float | None
 
 
+class DashboardCreditReserves(DashboardModel):
+    available_reset_credits: int = 0
+    nearest_reset_credit_expires_at: datetime | None = None
+    purchased_credits: float = 0
+    purchased_account_count: int = 0
+    has_unlimited_purchased_credits: bool = False
+
+
 class DashboardOverviewSummary(DashboardModel):
+    credit_reserves: DashboardCreditReserves = Field(default_factory=DashboardCreditReserves)
     primary_window: UsageWindow
     secondary_window: UsageWindow | None = None
     monthly_window: DashboardMonthlyWindow | None = None

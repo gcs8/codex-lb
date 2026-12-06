@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 
 from app.core import usage as usage_core
 from app.core.usage.types import UsageWindowRow
+from app.core.utils.time import to_utc_naive
 from app.db.models import Account
 from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.schemas import (
+    DashboardCreditReserves,
     DashboardMetricsComparison,
     DashboardMonthlyWindow,
     DashboardOverviewSummary,
@@ -15,6 +18,7 @@ from app.modules.dashboard.schemas import (
     DashboardUsageCost,
     DashboardUsageMetrics,
 )
+from app.modules.dashboard.weekly_pace import PACE_ELIGIBLE_ACCOUNT_STATUSES
 from app.modules.usage.builders import (
     ActivityCostSummary,
     ActivityMetricsSummary,
@@ -69,6 +73,30 @@ def build_overview_timeframe(
     )
 
 
+def _credit_reserves(accounts: list[AccountSummary]) -> DashboardCreditReserves:
+    reserves = DashboardCreditReserves()
+    expiries = []
+    for account in accounts:
+        if account.status not in PACE_ELIGIBLE_ACCOUNT_STATUSES:
+            continue
+        if account.available_reset_credits > 0:
+            reserves.available_reset_credits += account.available_reset_credits
+            if account.reset_credit_nearest_expires_at is not None:
+                expiries.append(to_utc_naive(account.reset_credit_nearest_expires_at))
+        balance = account.credits_balance
+        if account.credits_unlimited:
+            reserves.has_unlimited_purchased_credits = True
+            reserves.purchased_account_count += 1
+        elif balance is not None and isfinite(balance) and balance > 0:
+            reserves.purchased_credits += balance
+            reserves.purchased_account_count += 1
+        elif account.credits_has and balance is None:
+            reserves.purchased_account_count += 1
+
+    reserves.nearest_reset_credit_expires_at = min(expiries, default=None)
+    return reserves
+
+
 def _monthly_window(accounts: list[AccountSummary]) -> DashboardMonthlyWindow | None:
     # Account summaries already discard monthly samples superseded by a plan change.
     monthly = [account for account in accounts if account.window_minutes_monthly is not None]
@@ -112,6 +140,7 @@ def build_dashboard_overview_summary(
     secondary_window = build_usage_window_summary_model(usage_core.normalize_usage_window(secondary_summary))
 
     return DashboardOverviewSummary(
+        credit_reserves=_credit_reserves(account_summaries),
         monthly_window=_monthly_window(account_summaries),
         primary_window=primary_window,
         secondary_window=secondary_window,

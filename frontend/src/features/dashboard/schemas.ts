@@ -167,11 +167,22 @@ const WeeklyCreditPaceSchema = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+const CreditReservesSchema = z.object({
+  availableResetCredits: z.number().int().nonnegative(),
+  nearestResetCreditExpiresAt: z.iso.datetime({ offset: true }).nullable(),
+  purchasedCredits: z.number().nonnegative(),
+  purchasedAccountCount: z.number().int().nonnegative(),
+  hasUnlimitedPurchasedCredits: z.boolean(),
+});
+
+export type CreditReserves = z.infer<typeof CreditReservesSchema>;
+
 export const DashboardOverviewSchema = z.object({
   lastSyncAt: z.iso.datetime({ offset: true }).nullable(),
   timeframe: DashboardOverviewTimeframeSchema,
   accounts: z.array(AccountSummarySchema),
   summary: z.object({
+    creditReserves: CreditReservesSchema.optional(),
     primaryWindow: UsageSummaryWindowSchema,
     secondaryWindow: UsageSummaryWindowSchema.nullable(),
     monthlyWindow: UsageSummaryWindowSchema.extend({
