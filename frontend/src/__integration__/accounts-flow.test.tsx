@@ -1,8 +1,12 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import App from "@/App";
+import { createAccountSummary, createDashboardSettings } from "@/test/mocks/factories";
+import { server } from "@/test/mocks/server";
+import { SettingsUpdateRequestSchema } from "@/features/settings/schemas";
 import { renderWithProviders } from "@/test/utils";
 
 describe("accounts flow integration", () => {
@@ -31,6 +35,45 @@ describe("accounts flow integration", () => {
         expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
       });
     }
+  });
+
+  it("saves an explicit quota policy and removes only its key when restoring the default", async () => {
+    const user = userEvent.setup({ delay: null });
+    const spark = { quotaKey: "codex_spark", displayLabel: "Spark", routingPolicy: "burn_first" } as const;
+    const account = createAccountSummary({
+      additionalQuotas: [{ ...spark, limitName: "codex_other", meteredFeature: "codex_bengalfox" }],
+    });
+    let settings = createDashboardSettings({
+      version: 5,
+      additionalQuotaPolicies: [{ ...spark, modelIds: [] }],
+      additionalQuotaRoutingPolicies: { other: "preserve" },
+    });
+    const writes: unknown[] = [];
+    server.use(
+      http.get("/api/accounts", () => HttpResponse.json({ accounts: [account] })),
+      http.get("/api/settings", () => HttpResponse.json(settings)),
+      http.put("/api/settings", async ({ request }) => {
+        const body = SettingsUpdateRequestSchema.parse(await request.json());
+        writes.push(body);
+        settings = { ...settings, version: (settings.version ?? 0) + 1, additionalQuotaRoutingPolicies: body.additionalQuotaRoutingPolicies };
+        return HttpResponse.json(settings);
+      }),
+    );
+
+    window.history.pushState({}, "", "/accounts");
+    renderWithProviders(<App />);
+    const selector = await screen.findByRole("combobox", { name: "Spark routing policy" });
+    expect(selector).toHaveTextContent("Default (Burn first)");
+    await user.click(selector);
+    await user.click(await screen.findByRole("option", { name: "Inherit" }));
+    await waitFor(() => expect(selector).toHaveTextContent("Inherit"));
+    await user.click(selector);
+    await user.click(await screen.findByRole("option", { name: "Use default" }));
+    await waitFor(() => expect(selector).toHaveTextContent("Default (Burn first)"));
+    expect(writes).toEqual([
+      { expectedVersion: 5, additionalQuotaRoutingPolicies: { other: "preserve", codex_spark: "inherit" } },
+      { expectedVersion: 6, additionalQuotaRoutingPolicies: { other: "preserve" } },
+    ]);
   });
 
   it("lets operators set, search, and clear an account alias", async () => {

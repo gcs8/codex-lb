@@ -294,14 +294,19 @@ describe("AccountUsagePanel", () => {
           displayLabel: "Luna Reserve",
           state: "not_offered",
           lastRecordedAt: "2025-12-15T12:00:00.000Z",
-          routingPolicy: "inherit",
+          routingPolicy: "burn_first",
           primaryWindow: null,
           secondaryWindow: null,
         },
       ],
     });
 
-    rerender(<AccountUsagePanel account={notOfferedAccount} trends={null} />);
+    const editor = {
+      policies: [{ quotaKey: "gpt_reserve", displayLabel: "Luna Reserve", routingPolicy: "inherit" as const, modelIds: [] }],
+      overrides: {}, busy: false, save: vi.fn(),
+    };
+    rerender(<AccountUsagePanel account={notOfferedAccount} quotaPolicyEditor={editor} />);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
 
     expect(screen.getByText("Luna Reserve")).toBeInTheDocument();
     expect(screen.getByText("Not offered since 2025-12-15")).toBeInTheDocument();
@@ -312,7 +317,8 @@ describe("AccountUsagePanel", () => {
       await i18n.changeLanguage("zh-CN");
     });
     try {
-      rerender(<AccountUsagePanel account={standbyAccount} trends={null} />);
+      rerender(<AccountUsagePanel account={standbyAccount} quotaPolicyEditor={editor} />);
+      expect(screen.getByRole("combobox", { name: "Luna Reserve 路由策略" })).toHaveTextContent("默认（继承）");
       expect(screen.getByText("待命中，周额度用尽后启用")).toBeInTheDocument();
       rerender(<AccountUsagePanel account={notOfferedAccount} trends={null} />);
       expect(screen.getByText("自 2025-12-15 起未提供")).toBeInTheDocument();

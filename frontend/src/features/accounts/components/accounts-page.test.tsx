@@ -42,8 +42,10 @@ vi.mock("@/features/accounts/hooks/use-oauth", () => ({
 
 vi.mock("@/features/settings/hooks/use-settings", () => ({
   useSettings: vi.fn(() => ({
+    updateSettingsMutation: { isPending: false, mutate: vi.fn() },
     settingsQuery: {
       data: {
+        additionalQuotaPolicies: [{ quotaKey: "codex_spark", displayLabel: "Spark", routingPolicy: "burn_first", modelIds: [] }],
         showResetCreditBadges: true,
         showResetCreditExpiryBadge: true,
       },
@@ -136,6 +138,7 @@ describe("AccountsPage", () => {
     mockAccountsQuery([
       account({
         accountId: "acc-masked",
+        additionalQuotas: [{ quotaKey: "codex_spark", limitName: "Spark", meteredFeature: "spark", routingPolicy: "burn_first" }],
         email: "m***@example.com",
         displayName: "m***@example.com",
         chatgptAccountId: null,
@@ -149,6 +152,8 @@ describe("AccountsPage", () => {
       </MemoryRouter>,
     );
 
+    expect(screen.getByText("Burn first")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Spark routing policy" })).not.toBeInTheDocument();
     expect(mockedUseUpstreamProxyAdmin).toHaveBeenCalledWith({ enabled: false });
     expect(screen.queryByRole("button", { name: "Need help?" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add account" })).toBeDisabled();

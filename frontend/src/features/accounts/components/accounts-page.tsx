@@ -8,6 +8,7 @@ import { AlertMessage } from "@/components/alert-message";
 import { LoadingOverlay } from "@/components/layout/loading-overlay";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useDialogState } from "@/hooks/use-dialog-state";
+import type { QuotaPolicyEditor } from "@/features/accounts/components/account-usage-panel";
 import { AccountDetail } from "@/features/accounts/components/account-detail";
 import { AccountList } from "@/features/accounts/components/account-list";
 import { AccountsSkeleton } from "@/features/accounts/components/accounts-skeleton";
@@ -27,7 +28,7 @@ import { useOauth } from "@/features/accounts/hooks/use-oauth";
 import { useSettings, useUpstreamProxyAdmin } from "@/features/settings/hooks/use-settings";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import type { AccountAuthExportResponse } from "@/features/accounts/schemas";
-import { usePermission } from "@/features/auth/hooks/use-auth";
+import { useAuthStore, usePermission } from "@/features/auth/hooks/use-auth";
 import { getErrorMessageOrNull } from "@/utils/errors";
 
 const OauthDialog = lazy(() =>
@@ -56,7 +57,9 @@ export function AccountsPage() {
     quotaTierMutation,
     exportAuthMutation,
   } = useAccounts();
-  const { settingsQuery } = useSettings();
+  const { settingsQuery, updateSettingsMutation } = useSettings();
+  const canWriteSettings = useAuthStore((state) => state.canWrite);
+  const settings = settingsQuery.data;
   const canWrite = usePermission("accounts:write");
   // Upstream-proxy administration is an `ops:write` read on the backend; cached
   // data from an earlier admin session must not be rendered either.
@@ -120,6 +123,24 @@ export function AccountsPage() {
     [accounts, resolvedSelectedAccountId],
   );
   const resetCreditsQuery = useAccountUsageResetCredits(canWrite && selectedAccount ? selectedAccount.accountId : null);
+
+  const quotaPolicyEditor: QuotaPolicyEditor | undefined = canWriteSettings && settings ? {
+    policies: settings.additionalQuotaPolicies,
+    overrides: settings.additionalQuotaRoutingPolicies,
+    busy: updateSettingsMutation.isPending || settingsQuery.isFetching,
+    save: (quotaKey, policy) => {
+      const overrides = { ...settings.additionalQuotaRoutingPolicies };
+      if (policy === "default") {
+        delete overrides[quotaKey];
+      } else {
+        overrides[quotaKey] = policy;
+      }
+      updateSettingsMutation.mutate(
+        { expectedVersion: settings.version, additionalQuotaRoutingPolicies: overrides },
+        { onSuccess: () => void accountsQuery.refetch() },
+      );
+    },
+  } : undefined;
 
   const mutationBusy =
     importMutation.isPending ||
@@ -205,6 +226,7 @@ export function AccountsPage() {
 
           <AccountDetail
             account={selectedAccount}
+            quotaPolicyEditor={quotaPolicyEditor}
             showAccountId={selectedAccount?.isEmailDuplicate === true}
             busy={mutationBusy}
             readOnly={!canWrite}
