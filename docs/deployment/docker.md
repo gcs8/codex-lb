@@ -19,6 +19,13 @@ Ports:
 
 The volume holds everything under `/var/lib/codex-lb/` (database, encryption key, archives) — back it up to preserve your data.
 
+## Identifying a custom build
+
+To show an image tag or revision in the dashboard footer, pass it when building
+either Dockerfile. For example, `docker build --build-arg APP_BUILD_VERSION=fork-e63e364cf698 -t codex-lb:fork-e63e364cf698 .`
+bakes that tag into the image. Omitting the argument displays the package version.
+[Deployment specification](https://github.com/gcs8/codex-lb/blob/ryoko/integration/openspec/specs/deployment-installation/spec.md#requirement-container-build-identity-in-the-runtime-version-api)
+
 ## Switching Wi-Fi or other networks
 
 When a laptop switches from one Wi-Fi network to another—for example, from home Wi-Fi to a phone hotspot—or when a VPN connects or disconnects, existing internet connections may briefly break. Docker can also keep using a DNS server from the previous network. DNS is the service that finds the network address for names such as `chatgpt.com`; if Docker's copy is out of date, codex-lb may report timeouts while contacting OpenAI even though the host browser works.

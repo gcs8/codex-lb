@@ -41,6 +41,10 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project --extra metrics --extra tracing
 
+ARG APP_BUILD_VERSION=""
+RUN printf '%s' "${APP_BUILD_VERSION}" > /tmp/BUILD_VERSION \
+    && chmod 0644 /tmp/BUILD_VERSION
+
 FROM python:3.14-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -86,5 +90,7 @@ RUN chmod -R a+rX,go-w /app/app /app/config /app/scripts/docker-entrypoint.sh \
 USER app
 RUN test -z "$(find /app/app /app/config /app/scripts -type f ! -readable -print -quit)"
 EXPOSE 2455 1455
+
+COPY --from=python-build /tmp/BUILD_VERSION /app/BUILD_VERSION
 
 CMD ["/app/scripts/docker-entrypoint.sh"]

@@ -211,9 +211,10 @@ export function StatusBar({ onHeightChange }: StatusBarProps = {}) {
             <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
             <span className="font-medium">{t("statusBar.routing")}</span> {routingLabel}
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <Tag className="h-3 w-3" aria-hidden="true" />
-            <span className="font-medium">{t("statusBar.version")}</span> {currentVersion}
+          <span className="inline-flex max-w-full items-center gap-1.5">
+            <Tag className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="font-medium">{t("statusBar.version")}</span>
+            <span className="wrap-anywhere">{currentVersion}</span>
             {showUpdateAvailable ? (
               <a
                 aria-label={updateLabel}

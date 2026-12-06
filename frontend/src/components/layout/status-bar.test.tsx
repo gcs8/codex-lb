@@ -181,7 +181,7 @@ describe("StatusBar", () => {
     server.use(
       http.get("/api/runtime/version", () =>
         HttpResponse.json({
-          currentVersion: "1.19.0",
+          currentVersion: "fork-e63e364cf698",
           latestVersion: "1.20.0",
           updateAvailable: true,
           checkedAt: "2026-05-26T00:00:00Z",
@@ -197,6 +197,7 @@ describe("StatusBar", () => {
       name: "New version available: 1.20.0. Open release notes.",
     });
 
+    expect(screen.getByText("fork-e63e364cf698")).toBeVisible();
     expect(link).toHaveAttribute("href", "https://github.com/Soju06/codex-lb/releases/latest");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");

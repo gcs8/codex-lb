@@ -71,3 +71,4 @@ SUMMARY.md
 DECISIONS.md
 .superpowers/
 .agents/worktrees/
+/BUILD_VERSION

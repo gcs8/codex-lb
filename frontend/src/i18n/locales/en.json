@@ -1002,6 +1002,8 @@
   "nav.dashboard": "Dashboard",
   "nav.reports": "Reports",
   "nav.accounts": "Accounts",
+  "nav.resetCreditsAvailable_one": "{{count}} reset credit available",
+  "nav.resetCreditsAvailable_other": "{{count}} reset credits available",
   "nav.automations": "Automations",
   "nav.apis": "APIs",
   "nav.settings": "Settings",

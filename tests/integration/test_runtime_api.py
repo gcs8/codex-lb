@@ -1,42 +1,66 @@
 from __future__ import annotations
 
-from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.modules.runtime.schemas import RuntimeVersionResponse
+from app import __version__
+from app.modules.runtime import api as runtime_api
+from app.modules.runtime.service import RuntimeVersionService
 
 pytestmark = pytest.mark.integration
 
 
-class _RuntimeVersionServiceStub:
-    async def get_version_status(self) -> RuntimeVersionResponse:
-        return RuntimeVersionResponse(
-            current_version="1.19.0",
-            latest_version="1.20.0",
-            update_available=True,
-            checked_at=datetime(2026, 5, 26, 0, 0, 0),
-            source="github",
-            release_url="https://github.com/Soju06/codex-lb/releases/latest",
-        )
-
-
 @pytest.mark.asyncio
-async def test_runtime_version_endpoint_returns_camel_case_contract(async_client, monkeypatch) -> None:
-    from app.modules.runtime import api as runtime_api
-
-    monkeypatch.setattr(runtime_api, "get_runtime_version_service", lambda: _RuntimeVersionServiceStub())
+async def test_runtime_version_endpoint_returns_camel_case_update_payload(async_client, monkeypatch, tmp_path) -> None:
+    build_version_file = tmp_path / "BUILD_VERSION"
+    build_version_file.write_text("fork-e63e364cf698\n", encoding="utf-8")
+    service = RuntimeVersionService(current_version="1.19.0", build_version_file=build_version_file)
+    monkeypatch.setattr(runtime_api, "get_runtime_version_service", lambda: service)
+    monkeypatch.setattr(service, "_fetch_latest_release_version", AsyncMock(return_value="1.20.0"))
 
     response = await async_client.get("/api/runtime/version")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "currentVersion": "1.19.0",
+    payload = response.json()
+    checked_at = payload.pop("checkedAt")
+    assert isinstance(checked_at, str) and checked_at.endswith("Z")
+    assert payload == {
+        "currentVersion": "fork-e63e364cf698",
         "latestVersion": "1.20.0",
         "updateAvailable": True,
-        "checkedAt": "2026-05-26T00:00:00Z",
         "source": "github",
+        "releaseUrl": "https://github.com/Soju06/codex-lb/releases/latest",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [("fork-e63e364cf698", "fork-e63e364cf698"), (" ", __version__), (None, __version__)],
+)
+async def test_runtime_version_endpoint_reports_image_or_package_version(
+    async_client, monkeypatch, tmp_path, identity, expected
+) -> None:
+    build_version_file = tmp_path / "BUILD_VERSION"
+    if identity is not None:
+        build_version_file.write_text(identity, encoding="utf-8")
+    service = RuntimeVersionService(build_version_file=build_version_file)
+    monkeypatch.setattr(runtime_api, "get_runtime_version_service", lambda: service)
+    monkeypatch.setattr(service, "_fetch_latest_release_version", AsyncMock(side_effect=TimeoutError))
+
+    response = await async_client.get("/api/runtime/version")
+
+    assert response.status_code == 200
+    payload = response.json()
+    checked_at = payload.pop("checkedAt")
+    assert isinstance(checked_at, str) and checked_at.endswith("Z")
+    assert payload == {
+        "currentVersion": expected,
+        "latestVersion": None,
+        "updateAvailable": False,
+        "source": None,
         "releaseUrl": "https://github.com/Soju06/codex-lb/releases/latest",
     }
 

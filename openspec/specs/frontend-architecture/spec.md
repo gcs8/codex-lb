@@ -500,7 +500,7 @@ When API key limit rules exist, the sidebar SHALL also render the legacy limit p
 
 ### Requirement: Footer version update indicator
 
-The dashboard footer SHALL show the running application version and SHALL display a compact update-available icon next to that version only when the runtime version API confirms a newer stable GitHub release exists.
+The dashboard footer SHALL show the running application version and SHALL display a compact update-available icon next to that version only when the runtime version API confirms a newer stable GitHub release exists. The footer SHALL show the full build identity when the API reports one.
 
 #### Scenario: Newer release is available
 
@@ -513,6 +513,11 @@ The dashboard footer SHALL show the running application version and SHALL displa
 
 - **WHEN** `GET /api/runtime/version` fails or returns no newer version
 - **THEN** the footer continues showing the current version without an update indicator
+
+#### Scenario: Runtime reports a fork build
+
+- **WHEN** the runtime version API returns a build identity with a fork revision
+- **THEN** the footer displays the complete identity, including the revision
 
 ### Requirement: Delete account with history purge
 
@@ -2263,7 +2268,7 @@ The Dashboard Accounts section SHALL render a reset action next to the existing 
 
 ### Requirement: Dashboard header shows the total available reset-credit count
 
-The dashboard top navigation SHALL render the total available reset-credit count on the Accounts tab, pinned to the tab's upper-right radius. The total SHALL equal the sum of `available_reset_credits` across the current account list data. The badge SHALL display `99+` when the total exceeds 99 and SHALL be hidden when the total is 0. The badge SHALL also be hidden when dashboard setting `show_reset_credit_badges` is disabled.
+The dashboard top navigation SHALL render the total available reset-credit count on the Accounts tab, pinned to the tab's upper-right radius. The total SHALL equal the sum of `available_reset_credits` across the current account list data. The badge SHALL display `99+` when the total exceeds 99 and SHALL be hidden when the total is 0. The badge SHALL also be hidden when dashboard setting `show_reset_credit_badges` is disabled. In desktop and mobile navigation the badge SHALL include a reset icon and a localized title and accessible label describing the exact number of available reset credits.
 
 #### Scenario: Accounts tab shows the summed total
 - **WHEN** the current account list totals `available_reset_credits` to `14`
@@ -2283,6 +2288,11 @@ The dashboard top navigation SHALL render the total available reset-credit count
 - **AND** account summaries report available reset credits
 - **WHEN** the top navigation renders
 - **THEN** the Accounts navigation reset-credit badge is absent
+
+#### Scenario: Capped badge describes the exact credit total
+
+- **WHEN** the badge displays `99+` for 120 available reset credits
+- **THEN** its title and accessible label identify 120 available reset credits in the dashboard language
 
 ### Requirement: Reset actions display a single-unit expiry countdown
 

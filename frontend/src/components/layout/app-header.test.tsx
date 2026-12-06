@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppHeader } from "@/components/layout/app-header";
 import { useAuthStore } from "@/features/auth/hooks/use-auth";
+import i18n from "@/i18n";
 import { server } from "@/test/mocks/server";
 import {
   ADMIN_PERMISSIONS,
@@ -68,7 +69,22 @@ describe("AppHeader", () => {
 
     renderHeader();
 
-    expect(await screen.findAllByText("99+")).not.toHaveLength(0);
+    const badge = await screen.findByRole("img", { name: "110 reset credits available" });
+    expect(badge).toHaveTextContent("99+");
+    expect(badge).toHaveAttribute("title", "110 reset credits available");
+
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+    try {
+      const zhBadge = await screen.findByRole("img", { name: "有 110 次可用重置额度" });
+      expect(zhBadge).toHaveTextContent("99+");
+      expect(zhBadge).toHaveAttribute("title", "有 110 次可用重置额度");
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
   });
 
   it("sums reset-credit badge across accounts and treats missing counts as zero", async () => {
