@@ -61,6 +61,7 @@ class ActivityMetricsSummary:
     conversation_count: int = 0
     conversation_request_count: int = 0
     session_count: int = 0
+    session_request_count: int = 0
 
 
 def align_bucket_window_start(
@@ -212,6 +213,7 @@ def build_activity_summaries(
             conversation_count=aggregate.conversation_count,
             conversation_request_count=aggregate.conversation_request_count,
             session_count=aggregate.session_count,
+            session_request_count=aggregate.session_request_count,
         ),
         ActivityCostSummary(
             currency="USD",

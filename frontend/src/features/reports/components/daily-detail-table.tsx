@@ -17,7 +17,7 @@ export type DailyDetailTableProps = {
 
 const DAILY_BREAKDOWN_SCROLL_HEIGHT_CLASS = "max-h-[17.5rem]";
 
-type SortKey = "date" | "requests" | "conversations" | "inputTokens" | "outputTokens" | "reasoningTokens" | "costUsd" | "activeAccounts" | "cancelledCount" | "errorCount";
+type SortKey = "date" | "requests" | "conversations" | "sessions" | "inputTokens" | "outputTokens" | "reasoningTokens" | "costUsd" | "activeAccounts" | "cancelledCount" | "errorCount";
 type SortDirection = "asc" | "desc";
 
 function formatTokens(v: number): string {
@@ -63,7 +63,7 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
         data-testid="daily-breakdown-scroll-body"
         className={`${DAILY_BREAKDOWN_SCROLL_HEIGHT_CLASS} overflow-x-auto overflow-y-auto`}
       >
-        <table className="w-full table-fixed text-xs min-w-[1000px]">
+        <table className="w-full table-fixed text-xs min-w-[920px]">
           <ColumnGroup />
           <thead className="sticky top-0 z-10 bg-card">
             <tr className="border-b text-left text-muted-foreground">
@@ -85,6 +85,12 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
                 isActive={sort.key === "conversations"}
                 direction={sort.direction}
                 onClick={() => toggleSort("conversations")}
+              />
+              <SortableHeader
+                label={t("reports.dailyBreakdown.columns.sessions")}
+                isActive={sort.key === "sessions"}
+                direction={sort.direction}
+                onClick={() => toggleSort("sessions")}
               />
               <SortableHeader
                 label={t("reports.dailyBreakdown.columns.inputTokens")}
@@ -144,6 +150,7 @@ export function DailyDetailTable({ startDate, endDate, data }: DailyDetailTableP
                 <td className="py-2.5 pr-4 text-right text-foreground">
                   {row.conversations}
                 </td>
+                <td className="py-2.5 pr-4 text-right text-foreground">{row.sessions ?? 0}</td>
                 <td className="py-2.5 pr-4 text-right text-foreground">
                   <span>{formatTokens(row.inputTokens)}</span>{" "}
                   <span className="text-[11px] text-muted-foreground">
@@ -220,16 +227,17 @@ function SortableHeader({
 function ColumnGroup() {
   return (
     <colgroup>
-      <col style={{ width: "14%" }} />
+      <col style={{ width: "12%" }} />
+      <col style={{ width: "7%" }} />
+      <col style={{ width: "11%" }} />
       <col style={{ width: "8%" }} />
-      <col style={{ width: "10%" }} />
+      <col style={{ width: "11%" }} />
+      <col style={{ width: "11%" }} />
       <col style={{ width: "12%" }} />
-      <col style={{ width: "12%" }} />
-      <col style={{ width: "13%" }} />
-      <col style={{ width: "9%" }} />
       <col style={{ width: "8%" }} />
       <col style={{ width: "7%" }} />
       <col style={{ width: "7%" }} />
+      <col style={{ width: "6%" }} />
     </colgroup>
   );
 }
@@ -268,6 +276,7 @@ function exportCSV(rows: DailyReportRow[], t: TFunction) {
     t("reports.dailyBreakdown.csvColumns.date"),
     t("reports.dailyBreakdown.csvColumns.requests"),
     t("reports.dailyBreakdown.csvColumns.conversations"),
+    t("reports.dailyBreakdown.columns.sessions"),
     t("reports.dailyBreakdown.csvColumns.inputTokens"),
     t("reports.dailyBreakdown.csvColumns.outputTokens"),
     t("reports.dailyBreakdown.csvColumns.reasoningTokens"),
@@ -278,7 +287,7 @@ function exportCSV(rows: DailyReportRow[], t: TFunction) {
     t("reports.dailyBreakdown.csvColumns.errors"),
   ];
   const lines = rows.map((r) =>
-    [r.date, r.requests, r.conversations, r.inputTokens, r.outputTokens, r.reasoningTokens ?? "", r.cachedInputTokens, r.costUsd.toFixed(4), r.activeAccounts, r.cancelledCount, r.errorCount].join(","),
+    [r.date, r.requests, r.conversations, r.sessions ?? 0, r.inputTokens, r.outputTokens, r.reasoningTokens ?? "", r.cachedInputTokens, r.costUsd.toFixed(4), r.activeAccounts, r.cancelledCount, r.errorCount].join(","),
   );
   const csv = [headers.join(","), ...lines].join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });

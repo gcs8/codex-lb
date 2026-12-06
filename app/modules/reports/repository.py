@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.db.models import Account, RequestLog
 from app.modules.reports.filters import (
@@ -43,6 +44,7 @@ class DailyReportAggregateRow:
     median_queue_ms: float
     conversation_count: int = 0
     cancelled_count: int = 0
+    session_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -117,10 +119,29 @@ class ReportsRepository:
                     for row in speeds
                 }
             source = report_source(self._session, windows, account_ids, model, useragent_group, api_key_ids)
+            daily = select(source.c.report_date, *_aggregate_columns(source)).group_by(source.c.report_date).subquery()
+            # Sessions live only on retained logs. Group before joining to avoid
+            # multiplying the rollup measures by the number of session rows.
+            days = _day_ranges_cte(windows)
+            sessions = (
+                select(days.c.report_date, func.count(func.distinct(RequestLog.session_id)).label("session_count"))
+                .select_from(days)
+                .join(
+                    RequestLog,
+                    and_(
+                        *_report_conditions(
+                            days.c.day_start, days.c.day_end, account_ids, model, useragent_group, api_key_ids
+                        )
+                    ),
+                )
+                .where(RequestLog.session_id != "")
+                .group_by(days.c.report_date)
+                .subquery()
+            )
             result = await self._session.execute(
-                select(source.c.report_date, *_aggregate_columns(source))
-                .group_by(source.c.report_date)
-                .order_by(source.c.report_date)
+                select(daily, sessions.c.session_count)
+                .outerjoin(sessions, daily.c.report_date == sessions.c.report_date)
+                .order_by(daily.c.report_date)
             )
             for row in result:
                 speed = speed_values.get(row.report_date, (0.0, 0.0, 0.0))
@@ -137,6 +158,7 @@ class ReportsRepository:
                         error_count=int(row.error_count),
                         cancelled_count=int(row.cancelled_count),
                         conversation_count=int(row.conversation_count),
+                        session_count=int(row.session_count or 0),
                         median_ttft_ms=speed[0],
                         median_tps=speed[1],
                         median_queue_ms=speed[2],
@@ -340,8 +362,8 @@ def _aggregate_columns(source) -> list:
 
 
 def _report_conditions(
-    start_date: datetime,
-    end_date: datetime,
+    start_date: datetime | ColumnElement[datetime],
+    end_date: datetime | ColumnElement[datetime],
     account_ids: list[str] | None,
     model: str | None,
     useragent_group: str | None,

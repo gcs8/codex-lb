@@ -76,6 +76,7 @@ async def test_reports_api_returns_null_account_bucket(async_client, db_setup):
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.55,
             "cachedInputTokens": 2,
             "date": start_at.date().isoformat(),
@@ -489,6 +490,7 @@ async def test_reports_api_includes_preserved_deleted_account_history(async_clie
         {
             "activeAccounts": 0,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.42,
             "cachedInputTokens": 3,
             "date": start_at.date().isoformat(),
@@ -634,6 +636,7 @@ async def test_reports_api_interprets_dates_in_requested_timezone(async_client, 
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.5,
             "cachedInputTokens": 0,
             "date": "2026-06-01",
@@ -886,6 +889,7 @@ async def test_reports_api_default_range_uses_last_seven_calendar_days_in_reques
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.7,
             "cachedInputTokens": 0,
             "date": "2026-06-01",
@@ -902,6 +906,7 @@ async def test_reports_api_default_range_uses_last_seven_calendar_days_in_reques
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 1.4,
             "cachedInputTokens": 0,
             "date": "2026-06-07",
@@ -993,6 +998,7 @@ async def test_reports_api_uses_dst_aware_boundaries_for_requested_timezone(asyn
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.5,
             "cachedInputTokens": 0,
             "date": "2026-03-08",
@@ -1766,6 +1772,7 @@ async def test_reports_api_summary_uses_sql_range_totals_not_rounded_daily_rows(
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.0,
             "cachedInputTokens": 0,
             "date": "2026-06-01",
@@ -1782,6 +1789,7 @@ async def test_reports_api_summary_uses_sql_range_totals_not_rounded_daily_rows(
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.0,
             "cachedInputTokens": 0,
             "date": "2026-06-02",
@@ -1798,6 +1806,7 @@ async def test_reports_api_summary_uses_sql_range_totals_not_rounded_daily_rows(
         {
             "activeAccounts": 1,
             "conversations": 0,
+            "sessions": 0,
             "costUsd": 0.0,
             "cachedInputTokens": 0,
             "date": "2026-06-03",
@@ -1902,11 +1911,11 @@ async def test_reports_api_counts_distinct_sessions_with_report_filters(async_cl
         session.add(_make_account("acc_reports_other", "reports-other@example.com"))
         await session.flush()
 
-        def _log(request_id: str, account_id: str, model: str, session_id: str | None) -> RequestLog:
+        def _log(request_id: str, account_id: str, model: str, session_id: str | None, hour: int = 12) -> RequestLog:
             return RequestLog(
                 account_id=account_id,
                 request_id=request_id,
-                requested_at=datetime(2026, 6, 1, 12, 0),
+                requested_at=datetime(2026, 6, 1, hour),
                 model=model,
                 status="success",
                 session_id=session_id,
@@ -1915,6 +1924,7 @@ async def test_reports_api_counts_distinct_sessions_with_report_filters(async_cl
         session.add_all(
             [
                 _log("r-s1a", "acc_reports_sessions", "gpt-5.1", "sess-1"),
+                _log("previous-local-day", "acc_reports_sessions", "gpt-5.1", "sess-1", hour=3),
                 _log("r-s1b", "acc_reports_sessions", "gpt-5.1", "sess-1"),
                 _log("r-s2", "acc_reports_sessions", "gpt-5.1", "sess-2"),
                 _log("r-blank", "acc_reports_sessions", "gpt-5.1", ""),
@@ -1927,7 +1937,8 @@ async def test_reports_api_counts_distinct_sessions_with_report_filters(async_cl
     response = await async_client.get(
         "/api/reports",
         params={
-            "start_date": "2026-06-01",
+            "start_date": "2026-05-31",
+            "timezone": "America/New_York",
             "end_date": "2026-06-01",
             "account_id": "acc_reports_sessions",
             "model": "gpt-5.1",
@@ -1935,4 +1946,9 @@ async def test_reports_api_counts_distinct_sessions_with_report_filters(async_cl
     )
 
     assert response.status_code == 200
-    assert response.json()["summary"]["totalSessions"] == 2
+    payload = response.json()
+    assert payload["summary"]["totalSessions"] == 2
+    assert [(row["date"], row["sessions"], row["conversations"]) for row in payload["daily"]] == [
+        ("2026-05-31", 1, 0),
+        ("2026-06-01", 2, 0),
+    ]

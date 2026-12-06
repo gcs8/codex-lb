@@ -1742,7 +1742,10 @@ describe("buildDashboardView", () => {
     expect(convStat?.meta).toBe("Avg req/conv 2.5 · 0 sessions");
   });
 
-  it("renders em-dash Avg req/conv metadata when conversations is zero", () => {
+  it.each([
+    [0, 0, "Avg req/conv — · 0 sessions"],
+    [2, 3, "Avg req/session 1.5 · 2 sessions"],
+  ] as const)("renders the average for zero conversations and %i sessions", (sessions, sessionRequests, expected) => {
     const overview = createDashboardOverview({
       summary: {
         primaryWindow: {
@@ -1762,7 +1765,9 @@ describe("buildDashboardView", () => {
           errorCount: 10,
           topError: null,
           conversations: 0,
-          conversationRequests: 4,
+          conversationRequests: 0,
+          sessions,
+          sessionRequests,
         },
       },
     } as Parameters<typeof buildDashboardView>[0]);
@@ -1770,6 +1775,6 @@ describe("buildDashboardView", () => {
     const view = buildDashboardView(overview, false);
     const convStat = view.stats.find((s) => s.label.includes("Conversations + sessions"));
     expect(convStat).toBeDefined();
-    expect(convStat?.meta).toBe("Avg req/conv — · 0 sessions");
+    expect(convStat?.meta).toBe(expected);
   });
 });

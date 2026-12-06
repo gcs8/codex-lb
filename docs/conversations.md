@@ -31,9 +31,10 @@ WebSocket, and supported control or auxiliary request-log paths.
 
 ## Dashboard Data
 
-The dashboard overview shows **Active Conversations** for the selected `1d`,
-`7d`, or `30d` timeframe, the average requests per conversation, and a
-conversation trend alongside the other request, token, and cost metrics.
+The dashboard overview shows **Conversations + sessions** for the selected
+`1d`, `7d`, or `30d` timeframe. The tile shows average requests per
+conversation when conversations are present. For session-only traffic, it
+divides the requests carrying a session ID by the number of distinct sessions.
 
 Open **Dashboard**, use the view selector next to the Requests heading, and
 choose **Conversations**. The view supports:
@@ -66,20 +67,18 @@ that started before the window but was active during it is listed, and its
 
 ## Reports Data
 
-The Reports page does not list conversation IDs or raw conversation content. It
-shows aggregate counts for the selected date range, timezone, and account,
-model, and user-agent filters:
+The Reports page does not list conversation IDs or raw conversation content.
+The Reports summary counts distinct conversation IDs and session IDs separately
+across the filtered date range. The **Conversations** and **Sessions** columns
+in Daily Breakdown show the distinct counts for each local report day, and the
+CSV export contains both columns in the same order.
 
-- The summary card shows **Active Conversations**, the number of distinct
-  non-empty conversation IDs in the report range.
-- The daily breakdown includes a sortable **Conversations** column with the
-  distinct conversation count for each local report day.
-- The daily breakdown CSV export includes the same Conversations value for
-  each day.
+A conversation or session active on two days counts once on each day and once
+in the summary, so daily distinct counts cannot be summed to reproduce the
+summary totals. Session counts use retained request logs, so older days can
+show usage after their session IDs have expired.
 
-The summary count is distinct across the whole report range, while a
-conversation active on multiple days can appear in multiple daily counts. Do
-not add the daily values to reproduce the summary total.
+*Spec: [reports](https://github.com/gcs8/codex-lb/tree/ryoko/integration/openspec/specs/reports)*
 
 ## API
 

@@ -152,7 +152,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
                     total_cached_tokens=2,
                     total_requests=2,
                     conversation_count=1,
-                    session_count=0,
+                    session_count=2,
                     total_errors=0,
                     total_cancelled=0,
                     active_accounts=1,
@@ -179,6 +179,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
                     date="2026-06-01",
                     requests=2,
                     conversation_count=1,
+                    session_count=2,
                     input_tokens=12,
                     output_tokens=6,
                     reasoning_tokens=None,
@@ -255,6 +256,7 @@ async def test_get_reports_serializes_conversation_and_breakdown_request_counts(
 
     assert result.daily[0].median_ttft_ms == 123.46
     assert result.daily[0].conversations == 1
+    assert result.daily[0].sessions == 2
     assert result.daily[0].median_tps == 78.9
     assert result.daily[0].median_queue_ms == 45.68
     assert result.daily[0].reasoning_tokens is None

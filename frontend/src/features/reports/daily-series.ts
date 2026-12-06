@@ -39,6 +39,7 @@ function createZeroRow(date: string): DailyReportRow {
     date,
     requests: 0,
     conversations: 0,
+    sessions: 0,
     inputTokens: 0,
     outputTokens: 0,
     reasoningTokens: 0,
