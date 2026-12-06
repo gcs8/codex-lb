@@ -32,11 +32,12 @@ export type DonutChartProps = {
    *
    * - "remaining" (default): renders a "Remaining" caption above a single
    *   compact-formatted number. Backwards-compatible behavior.
+   * - "percent": shows average remaining quota when account credit limits are unknown.
    * - "credits": renders a "Credits" caption above a raw `remaining/total`
    *   fraction. Used by the dashboard usage donuts so operators can read
    *   the absolute credit counts without abbreviation (#371).
    */
-  centerLayout?: "remaining" | "credits";
+  centerLayout?: "remaining" | "credits" | "percent";
 };
 
 function SafeLineTick({
@@ -99,7 +100,7 @@ type DonutDatum = {
   fill: string;
 };
 
-function formatUsedPercent(percent: number): string {
+function formatDonutPercent(percent: number): string {
   if (!Number.isFinite(percent) || percent <= 0) {
     return "0%";
   }
@@ -246,16 +247,16 @@ export function DonutChart({ items, total, centerValue, title, subtitle, safeLin
                ) : (
                  <>
                    <p className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{t("components.donut.remaining")}</p>
-                   <p className="text-base font-semibold tabular-nums">{formatCompactNumber(displayTotal)}</p>
+                   <p className="text-base font-semibold tabular-nums">{centerLayout === "percent" ? formatDonutPercent(displayTotal) : formatCompactNumber(displayTotal)}</p>
                  </>
                )}
             </div>
           </div>
           </div>
           <p className="text-[11px] tabular-nums text-muted-foreground" data-testid="donut-caption">
-            {t("components.donut.caption", {
+            {t(centerLayout === "percent" ? "dashboard.usage.averageUsed" : "components.donut.caption", {
               total: formatCompactNumber(safeCapacity),
-              used: formatUsedPercent(usedPercent),
+              used: formatDonutPercent(usedPercent),
             })}
           </p>
         </div>
@@ -298,7 +299,7 @@ export function DonutChart({ items, total, centerValue, title, subtitle, safeLin
                 </span>
               </div>
               <span className="tabular-nums text-muted-foreground">
-                {formatCompactNumber(item.value)}
+                {centerLayout === "percent" ? formatDonutPercent(item.value) : formatCompactNumber(item.value)}
               </span>
             </button>
             );
@@ -326,7 +327,7 @@ export function DonutChart({ items, total, centerValue, title, subtitle, safeLin
               <span className="truncate font-medium">{t("components.donut.used")}</span>
             </div>
             <span className="tabular-nums text-muted-foreground" data-testid="donut-used-value">
-              {formatCompactNumber(consumed)}
+              {centerLayout === "percent" ? formatDonutPercent(usedPercent) : formatCompactNumber(consumed)}
             </span>
           </button>
         </div>

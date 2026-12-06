@@ -397,6 +397,11 @@ export function DashboardPage() {
     (dashboardView === "request-logs" && optionsQuery.error instanceof Error && optionsQuery.error.message) ||
     null;
 
+  const shareGridWithPace = Boolean(overview?.summary.monthlyWindow && view?.hasPrimaryWindow && view.weeklyCreditPace);
+  const quotaGrid = shareGridWithPace
+    ? "grid gap-4 lg:grid-cols-2"
+    : view?.weeklyCreditPace && "grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]";
+
   return (
     <div className="animate-fade-in-up space-y-8">
       {/* Page header */}
@@ -471,22 +476,7 @@ export function DashboardPage() {
         <>
           <StatsGrid stats={view.stats} />
 
-          {view.weeklyCreditPace ? (
-            <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
-              <UsageDonuts
-                primaryItems={view.primaryUsageItems}
-                secondaryItems={view.secondaryUsageItems}
-                primaryTotal={overview?.summary.primaryWindow.capacityCredits ?? 0}
-                secondaryTotal={overview?.summary.secondaryWindow?.capacityCredits ?? 0}
-                primaryCenterValue={view.primaryTotal}
-                secondaryCenterValue={view.secondaryTotal}
-                safeLinePrimary={view.safeLinePrimary}
-                safeLineSecondary={view.safeLineSecondary}
-                showPrimary={view.hasPrimaryWindow}
-              />
-              <WeeklyCreditsPaceCard pace={view.weeklyCreditPace} />
-            </div>
-          ) : (
+          <div className={quotaGrid || undefined}>
             <UsageDonuts
               primaryItems={view.primaryUsageItems}
               secondaryItems={view.secondaryUsageItems}
@@ -497,8 +487,13 @@ export function DashboardPage() {
               safeLinePrimary={view.safeLinePrimary}
               safeLineSecondary={view.safeLineSecondary}
               showPrimary={view.hasPrimaryWindow}
+              showWeekly={view.showWeeklyDonut}
+              monthly={overview?.summary.monthlyWindow}
+              monthlyItems={view.monthlyUsageItems}
+              shareGridWithPace={shareGridWithPace}
             />
-          )}
+            {view.weeklyCreditPace && <WeeklyCreditsPaceCard pace={view.weeklyCreditPace} />}
+          </div>
 
           <section className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">

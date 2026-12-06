@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from app.core import usage as usage_core
 from app.core.usage.types import UsageWindowRow
 from app.db.models import Account
+from app.modules.accounts.schemas import AccountSummary
 from app.modules.dashboard.schemas import (
     DashboardMetricsComparison,
+    DashboardMonthlyWindow,
     DashboardOverviewSummary,
     DashboardOverviewTimeframe,
     DashboardOverviewTimeframeKey,
@@ -67,9 +69,35 @@ def build_overview_timeframe(
     )
 
 
+def _monthly_window(accounts: list[AccountSummary]) -> DashboardMonthlyWindow | None:
+    # Account summaries already discard monthly samples superseded by a plan change.
+    monthly = [account for account in accounts if account.window_minutes_monthly is not None]
+    percents = [
+        a.usage.monthly_remaining_percent for a in monthly if a.usage and a.usage.monthly_remaining_percent is not None
+    ]
+    if not percents:
+        return None
+
+    capacities = [a.capacity_credits_monthly for a in monthly if a.capacity_credits_monthly is not None]
+    remaining = [a.remaining_credits_monthly for a in monthly if a.remaining_credits_monthly is not None]
+    capacity = sum(capacities) if len(capacities) == len(monthly) else None
+    credits = sum(remaining) if len(remaining) == len(monthly) else None
+    durations = {a.window_minutes_monthly for a in monthly if a.window_minutes_monthly is not None}
+    remaining_percent = 100 * credits / capacity if capacity and credits is not None else sum(percents) / len(percents)
+    return DashboardMonthlyWindow(
+        account_count=len(monthly),
+        window_minutes=durations.pop() if len(durations) == 1 else usage_core.DEFAULT_WINDOW_MINUTES_MONTHLY,
+        reset_at=min((a.reset_at_monthly for a in monthly if a.reset_at_monthly is not None), default=None),
+        remaining_percent=remaining_percent,
+        capacity_credits=capacity,
+        remaining_credits=credits,
+    )
+
+
 def build_dashboard_overview_summary(
     *,
     accounts: list[Account],
+    account_summaries: list[AccountSummary],
     primary_rows: list[UsageWindowRow],
     secondary_rows: list[UsageWindowRow],
     activity_cost: ActivityCostSummary,
@@ -84,6 +112,7 @@ def build_dashboard_overview_summary(
     secondary_window = build_usage_window_summary_model(usage_core.normalize_usage_window(secondary_summary))
 
     return DashboardOverviewSummary(
+        monthly_window=_monthly_window(account_summaries),
         primary_window=primary_window,
         secondary_window=secondary_window,
         cost=DashboardUsageCost(

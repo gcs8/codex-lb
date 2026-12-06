@@ -153,6 +153,7 @@ async def test_dashboard_overview_combines_data(async_client, db_setup):
     assert response.status_code == 200
     payload = response.json()
 
+    assert payload["summary"]["monthlyWindow"] is None
     assert payload["accounts"][0]["accountId"] == "acc_dash"
     assert payload["accounts"][0]["capacityCreditsSecondary"] == pytest.approx(_weekly("plus"))
     assert payload["accounts"][0]["remainingCreditsSecondary"] == pytest.approx(_weekly("plus", 4536.0 / 7560.0))
@@ -660,16 +661,21 @@ async def test_dashboard_overview_weekly_primary_beats_no_data_secondary_placeho
 async def test_dashboard_overview_exposes_monthly_only_free_account(async_client, db_setup):
     now = utcnow().replace(microsecond=0)
 
+    reset = now + timedelta(days=12)
     async with SessionLocal() as session:
         accounts_repo = AccountsRepository(session)
         usage_repo = UsageRepository(session)
 
         await accounts_repo.upsert(_make_account("acc_free_monthly", "free-monthly@example.com", plan_type="free"))
         await usage_repo.add_entry(
+            "acc_free_monthly", 10.0, window="secondary", window_minutes=10080, recorded_at=now - timedelta(days=1)
+        )
+        await usage_repo.add_entry(
             "acc_free_monthly",
             20.0,
             window="monthly",
             window_minutes=43200,
+            reset_at=naive_utc_to_epoch(reset),
             recorded_at=now - timedelta(minutes=1),
         )
 
@@ -684,6 +690,34 @@ async def test_dashboard_overview_exposes_monthly_only_free_account(async_client
     assert account["windowMinutesPrimary"] is None
     assert account["windowMinutesSecondary"] is None
     assert account["windowMinutesMonthly"] == 43200
+    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == 0
+
+    assert payload["summary"]["monthlyWindow"] == {
+        "accountCount": 1,
+        "windowMinutes": 43200,
+        "remainingPercent": pytest.approx(80),
+        "remainingCredits": pytest.approx(907.2),
+        "capacityCredits": 1134,
+        "resetAt": reset.isoformat() + "Z",
+    }
+
+    # A plan with an observed percentage but no known allowance cannot be pooled in credits.
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account("team", "team@example.com", plan_type="team"))
+        await UsageRepository(session).add_entry(
+            "team", 96, window="monthly", window_minutes=43200, reset_at=naive_utc_to_epoch(now + timedelta(days=1))
+        )
+
+    response = await async_client.get("/api/dashboard/overview")
+    assert response.status_code == 200
+    assert response.json()["summary"]["monthlyWindow"] == {
+        "accountCount": 2,
+        "windowMinutes": 43200,
+        "remainingPercent": 42,
+        "remainingCredits": None,
+        "capacityCredits": None,
+        "resetAt": (now + timedelta(days=1)).isoformat() + "Z",
+    }
 
 
 @pytest.mark.asyncio
