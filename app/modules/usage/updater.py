@@ -34,7 +34,7 @@ from app.db.session import get_background_session
 from app.modules.accounts.auth_manager import AccountsRepositoryPort, AuthManager, _clean_optional
 from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.proxy.account_cache import get_account_selection_cache, mark_account_routing_unavailable
-from app.modules.usage.additional_quota_keys import canonicalize_additional_quota_key
+from app.modules.usage.additional_quota_keys import LUNA_RESERVE_QUOTA_KEY, canonicalize_additional_quota_key
 from app.modules.usage.background_repository import BackgroundAdditionalUsageRepository, BackgroundUsageRepository
 from app.modules.usage.plan_downgrade_observations import (
     InMemoryPlanDowngradeObservationStore,
@@ -698,51 +698,47 @@ class UsageUpdater:
             return AccountRefreshResult(usage_written=False, fetch_succeeded=False)
 
         now_epoch = _now_epoch()
-        if self._additional_usage_repo is not None:
-            if payload.additional_rate_limits:
-                merged_limits = _merge_additional_rate_limits(
-                    payload.additional_rate_limits,
-                    account_id=account.id,
-                    now_epoch=now_epoch,
-                )
-                current_entries: set[tuple[str, str]] = set()
-                for quota_key, windows in merged_limits.items():
-                    for window, merged_window in windows.items():
-                        current_entries.add((quota_key, window))
-                        await _add_additional_usage_entry(
-                            self._additional_usage_repo,
-                            account_id=account.id,
-                            limit_name=merged_window.limit_name,
-                            metered_feature=merged_window.metered_feature,
-                            quota_key=quota_key,
-                            window=window,
-                            used_percent=merged_window.used_percent,
-                            reset_at=merged_window.reset_at,
-                            window_minutes=merged_window.window_minutes,
-                        )
-                current_quota_keys = {name for name, _ in current_entries}
-                existing_quota_keys = await _list_additional_usage_quota_keys(
-                    self._additional_usage_repo,
-                    account_ids=[account.id],
-                )
-                for stale_key in existing_quota_keys:
-                    if stale_key not in current_quota_keys:
-                        await _delete_additional_usage_quota_key(
+        if self._additional_usage_repo is not None and payload.additional_rate_limits is not None:
+            merged_limits = _merge_additional_rate_limits(
+                payload.additional_rate_limits,
+                account_id=account.id,
+                now_epoch=now_epoch,
+            )
+            for quota_key, windows in merged_limits.items():
+                for window, merged_window in windows.items():
+                    await _add_additional_usage_entry(
+                        self._additional_usage_repo,
+                        account_id=account.id,
+                        limit_name=merged_window.limit_name,
+                        metered_feature=merged_window.metered_feature,
+                        quota_key=quota_key,
+                        window=window,
+                        used_percent=merged_window.used_percent,
+                        reset_at=merged_window.reset_at,
+                        window_minutes=merged_window.window_minutes,
+                    )
+            existing_quota_keys = await _list_additional_usage_quota_keys(
+                self._additional_usage_repo,
+                account_ids=[account.id],
+            )
+            for stale_key in existing_quota_keys:
+                if stale_key not in merged_limits:
+                    if stale_key == LUNA_RESERVE_QUOTA_KEY:
+                        continue
+                    await _delete_additional_usage_quota_key(
+                        self._additional_usage_repo,
+                        account.id,
+                        stale_key,
+                    )
+                    continue
+                for window in ("primary", "secondary"):
+                    if window not in merged_limits[stale_key]:
+                        await _delete_additional_usage_quota_key_window(
                             self._additional_usage_repo,
                             account.id,
                             stale_key,
+                            window,
                         )
-                        continue
-                    for window in ("primary", "secondary"):
-                        if (stale_key, window) not in current_entries:
-                            await _delete_additional_usage_quota_key_window(
-                                self._additional_usage_repo,
-                                account.id,
-                                stale_key,
-                                window,
-                            )
-            elif payload.additional_rate_limits is not None:
-                await self._additional_usage_repo.delete_for_account(account.id)
 
         rate_limit = payload.rate_limit
         if rate_limit is None:
@@ -1265,6 +1261,7 @@ def _merge_additional_rate_limits(
         limit_name = getattr(additional, "limit_name", None)
         metered_feature = getattr(additional, "metered_feature", None)
         quota_key = canonicalize_additional_quota_key(
+            quota_key=additional.quota_key,
             limit_name=limit_name,
             metered_feature=metered_feature,
         )

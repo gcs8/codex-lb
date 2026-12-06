@@ -36,6 +36,8 @@ class RateLimitResetCreditsPayload(BaseModel):
 class AdditionalRateLimitPayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    quota_key: str | None = None
+
     limit_name: str
     metered_feature: str
     rate_limit: RateLimitPayload | None = None

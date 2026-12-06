@@ -11,9 +11,10 @@ from app.core.usage.refresh_policy import usage_freshness_horizon_seconds
 from app.core.usage.types import UsageTrendBucket, UsageWindowRow
 from app.core.utils.masking import mask_email
 from app.core.utils.time import from_epoch_seconds
-from app.db.models import Account, AccountLimitWarmup, AccountStatus, UsageHistory
+from app.db.models import Account, AccountLimitWarmup, AccountStatus, AdditionalUsageHistory, UsageHistory
 from app.modules.accounts.schemas import (
     AccountAdditionalQuota,
+    AccountAdditionalWindow,
     AccountAuthStatus,
     AccountLimitWarmupStatus,
     AccountRequestUsage,
@@ -28,10 +29,58 @@ from app.modules.rate_limit_reset_credits.store import (
     RateLimitResetCreditsStore,
     get_rate_limit_reset_credits_store,
 )
+from app.modules.usage.additional_quota_keys import (
+    LUNA_RESERVE_QUOTA_KEY,
+    get_additional_display_label_for_quota_key,
+    get_additional_quota_routing_policy,
+)
+from app.modules.usage.additional_windows import additional_window_is_current, reserve_window_is_standby
 from app.modules.usage.mappers import usage_history_to_window_row
 
 _ACCOUNT_ROUTING_POLICIES = frozenset({"burn_first", "normal", "preserve"})
 _RESET_CREDITS_INELIGIBLE_STATUSES = frozenset({AccountStatus.PAUSED, AccountStatus.DEACTIVATED})
+
+
+def build_additional_quota(
+    quota_key: str,
+    primary: AdditionalUsageHistory | None,
+    secondary: AdditionalUsageHistory | None,
+    *,
+    overrides: dict[str, str],
+    now: float,
+) -> AccountAdditionalQuota | None:
+    samples = [entry for entry in (primary, secondary) if entry is not None]
+    if not samples:
+        return None
+    latest = max(samples, key=lambda entry: entry.recorded_at)
+    current = [entry for entry in samples if additional_window_is_current(entry, now)]
+    is_reserve = quota_key == LUNA_RESERVE_QUOTA_KEY
+    if not current and not is_reserve:
+        return None
+    quota = AccountAdditionalQuota(
+        quota_key=quota_key,
+        limit_name=latest.limit_name,
+        metered_feature=latest.metered_feature,
+        display_label=get_additional_display_label_for_quota_key(quota_key) or latest.limit_name,
+        last_recorded_at=latest.recorded_at,
+    )
+    if not current:
+        quota.state = "not_offered"
+        return quota
+    if is_reserve and all(reserve_window_is_standby(entry) for entry in current):
+        quota.state = "standby"
+    quota.routing_policy = get_additional_quota_routing_policy(quota_key, overrides=overrides)
+    for entry in current:
+        window = AccountAdditionalWindow(
+            used_percent=entry.used_percent,
+            reset_at=entry.reset_at,
+            window_minutes=entry.window_minutes,
+        )
+        if entry is primary:
+            quota.primary_window = window
+        else:
+            quota.secondary_window = window
+    return quota
 
 
 def build_account_summaries(

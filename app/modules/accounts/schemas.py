@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List
+from typing import List, Literal
 
 from pydantic import Field, PrivateAttr, StrictFloat, StrictInt, field_validator
 
@@ -70,6 +70,8 @@ class AccountAdditionalWindow(DashboardModel):
 
 
 class AccountAdditionalQuota(DashboardModel):
+    state: Literal["active", "standby", "not_offered"] = "active"
+    last_recorded_at: datetime | None = None
     quota_key: str | None = None
     limit_name: str
     metered_feature: str

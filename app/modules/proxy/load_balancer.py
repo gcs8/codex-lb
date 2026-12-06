@@ -181,6 +181,7 @@ from app.modules.usage.additional_quota_keys import (
     get_additional_quota_routing_policy,
     normalize_additional_quota_key,
 )
+from app.modules.usage.additional_windows import additional_window_expires_at
 from app.modules.usage.mappers import usage_history_to_window_row
 
 if TYPE_CHECKING:
@@ -249,6 +250,7 @@ class _SelectionInputs(SelectionInputsProtocol):
     latest_primary: dict[str, UsageHistory | AdditionalUsageHistory]
     latest_secondary: dict[str, UsageHistory | AdditionalUsageHistory]
     latest_monthly: dict[str, UsageHistory]
+    additional_evidence_expires_at: float | None = None
     # Resolve ownership before transient routing filters; keep that stronger
     # candidate pool alongside the effective routing pool.
     continuity_owner_candidates: list[Account] | None = None
@@ -1207,7 +1209,9 @@ class LoadBalancer:
             None if account_ids is None else tuple(sorted(set(account_ids))),
         )
         cached = await self._selection_inputs_cache.get(cache_key)
-        if cached is not None:
+        if cached is not None and (
+            cached.additional_evidence_expires_at is None or self._clock.time() <= cached.additional_evidence_expires_at
+        ):
             return _clone_selection_inputs(cached)
 
         load_generation = self._selection_inputs_cache.generation
@@ -1399,10 +1403,9 @@ class LoadBalancer:
             standard_latest_primary = await repos.usage.latest_by_account()
             standard_latest_secondary = await repos.usage.latest_by_account(window="secondary")
             latest_monthly = await repos.usage.latest_by_account(window="monthly")
+            additional_evidence_expires_at = None
             if effective_limit_name:
                 model_allowed_plans = get_model_registry().plan_types_for_model(model) if model else None
-                latest_primary = additional_filter.latest_primary
-                latest_secondary = additional_filter.latest_secondary
                 quota_scoped_account_ids = frozenset(
                     account.id
                     for account in accounts
@@ -1425,6 +1428,16 @@ class LoadBalancer:
                         latest_primary[account_id] = additional_filter.latest_primary[account_id]
                     if account_id in additional_filter.latest_secondary:
                         latest_secondary[account_id] = additional_filter.latest_secondary[account_id]
+                # Cache hits must not extend the lifetime of a gated admission.
+                additional_evidence_expires_at = min(
+                    (
+                        additional_window_expires_at(entry)
+                        for window in (additional_filter.latest_primary, additional_filter.latest_secondary)
+                        for account_id, entry in window.items()
+                        if account_id in quota_scoped_account_ids or account_id in model_catalog_omitted_account_ids
+                    ),
+                    default=None,
+                )
                 ignore_standard_quota_account_ids = quota_scoped_account_ids
             else:
                 latest_primary = standard_latest_primary
@@ -1440,6 +1453,7 @@ class LoadBalancer:
                 latest_monthly={account_id: clone_row(entry) for account_id, entry in latest_monthly.items()},
                 continuity_owner_candidates=[_clone_account(account) for account in continuity_owner_candidates],
                 sticky_mutation_authority_account_ids=sticky_mutation_authority_account_ids,
+                additional_evidence_expires_at=additional_evidence_expires_at,
                 quota_planner_settings=quota_planner_settings,
                 runtime_accounts=[_clone_account(account) for account in all_accounts],
                 ignore_standard_quota_account_ids=ignore_standard_quota_account_ids,
@@ -2951,6 +2965,7 @@ def _clone_selection_inputs(selection_inputs: SelectionInputs) -> SelectionInput
             if selection_inputs.sticky_mutation_authority_account_ids is None
             else frozenset(selection_inputs.sticky_mutation_authority_account_ids)
         ),
+        additional_evidence_expires_at=selection_inputs.additional_evidence_expires_at,
         quota_planner_settings=selection_inputs.quota_planner_settings,
         runtime_accounts=(
             None

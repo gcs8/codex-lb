@@ -133,6 +133,14 @@ async def test_additional_limit_filter_evaluates_quota_resets_on_the_injected_cl
             repos=cast(Any, repos),
         )
 
+    entries[exhausted.id].window_minutes = 1
+    clock.advance(61.0)
+    expired_window = await filter_accounts()
+    assert expired_window.accounts == []
+    assert expired_window.error_code == "additional_quota_data_unavailable"
+    entries[exhausted.id].recorded_at = _naive_utc(clock)
+    fresh_since_cutoffs.clear()
+
     before_reset = await filter_accounts()
     clock.advance(600.0)
     # The reset has passed, but the only evidence is 600s old: outside the

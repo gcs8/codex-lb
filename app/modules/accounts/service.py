@@ -44,11 +44,10 @@ from app.db.models import Account, AccountStatus, DashboardSettings
 from app.db.session import get_background_session
 from app.modules.accounts.auth_manager import AuthManager
 from app.modules.accounts.deletion import request_account_deletion_run
-from app.modules.accounts.mappers import build_account_summaries, build_account_usage_trends
+from app.modules.accounts.mappers import build_account_summaries, build_account_usage_trends, build_additional_quota
 from app.modules.accounts.repository import AccountsRepository
 from app.modules.accounts.schemas import (
     AccountAdditionalQuota,
-    AccountAdditionalWindow,
     AccountAuthExportResponse,
     AccountAuthExportTokens,
     AccountImportResponse,
@@ -73,10 +72,6 @@ from app.modules.proxy.account_cache import (
     propagate_account_routing_change,
 )
 from app.modules.rate_limit_reset_credits.store import get_rate_limit_reset_credits_store
-from app.modules.usage.additional_quota_keys import (
-    get_additional_display_label_for_quota_key,
-    get_additional_quota_routing_policy,
-)
 from app.modules.usage.repository import AdditionalUsageRepository, UsageRepository
 from app.modules.usage.updater import AdditionalUsageRepositoryPort, UsageUpdater
 
@@ -180,6 +175,7 @@ class AccountsService:
         if additional_usage_repo:
             additional_quota_routing_overrides = await self._repo.additional_quota_routing_policy_overrides()
             quota_keys = await additional_usage_repo.list_quota_keys(account_ids=visible_account_ids)
+            now = utcnow().replace(tzinfo=timezone.utc).timestamp()
             for quota_key in quota_keys:
                 primary_entries = await additional_usage_repo.latest_by_account(
                     quota_key,
@@ -192,38 +188,15 @@ class AccountsService:
                     account_ids=visible_account_ids,
                 )
                 for account_id in (set(primary_entries) | set(secondary_entries)) & account_id_set:
-                    primary_entry = primary_entries.get(account_id)
-                    secondary_entry = secondary_entries.get(account_id)
-                    reference_entry = primary_entry or secondary_entry
-                    if reference_entry is None:
-                        continue
-                    additional_quotas_by_account.setdefault(account_id, []).append(
-                        AccountAdditionalQuota(
-                            quota_key=quota_key,
-                            limit_name=reference_entry.limit_name,
-                            metered_feature=reference_entry.metered_feature,
-                            display_label=get_additional_display_label_for_quota_key(quota_key)
-                            or reference_entry.limit_name,
-                            routing_policy=get_additional_quota_routing_policy(
-                                quota_key,
-                                overrides=additional_quota_routing_overrides,
-                            ),
-                            primary_window=AccountAdditionalWindow(
-                                used_percent=primary_entry.used_percent,
-                                reset_at=primary_entry.reset_at,
-                                window_minutes=primary_entry.window_minutes,
-                            )
-                            if primary_entry is not None
-                            else None,
-                            secondary_window=AccountAdditionalWindow(
-                                used_percent=secondary_entry.used_percent,
-                                reset_at=secondary_entry.reset_at,
-                                window_minutes=secondary_entry.window_minutes,
-                            )
-                            if secondary_entry is not None
-                            else None,
-                        )
+                    quota = build_additional_quota(
+                        quota_key,
+                        primary_entries.get(account_id),
+                        secondary_entries.get(account_id),
+                        overrides=additional_quota_routing_overrides,
+                        now=now,
                     )
+                    if quota is not None:
+                        additional_quotas_by_account.setdefault(account_id, []).append(quota)
         for account_quota_list in additional_quotas_by_account.values():
             account_quota_list.sort(key=lambda quota: quota.display_label or quota.quota_key or quota.limit_name)
 

@@ -11,6 +11,7 @@ from app.modules.usage.additional_quota_keys import (
     canonicalize_additional_quota_key,
     get_additional_quota_definition,
 )
+from app.modules.usage.additional_windows import additional_window_is_current
 
 _ADDITIONAL_QUOTA_EXEMPT_PLAN_TYPES = frozenset({"free", "plus", "edu"})
 
@@ -218,9 +219,13 @@ def _additional_quota_eligibility(
 
     if latest_primary_entry is None and latest_secondary_entry is None:
         return "data_unavailable"
-    if latest_primary_entry is not None and primary_entry is None:
+    if latest_primary_entry is not None and (
+        primary_entry is None or not additional_window_is_current(primary_entry, now)
+    ):
         return "data_unavailable"
-    if latest_secondary_entry is not None and secondary_entry is None:
+    if latest_secondary_entry is not None and (
+        secondary_entry is None or not additional_window_is_current(secondary_entry, now)
+    ):
         return "data_unavailable"
 
     if primary_entry is not None and _additional_usage_is_exhausted(primary_entry, now=now):
