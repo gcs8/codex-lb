@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from typing import Collection, Iterable, Literal
 
 from app.core.balancer.types import FailureClass, UpstreamError
-from app.core.usage import PLAN_CAPACITY_CREDITS_SECONDARY
+from app.core.usage import (
+    DEFAULT_WINDOW_MINUTES_PRIMARY,
+    DEFAULT_WINDOW_MINUTES_SECONDARY,
+    PLAN_CAPACITY_CREDITS_SECONDARY,
+)
 from app.core.utils.retry import backoff_seconds, parse_retry_after
 from app.db.models import AccountStatus
 
@@ -152,6 +156,7 @@ class AccountState:
     # neutral. The balancer derives it from the account's recent upstream
     # error rate. Deterministic strategies ignore it.
     selection_weight_multiplier: float = 1.0
+    secondary_window_minutes: int = DEFAULT_WINDOW_MINUTES_SECONDARY
 
 
 @dataclass
@@ -420,15 +425,42 @@ def _filter_opportunistic_candidates(
     return [], "no expendable account has emergency foreground reserve"
 
 
-def _reset_preference_bucket(state: AccountState, current: float, window: ResetPreferenceWindow) -> int:
-    if window == "primary":
-        reset_at = state.primary_reset_at
-        if reset_at is None:
-            reset_at = state.priority_reset_at if state.priority_reset_at is not None else state.secondary_reset_at
+def _preferred_reset(state: AccountState, window: ResetPreferenceWindow) -> tuple[ResetPreferenceWindow, int | None]:
+    secondary = state.priority_reset_at if state.priority_reset_at is not None else state.secondary_reset_at
+    if window == "primary" and state.primary_reset_at is not None:
+        return "primary", state.primary_reset_at
+    if secondary is not None:
+        return "secondary", secondary
+    if state.primary_reset_at is not None:
+        return "primary", state.primary_reset_at
+    return window, None
+
+
+def _capacity_reset_factor(state: AccountState, current: float, window: ResetPreferenceWindow) -> float:
+    source, reset_at = _preferred_reset(state, window)
+    if source == "primary":
+        floor = SECONDS_PER_HOUR
+        duration = (state.primary_window_minutes or DEFAULT_WINDOW_MINUTES_PRIMARY) * 60
     else:
-        reset_at = state.priority_reset_at if state.priority_reset_at is not None else state.secondary_reset_at
-        if reset_at is None:
-            reset_at = state.primary_reset_at
+        floor = SECONDS_PER_DAY
+        duration = state.secondary_window_minutes * 60
+        used = state.priority_secondary_used_percent
+        if used is None and not state.limit_scoped_usage:
+            used = state.secondary_used_percent
+        # A fresh unused weekly window slides forward until the first request.
+        if (
+            used == 0
+            and duration == SECONDS_PER_WEEK
+            and reset_at is not None
+            and abs(reset_at - current - duration) <= SECONDS_PER_HOUR
+        ):
+            return 1.0
+    remaining = duration if reset_at is None else reset_at - current
+    return floor / max(remaining, floor)
+
+
+def _reset_preference_bucket(state: AccountState, current: float, window: ResetPreferenceWindow) -> int:
+    _, reset_at = _preferred_reset(state, window)
     if reset_at is None:
         return UNKNOWN_RESET_BUCKET_DAYS * SECONDS_PER_DAY
     remaining_seconds = max(0, int(reset_at - current))
@@ -542,7 +574,7 @@ def select_account(
         primary_first_usage_weighted: Whether usage-weighted routing should
             rank by primary-window pressure before secondary-window pressure.
         routing_costs: Optional request-scoped planner costs. Lower cost wins
-            after hard eligibility, health tier, and reset-bucket filtering.
+            within the strategy's eligible pool.
         selection_seed: Optional seed making the pick stable for a given
             seed value instead of load-proportional. Applied to the pool the
             configured strategy has already narrowed to, so it decides only
@@ -563,6 +595,7 @@ def select_account(
     """
     current = now or time.time()
     available: list[AccountState] = []
+    capacity_scores: dict[str, float] = {}
     in_error_backoff: list[AccountState] = []
     all_states = list(states)
     usage_exhaustion_state_list = list(usage_exhaustion_states) if usage_exhaustion_states is not None else all_states
@@ -603,6 +636,20 @@ def select_account(
             state.error_count = 0
         if state.cooldown_until and current < state.cooldown_until:
             continue
+        if routing_strategy == "capacity_weighted":
+            # The proxy substitutes the requested meters before setting
+            # state.ignore_standard_quota. Legacy bypass callers supply the
+            # requested meters separately via the priority fields.
+            credits = _remaining_secondary_credits(
+                state,
+                ignore_standard_usage=bypass_standard_quota and not state.ignore_standard_quota,
+                # A short-window sample alone cannot exhaust an unknown
+                # weekly balance. Additional limits can be primary-only.
+                primary_usage_fallback=state.limit_scoped_usage or state.ignore_standard_quota,
+            )
+            if prefer_earlier_reset and credits > 0.0:
+                credits *= _capacity_reset_factor(state, current, prefer_earlier_reset_window)
+            capacity_scores[state.account_id] = credits * _selection_weight_multiplier(state)
         if state.error_count >= ERROR_BACKOFF_THRESHOLD:
             backoff = min(300, 30 * (2 ** (state.error_count - ERROR_BACKOFF_THRESHOLD)))
             if state.last_error_at and current - state.last_error_at < backoff:
@@ -811,16 +858,18 @@ def select_account(
             else min(effective_pool, key=_round_robin_sort_key)
         )
     elif routing_strategy == "capacity_weighted":
-        candidate_pool = (
-            _prefer_earlier_reset_candidates(effective_pool, current, prefer_earlier_reset_window)
-            if effective_prefer_earlier_reset
-            else effective_pool
-        )
+        positive_pool = [state for state in effective_pool if capacity_scores[state.account_id] > 0.0]
+        candidate_pool = _lowest_planner_cost_candidates(positive_pool or effective_pool, routing_costs)
         if deterministic_probe:
-            selected = min(candidate_pool, key=lambda state: _capacity_probe_sort_key_with_cost(state, routing_costs))
+            selected = min(
+                candidate_pool, key=lambda state: (-capacity_scores[state.account_id], *_usage_sort_key(state))
+            )
         else:
-            candidate_pool = _lowest_planner_cost_candidates(candidate_pool, routing_costs)
-            selected = _select_capacity_weighted(candidate_pool, selection_seed=selection_seed)
+            selected = _select_capacity_weighted(
+                candidate_pool,
+                scores=capacity_scores,
+                selection_seed=selection_seed,
+            )
     elif routing_strategy == "relative_availability":
         candidate_pool = _lowest_planner_cost_candidates(effective_pool, routing_costs)
         selected = _select_relative_availability(
@@ -895,7 +944,9 @@ def _oldest_due_probing_account(
     )
 
 
-def _remaining_secondary_credits(state: AccountState) -> float:
+def _remaining_secondary_credits(
+    state: AccountState, *, ignore_standard_usage: bool = False, primary_usage_fallback: bool = True
+) -> float:
     """Return remaining absolute credits for the secondary (7-day) window."""
     capacity = (
         state.priority_capacity_credits if state.priority_capacity_credits is not None else state.capacity_credits
@@ -904,8 +955,12 @@ def _remaining_secondary_credits(state: AccountState) -> float:
         capacity = _fallback_secondary_capacity_credits(state.plan_type)
     elif capacity <= 0:
         return 0.0
-    primary_used = _priority_primary_used(state)
-    used_pct = _priority_secondary_used(state, primary_used)
+    if ignore_standard_usage:
+        used_pct = state.priority_secondary_used_percent
+        if used_pct is None:
+            used_pct = state.priority_used_percent or 0.0
+    else:
+        used_pct = _priority_secondary_used(state, None if primary_usage_fallback else 0.0)
     return max(0.0, capacity * (1.0 - min(used_pct, 100.0) / 100.0))
 
 
@@ -1282,21 +1337,6 @@ def _reset_drain_sort_key(state: AccountState, current: float) -> tuple[int, flo
     )
 
 
-def _capacity_probe_sort_key_with_cost(
-    state: AccountState,
-    routing_costs: RoutingCostsByAccount | None,
-) -> tuple[float, float, float, float, float, str]:
-    secondary_used, primary_used, last_selected, account_id = _usage_sort_key(state)
-    return (
-        _planner_cost(state, routing_costs),
-        -_remaining_secondary_credits(state),
-        secondary_used,
-        primary_used,
-        last_selected,
-        account_id,
-    )
-
-
 def _lowest_planner_cost_candidates(
     available: list[AccountState],
     routing_costs: RoutingCostsByAccount | None,
@@ -1310,29 +1350,27 @@ def _lowest_planner_cost_candidates(
 def _select_capacity_weighted(
     available: list[AccountState],
     *,
+    scores: dict[str, float] | None = None,
     selection_seed: str | None = None,
 ) -> AccountState:
     """Select an account with probability proportional to remaining secondary credits."""
-    weights = [_remaining_secondary_credits(s) * _selection_weight_multiplier(s) for s in available]
+    weights = [
+        (
+            scores[state.account_id]
+            if scores is not None
+            else _remaining_secondary_credits(state) * _selection_weight_multiplier(state)
+        )
+        for state in available
+    ]
     total = sum(weights)
     if total <= 0.0:
-        # All accounts exhausted — fall back to deterministic usage-weighted
         if selection_seed is not None:
             return _seeded_least_used(available, selection_seed)
         return min(available, key=_usage_sort_key)
     if selection_seed is not None:
         # A zero-weight account is one the draw could never have returned while
-        # a positive-weight sibling existed -- an account whose effective
-        # secondary credits are spent. The seed must not readmit it.
-        #
-        # The *magnitudes* are deliberately dropped here, and only here. They
-        # are live: a usage refresh, an elapsed reset, or an error-rate update
-        # moves them without anything about eligibility changing, so a pick
-        # weighted by them puts every seeded thread one refresh away from
-        # flipping -- which is the fan-out this seed exists to prevent. Ordinary
-        # (unseeded) traffic keeps the full weighted draw, so the pool-level
-        # capacity balance is unchanged; a retained thread simply lands
-        # uniformly among the accounts that draw had already accepted.
+        # a positive-weight sibling existed. Drop magnitudes so live usage or
+        # reset refreshes do not rotate a retained conversation.
         return _seeded_account(
             [state for state, weight in zip(available, weights, strict=True) if weight > 0.0],
             selection_seed,

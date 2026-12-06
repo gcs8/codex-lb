@@ -921,18 +921,10 @@ async def test_a_retained_ttl_mapping_is_kept_fresh_rather_than_left_to_expire()
 
 
 _SEEDED_STRATEGIES = ("capacity_weighted", "relative_availability", "usage_weighted", "round_robin")
-# The subset whose own ordering puts the reset bucket first.
-_RESET_PREFERRING_STRATEGIES = ("capacity_weighted", "usage_weighted")
 
 
 def test_a_seeded_pick_honors_the_strategy_s_own_narrowing() -> None:
-    """The seed replaces the draw, not the strategy.
-
-    Every weighted strategy narrows before it draws -- to the lowest planner
-    cost, and under ``prefer_earlier_reset`` to the soonest reset bucket. A seed
-    spent before those filters would hold a thread on an account the strategy
-    had already ruled out, for as long as the isolation lasts.
-    """
+    """All seeded strategies honor planner cost. Usage-weighted also filters by reset bucket."""
 
     now = 2_000_000_000.0
     costs = {"cheap": RoutingCost(total=1.0), "expensive": RoutingCost(total=99.0)}
@@ -950,10 +942,7 @@ def test_a_seeded_pick_honors_the_strategy_s_own_narrowing() -> None:
             assert by_cost.account is not None
             assert by_cost.account.account_id == "cheap", f"{strategy} took the higher planner cost"
 
-            if strategy not in _RESET_PREFERRING_STRATEGIES:
-                # ``round_robin`` orders by cost and recency and
-                # ``relative_availability`` by availability; neither consults
-                # the reset bucket, seeded or not.
+            if strategy != "usage_weighted":
                 continue
             soon, later = _state("soon"), _state("later")
             soon.secondary_reset_at = int(now + 3600.0)

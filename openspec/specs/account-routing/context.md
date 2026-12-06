@@ -6,6 +6,16 @@ The normative routing contract is in [spec.md](spec.md). This context explains
 why transient health is replica-local and how drained accounts return to normal
 routing without becoming permanently invisible behind healthier accounts.
 
+## Early reset in capacity-weighted routing
+
+A running window with 600 credits left and two days to use them has twice the draw weight of a window with 600 credits and four days left. Weekly resets within the next day share a one-day divisor so the final minutes cannot consume the entire pool. Short-window reset comparisons use a one-hour floor.
+
+Before a weekly window starts, upstream can report zero usage and a deadline that advances with each poll. Within an hour of the full seven days, that account gets its full capacity weight against a window resetting today (a freshly started window that is still at zero usage during its first hour shares that neutral factor until usage rises or an hour elapses). Unknown usage provides no evidence of an unstarted window. When the chosen deadline is missing, routing uses the other window if available, then the nominal duration of the preferred window.
+
+A short-window sample alone cannot establish a zero weekly balance. A separately metered request can use its own primary-only limit as its capacity evidence.
+
+Planner costs still select the lowest-cost eligible group. Sticky substitutes choose stably among that group's positive-weight candidates so a usage refresh alone cannot move a conversation.
+
 ## Reauthentication warning state
 
 `reauth_required` means refresh-token exchange needs operator repair; it does not

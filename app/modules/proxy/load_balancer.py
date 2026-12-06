@@ -2594,8 +2594,10 @@ def _state_from_account(
     ) * tunables.inflight_penalty_pct
     leased_token_pressure_pct = 0.0
     long_window_key = "secondary"
+    default_long_minutes = usage_core.DEFAULT_WINDOW_MINUTES_SECONDARY
     if effective_secondary_entry is not None and effective_secondary_entry.window == "monthly":
         long_window_key = "monthly"
+        default_long_minutes = usage_core.DEFAULT_WINDOW_MINUTES_MONTHLY
     capacity_credits = usage_core.capacity_for_account(account, long_window_key) or 0.0
     if capacity_credits > 0.0 and runtime.leased_tokens > 0:
         leased_token_pressure_pct = runtime.leased_tokens * tunables.lease_token_weight / capacity_credits * 100.0
@@ -2613,6 +2615,11 @@ def _state_from_account(
         primary_window_minutes=primary_window_minutes,
         blocked_at=next_blocked_at,
         cooldown_until=runtime.cooldown_until,
+        secondary_window_minutes=(
+            (effective_secondary_entry.window_minutes or default_long_minutes)
+            if effective_secondary_entry
+            else default_long_minutes
+        ),
         secondary_used_percent=effective_secondary_used_percent,
         secondary_reset_at=secondary_reset,
         last_error_at=runtime.last_error_at,
