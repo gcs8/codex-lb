@@ -72,10 +72,10 @@ const mockedUseAccounts = useAccounts as unknown as ReturnType<typeof vi.fn>;
 const { useUpstreamProxyAdmin } = await import("@/features/settings/hooks/use-settings");
 const mockedUseUpstreamProxyAdmin = useUpstreamProxyAdmin as unknown as ReturnType<typeof vi.fn>;
 
-function mockAccountsQuery(accounts: AccountSummary[]) {
+function mockAccountsQuery(accounts: AccountSummary[], importMutation = idleMutation()) {
   mockedUseAccounts.mockReturnValue({
     accountsQuery: { data: accounts, error: null, refetch: vi.fn() },
-    importMutation: idleMutation(),
+    importMutation,
     pauseMutation: idleMutation(),
     resumeMutation: idleMutation(),
     probeMutation: idleMutation(),
@@ -212,6 +212,56 @@ describe("AccountsPage", () => {
 
     expect(mockedUseUpstreamProxyAdmin).toHaveBeenCalledWith({ enabled: true });
     expect(screen.getByRole("button", { name: "Need help?" })).toBeInTheDocument();
+  });
+
+  it("stops a batch when the session loses account write permission", async () => {
+    const user = userEvent.setup();
+    const importMutation = idleMutation();
+    mockAccountsQuery([account({})], importMutation);
+    importMutation.mutateAsync.mockImplementationOnce(async () => {
+      useAuthStore.setState({ role: "guest", permissions: ["read"], canWrite: false });
+    });
+    render(<MemoryRouter><AccountsPage /></MemoryRouter>);
+
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: /Import.*auth.json/i }));
+    const files = ["first.json", "second.json"].map((name) =>
+      new File(["{}"], name, { type: "application/json" }),
+    );
+    await user.upload(await screen.findByLabelText("auth.json files"), files);
+    await user.click(screen.getByRole("button", { name: "Import" }));
+
+    expect(importMutation.mutateAsync.mock.calls).toEqual([[files[0]]]);
+    expect(screen.getByRole("button", { name: "Add account" })).toBeDisabled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("retries from the failed file after a partially successful auth import", async () => {
+    const user = userEvent.setup();
+    const importMutation = idleMutation();
+    importMutation.mutateAsync
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Invalid auth file"))
+      .mockResolvedValue(undefined);
+    mockAccountsQuery([account({})], importMutation);
+    render(<MemoryRouter><AccountsPage /></MemoryRouter>);
+
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getByRole("button", { name: /Import.*auth.json/i }));
+    const files = ["first.json", "second.json", "third.json"].map((name) =>
+      new File(["{}"], name, { type: "application/json" }),
+    );
+    await user.upload(await screen.findByLabelText("auth.json files"), files);
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Import" }));
+
+    expect(importMutation.mutateAsync.mock.calls).toEqual([[files[0]], [files[1]]]);
+    expect(dialog.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+      ["second.json", "third.json"],
+    );
+    await user.click(dialog.getByRole("button", { name: "Import" }));
+    expect(importMutation.mutateAsync.mock.calls).toEqual([[files[0]], [files[1]], [files[1]], [files[2]]]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("defaults the selected account to the first account after display sorting", () => {

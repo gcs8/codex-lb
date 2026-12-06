@@ -120,6 +120,19 @@ export type AccountAuthStatus = {
   idToken?: TokenState | null;
 };
 
+export function accountPlanName(plan: string): string {
+  switch (plan.toLowerCase()) {
+    case "prolite":
+    case "pro lite":
+      return "Pro Lite";
+    case "promax":
+    case "pro max":
+      return "Pro Max";
+    default:
+      return plan;
+  }
+}
+
 export function formatSlug(value: string): string {
   if (!value) return "";
   const words = value.split("_");

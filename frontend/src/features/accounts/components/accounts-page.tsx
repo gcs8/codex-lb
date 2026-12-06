@@ -20,6 +20,7 @@ import {
   useAccountUsageResetCredits,
 } from "@/features/accounts/hooks/use-accounts";
 import {
+  ACCOUNT_SORT_OPTIONS,
   DEFAULT_ACCOUNT_SORT_MODE,
   sortAccountsForDisplay,
   type AccountSortMode,
@@ -37,10 +38,29 @@ const OauthDialog = lazy(() =>
   })),
 );
 
+const ACCOUNT_SORT_STORAGE_KEY = "codex-lb-account-sort";
+
+function readAccountSortMode(): AccountSortMode {
+  try {
+    const savedMode = localStorage.getItem(ACCOUNT_SORT_STORAGE_KEY);
+    return ACCOUNT_SORT_OPTIONS.find((option) => option.value === savedMode)?.value ?? DEFAULT_ACCOUNT_SORT_MODE;
+  } catch {
+    return DEFAULT_ACCOUNT_SORT_MODE;
+  }
+}
+
 export function AccountsPage() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(DEFAULT_ACCOUNT_SORT_MODE);
+  const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(readAccountSortMode);
+  const changeAccountSortMode = (mode: AccountSortMode) => {
+    setAccountSortMode(mode);
+    try {
+      localStorage.setItem(ACCOUNT_SORT_STORAGE_KEY, mode);
+    } catch {
+      // Sorting still works when browser storage is unavailable.
+    }
+  };
   const [oauthAccountId, setOauthAccountId] = useState<string | null>(null);
   const {
     accountsQuery,
@@ -212,7 +232,7 @@ export function AccountsPage() {
                 selectedAccountId={resolvedSelectedAccountId}
                 onSelect={handleSelectAccount}
                 sortMode={accountSortMode}
-                onSortModeChange={setAccountSortMode}
+                onSortModeChange={changeAccountSortMode}
                 showResetCreditBadges={showResetCreditBadges}
                 onOpenImport={() => importDialog.show()}
                 onOpenOauth={() => {
@@ -286,15 +306,20 @@ export function AccountsPage() {
         </div>
       )}
 
-      <ImportDialog
-        open={importDialog.open}
-        busy={importMutation.isPending}
-        error={getErrorMessageOrNull(importMutation.error)}
-        onOpenChange={importDialog.onOpenChange}
-        onImport={async (file) => {
-          await importMutation.mutateAsync(file);
-        }}
-      />
+      {canWrite && importDialog.open && (
+        <ImportDialog
+          open
+          busy={importMutation.isPending}
+          error={getErrorMessageOrNull(importMutation.error)}
+          onOpenChange={importDialog.onOpenChange}
+          onImport={async (file) => {
+            if (!useAuthStore.getState().can("accounts:write")) {
+              throw new Error(t("accounts.toasts.importFailed"));
+            }
+            await importMutation.mutateAsync(file);
+          }}
+        />
+      )}
 
       <Suspense fallback={null}>
         <OauthDialog

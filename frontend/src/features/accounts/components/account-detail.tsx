@@ -24,7 +24,7 @@ import type {
   UpstreamProxyEndpointTestResponse,
 } from "@/features/settings/schemas";
 import { formatCompactAccountId } from "@/utils/account-identifiers";
-import { formatSlug } from "@/utils/formatters";
+import { accountPlanName, formatSlug } from "@/utils/formatters";
 
 export type AccountDetailProps = {
   account: AccountSummary | null;
@@ -153,7 +153,7 @@ export function AccountDetail({
           </p>
         ) : null}
         <p className="mt-0.5 text-xs text-muted-foreground">
-          {workspaceLabel} | {formatSlug(account.planType)}{seatLabel}
+          {workspaceLabel} | {formatSlug(accountPlanName(account.planType))}{seatLabel}
         </p>
       </div>
 
