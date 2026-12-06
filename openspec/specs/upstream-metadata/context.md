@@ -45,6 +45,8 @@ PR #2504 separately introduces cache-write accounting. This change does not
 duplicate its storage, migration, prices or writer plumbing. PR #2544 is a
 metadata refresh, not an alternative Ultrafast implementation.
 
+GPT-6.2 Astra and Sol have separate Ultrafast prices. The bundled fallback uses the promotional rates published through February 28, 2027 (Pacific time). OpenAI lists double those rates starting March 1. Refresh offline fallback data for that transition. Live catalog prices take precedence when available. [OpenAI pricing](https://developers.openai.com/api/docs/pricing)
+
 ## Source-unit precision
 
 LiteLLM publishes per-token prices that need conversion to per-million rates.

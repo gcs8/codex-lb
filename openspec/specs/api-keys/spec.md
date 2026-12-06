@@ -1562,6 +1562,22 @@ API-key usage, request-log, reservation, and aggregate costs MUST use the bundle
 - **WHEN** `gpt-6.2-astra-2026-11-21` is requested with `fast`, 272,001 input tokens including 100,000 cached tokens, and 100,000 output tokens
 - **THEN** its token cost is `$17.664032`
 
+### Requirement: GPT-6.2 Ultrafast fallback pricing
+
+When the effective response tier is Ultrafast and the bundled fallback applies, request costs and API-key settlement MUST use the GPT-6.2 rates in the following table. The table lists the promotion through February 28, 2027 (Pacific time), in USD per million tokens in input / cached input / output order.
+
+| Model | Up to 272,000 input tokens | Above 272,000 input tokens |
+| --- | --- | --- |
+| `gpt-6.2-astra` | 24 / 1.20 / 120 | 48 / 2.40 / 180 |
+| `gpt-6.2-sol` | 6 / 0.30 / 30 | 12 / 0.60 / 45 |
+
+#### Scenario: Offline Sol settlement at the context boundary
+
+- **GIVEN** bundled pricing and a confirmed GPT-6.2 Sol Ultrafast response
+- **WHEN** usage is 272,000 input tokens, including 100,000 cached, and 100,000 output tokens
+- **THEN** the API-key limit settles at 4,062,000 microdollars
+- **AND** one additional uncached input token changes the settlement to 6,624,012 microdollars
+
 ### Requirement: API key last-used tracking is write-behind and coalesced
 
 The system SHALL track `api_keys.last_used_at` through a process-local write-behind coalescer instead of writing the column inside each reservation-settlement transaction. Settlement paths MUST record the key's used-at timestamp in memory (keyed by API key id, keeping the per-key maximum), and a replica-local periodic flusher (constant 30-second interval, not leader-gated) MUST fold all pending touches into the database in a single transaction per flush. Every flushed write MUST apply monotonic greatest-wins semantics — the stored `last_used_at` is only advanced, never regressed, even when multiple replicas flush out of order (`GREATEST(coalesce(last_used_at, epoch), :new)` semantics; the dialect-portable guarded UPDATE `WHERE last_used_at IS NULL OR last_used_at < :new` is an acceptable implementation on both PostgreSQL and SQLite). Graceful shutdown MUST flush every recorded touch: the flusher's stop sequence MUST switch the coalescer to shutdown write-through mode before performing the final flush, so a touch recorded after (or concurrently with) the final flush — for example by a settlement task that outlived the shutdown drain of persistence tasks — is flushed immediately by the recording path itself instead of being parked in a pending map that no longer has a flusher. Shutdown-path flushes (the final flush and write-through flushes after it) MUST retry transient failures a bounded number of times (3 attempts with a short constant backoff); if every attempt fails, the pending touches (API key ids and their timestamps) MUST be logged at WARNING so operators can reconstruct the lost values, and the failure MUST NOT propagate to the caller. On process crash, losing at most one flush interval (~30 seconds) of `last_used_at` freshness is accepted: the column's only consumer is the dashboard API response field (`lastUsedAt`), which no routing, ordering, or enforcement logic reads, so observed staleness of up to the flush interval is a display-only effect. A failed periodic flush MUST retain the pending touches for a later flush rather than dropping them.
