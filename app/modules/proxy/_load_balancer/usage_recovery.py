@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from app.core.usage import capacity_for_plan
+from app.core.usage import capacity_for_plan, primary_window_inapplicable
 from app.core.usage.refresh_policy import usage_freshness_horizon_seconds
 from app.db.models import Account, AdditionalUsageHistory, UsageHistory
 
@@ -28,7 +28,7 @@ def _rate_limited_freshness_entry(
         and capacity_for_plan(account.plan_type, "monthly") is None
     ):
         long_window_entry = None
-    if capacity_for_plan(account.plan_type, "primary") == 0.0:
+    if primary_window_inapplicable(account.plan_type, primary_entry.window_minutes if primary_entry else None):
         # A synthetic primary row is not an applicable quota window for these
         # plans, so it cannot prove that the usable long window refreshed after
         # the block.

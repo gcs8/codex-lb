@@ -1262,7 +1262,6 @@ When upstream answers a stream dispatch for a selected account with HTTP 429 who
 - **THEN** the burst cooldown for account A is engaged immediately, before the replacement dispatch or backoff wait
 - **AND** the deferred transient penalty, written after settlement, does not extend the cooldown deadline
 
-
 ### Requirement: Additional quota evidence expires within its window
 
 Routing SHALL require additional quota evidence to satisfy both polling freshness and the lifetime of its reported window (seven days if unknown). A stale window MUST NOT grant quota-gated admission or a routing policy override.
@@ -1270,3 +1269,18 @@ Routing SHALL require additional quota evidence to satisfy both polling freshnes
 #### Scenario: A short window expires before the polling freshness cutoff
 - **WHEN** a gated account's only quota sample predates its one-minute window but satisfies polling freshness
 - **THEN** the sample cannot admit the account or grant burn-first priority
+
+### Requirement: Pro Max and Ultrafast subscription eligibility
+
+The proxy MUST preserve the stored `promax` plan and treat it as eligible for Pro-gated models. For Ultrafast it MUST select only a model-eligible Pro Max account until per-account discovery is authoritative. With authoritative discovery it MUST select only an account advertising Ultrafast for that model, including on connection reuse. A pool without an eligible subscription account MUST refuse the request before upstream dispatch.
+
+#### Scenario: An undiscovered account joins an authoritative pool
+
+- **GIVEN** one account advertises Ultrafast and another account with the same plan has no catalog
+- **WHEN** an Ultrafast request is scoped to the undiscovered account
+- **THEN** selection fails with `no_plan_support_for_model`
+
+#### Scenario: Bootstrap without Pro Max
+
+- **WHEN** an Ultrafast request arrives before discovery and only Plus, Pro Lite or Pro accounts are available
+- **THEN** HTTP ingress returns 503 and does not dispatch the request

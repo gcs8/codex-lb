@@ -723,23 +723,16 @@ async def test_dashboard_overview_derives_quota_status_from_current_weekly_usage
 
 
 @pytest.mark.asyncio
-async def test_dashboard_overview_counts_prolite_capacity(async_client, db_setup):
+async def test_dashboard_overview_counts_weekly_only_promax_capacity(async_client, db_setup):
     now = utcnow().replace(microsecond=0)
 
     async with SessionLocal() as session:
         accounts_repo = AccountsRepository(session)
         usage_repo = UsageRepository(session)
 
-        await accounts_repo.upsert(_make_account("acc_prolite", "prolite@example.com", plan_type="prolite"))
+        await accounts_repo.upsert(_make_account("acc_promax", "promax@example.com", plan_type="promax"))
         await usage_repo.add_entry(
-            "acc_prolite",
-            0.0,
-            window="primary",
-            window_minutes=300,
-            recorded_at=now - timedelta(minutes=2),
-        )
-        await usage_repo.add_entry(
-            "acc_prolite",
+            "acc_promax",
             0.0,
             window="secondary",
             window_minutes=10080,
@@ -751,15 +744,16 @@ async def test_dashboard_overview_counts_prolite_capacity(async_client, db_setup
     payload = response.json()
     account = payload["accounts"][0]
 
-    assert account["planType"] == "prolite"
-    assert account["capacityCreditsPrimary"] == pytest.approx(1125.0)
-    assert account["remainingCreditsPrimary"] == pytest.approx(1125.0)
-    assert account["capacityCreditsSecondary"] == pytest.approx(_weekly("prolite"))
-    assert account["remainingCreditsSecondary"] == pytest.approx(_weekly("prolite"))
-    assert payload["summary"]["primaryWindow"]["capacityCredits"] == pytest.approx(1125.0)
-    assert payload["summary"]["primaryWindow"]["remainingCredits"] == pytest.approx(1125.0)
-    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(_weekly("prolite"))
-    assert payload["summary"]["secondaryWindow"]["remainingCredits"] == pytest.approx(_weekly("prolite"))
+    assert account["planType"] == "promax"
+    assert account["capacityCreditsPrimary"] == 0.0
+    assert account["remainingCreditsPrimary"] is None
+    assert account["windowMinutesPrimary"] is None
+    assert account["capacityCreditsSecondary"] == pytest.approx(_weekly("promax"))
+    assert account["remainingCreditsSecondary"] == pytest.approx(_weekly("promax"))
+    assert payload["summary"]["primaryWindow"]["capacityCredits"] == 0.0
+    assert payload["summary"]["primaryWindow"]["remainingCredits"] == 0.0
+    assert payload["summary"]["secondaryWindow"]["capacityCredits"] == pytest.approx(_weekly("promax"))
+    assert payload["summary"]["secondaryWindow"]["remainingCredits"] == pytest.approx(_weekly("promax"))
 
 
 @pytest.mark.asyncio

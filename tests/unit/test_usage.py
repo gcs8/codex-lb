@@ -45,16 +45,16 @@ def test_normalize_usage_window_defaults():
 def test_capacity_for_plan():
     assert capacity_for_plan("plus", "5h") is not None
     assert capacity_for_plan("plus", "7d") is not None
-    assert capacity_for_plan("prolite", "5h") == pytest.approx(1125.0)
-    # Pro 100 monthly quota 37,800 (5x Plus 7,560) pro-rated to 7 days.
-    assert capacity_for_plan("prolite", "7d") == pytest.approx(37800.0 * 7 / 30)
-    assert capacity_for_plan("self_serve_business_prolite", "5h") == pytest.approx(1125.0)
-    assert capacity_for_plan("self_serve_business_prolite", "7d") == pytest.approx(37800.0 * 7 / 30)
+    assert capacity_for_plan("prolite", "5h") == 0.0
+    # Pro 100 monthly quota 75,600 (10x Plus 7,560) pro-rated to 7 days.
+    assert capacity_for_plan("prolite", "7d") == pytest.approx(75600.0 * 7 / 30)
+    assert capacity_for_plan("self_serve_business_prolite", "5h") == 0.0
+    assert capacity_for_plan("self_serve_business_prolite", "7d") == pytest.approx(75600.0 * 7 / 30)
     assert capacity_for_plan("unknown", "5h") is None
 
 
 def test_weekly_capacity_is_monthly_quota_prorated_to_seven_days():
-    """Published quotas are monthly (Plus 7,560; Pro 100 5x; Pro 200 10x). The 7-day
+    """Published quotas are monthly (Plus 7,560; Pro 100 10x; Pro 200 20x). The 7-day
     window must be that quota x 7/30, not the monthly figure itself (gcs8/codex-lb#7)."""
     from app.core.usage import (
         PLAN_QUOTA_CREDITS_PER_MONTH,
@@ -63,23 +63,25 @@ def test_weekly_capacity_is_monthly_quota_prorated_to_seven_days():
     )
 
     assert PLAN_QUOTA_CREDITS_PER_MONTH["plus"] == pytest.approx(7560.0)
-    assert PLAN_QUOTA_CREDITS_PER_MONTH["prolite"] == pytest.approx(37800.0)
-    assert PLAN_QUOTA_CREDITS_PER_MONTH["pro"] == pytest.approx(75600.0)
+    assert PLAN_QUOTA_CREDITS_PER_MONTH["prolite"] == pytest.approx(75600.0)
+    assert PLAN_QUOTA_CREDITS_PER_MONTH["pro"] == pytest.approx(151200.0)
     assert capacity_for_plan("plus", "7d") == pytest.approx(1764.0)
-    assert capacity_for_plan("prolite", "7d") == pytest.approx(8820.0)
-    assert capacity_for_plan("pro", "7d") == pytest.approx(17640.0)
-    # Pro is 2x Pro Lite and 10x Plus.
+    assert capacity_for_plan("prolite", "7d") == pytest.approx(17640.0)
+    assert capacity_for_plan("pro", "7d") == pytest.approx(35280.0)
+    # Pro is 2x Pro Lite and 20x Plus.
     pro, prolite, plus = (capacity_for_plan(plan, "7d") for plan in ("pro", "prolite", "plus"))
     assert pro is not None and prolite is not None and plus is not None
     assert pro == pytest.approx(2 * prolite)
-    assert pro == pytest.approx(10 * plus)
+    assert pro == pytest.approx(20 * plus)
+    assert capacity_for_plan("promax", "7d") == 50 * plus
+    assert capacity_for_plan("promax", "5h") == 0.0
     # Round trip used by the dashboard's monthly-equivalent display.
-    assert monthly_credits_from_weekly(weekly_credits_from_monthly(37800.0)) == pytest.approx(37800.0)
+    assert monthly_credits_from_weekly(weekly_credits_from_monthly(75600.0)) == pytest.approx(75600.0)
     # Free keeps its observed weekly-only value.
     assert capacity_for_plan("free", "7d") == pytest.approx(1134.0)
 
 
-def test_summarize_usage_window_includes_prolite_capacity():
+def test_historical_prolite_primary_row_has_no_estimated_credits():
     account = Account(
         id="acc_prolite",
         email="prolite@example.com",
@@ -100,9 +102,9 @@ def test_summarize_usage_window_includes_prolite_capacity():
 
     summary = summarize_usage_window([row], {account.id: account}, "primary")
 
-    assert summary.capacity_credits == pytest.approx(1125.0)
-    assert summary.used_credits == pytest.approx(281.25)
-    assert summary.used_percent == pytest.approx(25.0)
+    assert summary.capacity_credits == 0.0
+    assert summary.used_credits == 0.0
+    assert summary.used_percent is None
 
 
 def test_normalize_weekly_only_rows_prefers_newer_primary_over_stale_secondary():

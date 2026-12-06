@@ -227,7 +227,9 @@ def _account_to_summary(
         and long_quota_usage.used_percent is not None
         and float(long_quota_usage.used_percent) < 100.0
     )
-    if usage_core.capacity_for_plan(plan_type, "primary") == 0.0:
+    if usage_core.primary_window_inapplicable(
+        plan_type, effective_primary_usage.window_minutes if effective_primary_usage else None
+    ):
         primary_window_minutes = (
             effective_primary_usage.window_minutes
             if effective_primary_usage is not None

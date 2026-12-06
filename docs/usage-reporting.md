@@ -44,11 +44,12 @@ monthly figure: `monthly × 7 / 30`.
 | Plan claim | Default tier | Weekly credits | Monthly credits |
 | --- | --- | --- | --- |
 | `plus`, `business`, `team`, `edu` | 1× | 1,764 | 7,560 |
-| `prolite` (Pro 100, Business Premium) | 5× | 8,820 | 37,800 |
-| `pro`, `enterprise` (Pro 200) | 10× | 17,640 | 75,600 |
+| `prolite` (Pro 100, Business Premium) | 10× | 17,640 | 75,600 |
+| `enterprise` | 10× | 17,640 | 75,600 |
+| `pro` (Pro 200) | 20× | 35,280 | 151,200 |
+| `promax` (Pro 500) | 50× | 88,200 | 378,000 |
 
-The plan claim cannot tell every tier apart — a grandfathered Pro 200 (20×
-through October 29, 2026) and Pro 500 (25×) both report `pro`. Set the real tier
+Pro plans contribute zero estimated five-hour credits. To use a calibrated allowance, set the tier
 per account on **Accounts → Plan tier**, either as a multiple of the $20 plan or
 as a raw monthly credit allowance, optionally with an end date:
 

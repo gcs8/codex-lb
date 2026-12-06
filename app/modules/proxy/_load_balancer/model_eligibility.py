@@ -48,6 +48,8 @@ def _filter_accounts_for_model_with_catalog_evidence(
     service_tier: str | None = None,
     additional_quota_can_override_account_catalog: bool = False,
 ) -> _ModelAccountFilterResult:
+    # With authoritative Ultrafast evidence, a missing account catalog is a denial.
+    strict_tier = _effective_model_service_tier(service_tier) == "ultrafast"
     account_indexes_cover_selection = True
     get_snapshot = getattr(registry, "get_snapshot", None)
     if callable(get_snapshot):
@@ -69,11 +71,15 @@ def _filter_accounts_for_model_with_catalog_evidence(
     if effective_service_tier is not None:
         allowed_account_ids = (
             registry.account_ids_for_model_service_tier(model, effective_service_tier)
-            if account_indexes_cover_selection
+            if account_indexes_cover_selection or strict_tier
             else None
         )
         if allowed_account_ids is not None:
-            if additional_quota_can_override_account_catalog and general_model_account_ids is not None:
+            if (
+                not strict_tier
+                and additional_quota_can_override_account_catalog
+                and general_model_account_ids is not None
+            ):
                 allowed_plans = registry.plan_types_for_model_service_tier(model, effective_service_tier)
                 tier_filtered_accounts: list[Account] = []
                 for account in accounts:

@@ -57,6 +57,9 @@ _REASONING_EFFORT_WIRE_ALIASES: dict[str, str] = {"ultra": "max"}
 # Keep this deliberately narrow: only strip known Cursor-style suffix tokens
 # from known GPT base model slugs, and leave every other model untouched.
 _GPT5_ALIAS_BASE_MODELS: tuple[str, ...] = (
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
@@ -87,6 +90,7 @@ _MODEL_ALIAS_REASONING_RANK: dict[str, int] = {"minimal": 0, "low": 1, "medium":
 _MODEL_ALIAS_SERVICE_TIER_TOKENS: dict[str, str] = {
     "fast": "priority",
     "priority": "priority",
+    "ultrafast": "ultrafast",
 }
 _MODEL_ALIAS_IGNORED_TOKENS: frozenset[str] = frozenset({"reasoning", "thinking"})
 _MODEL_ALIAS_TOKENS: frozenset[str] = frozenset(
@@ -415,7 +419,11 @@ def apply_enforced_service_tier_model_fallback(
     wire payload agree on the same effective tier.
     """
     service_tier = payload.service_tier
-    if not service_tier_was_enforced or service_tier is None:
+    if (
+        not service_tier_was_enforced
+        or service_tier is None
+        or canonical_service_tier_value(service_tier) == "ultrafast"
+    ):
         return False
 
     model_registry = registry or get_model_registry()

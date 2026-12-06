@@ -555,7 +555,9 @@ class QuotaWarmupService:
             return False, f"account_status_{account.status.value}"
 
         latest = (await self._usage.latest_by_account()).get(account.id)
-        if _sample_blocks_short_window_planning(latest):
+        if usage_core.primary_window_inapplicable(
+            account.plan_type, latest.window_minutes if latest else None
+        ) or _sample_blocks_short_window_planning(latest):
             return False, "no_short_window"
         if await self._short_window_superseded(account, latest):
             return False, "no_short_window"

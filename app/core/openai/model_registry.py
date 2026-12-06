@@ -10,6 +10,7 @@ from pathlib import Path
 
 import anyio
 
+from app.core.plan_types import account_plan_matches_allowed
 from app.core.types import JsonValue
 
 logger = logging.getLogger(__name__)
@@ -122,6 +123,7 @@ _BOOTSTRAP_AVAILABLE_IN_PLANS = frozenset(
         "plus",
         "pro",
         "prolite",
+        "promax",
         "team",
         "business",
         "enterprise",
@@ -688,6 +690,13 @@ class ModelRegistry:
         if not normalized_slug or not normalized_service_tier:
             return self.plan_types_for_model(slug)
 
+        if normalized_service_tier == "ultrafast" and (
+            self._snapshot is None or not self._snapshot.account_catalogs_authoritative
+        ):
+            plans = self.plan_types_for_model(slug)
+            if self.is_suppressed_model(slug) or (plans and not account_plan_matches_allowed("promax", plans)):
+                return frozenset()
+            return frozenset({"promax"})
         if self._snapshot is None:
             return self.plan_types_for_model(slug)
         if not self._snapshot.account_catalogs_authoritative and self._snapshot.account_plans:

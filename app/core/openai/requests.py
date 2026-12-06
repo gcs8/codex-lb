@@ -2024,8 +2024,11 @@ def _normalize_service_tier_aliases(payload: MutableJsonObject) -> None:
 def _normalize_service_tier_alias_value(value: JsonValue) -> JsonValue:
     if not isinstance(value, str):
         return value
-    if value.strip().lower() == "fast":
+    lowered = value.strip().lower()
+    if lowered == "fast":
         return "priority"
+    if lowered == "ultrafast":
+        return "ultrafast"
     return value
 
 

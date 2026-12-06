@@ -188,3 +188,7 @@ short windows, or evaluated for a quota the plan does not have.
 Settlement is discarded if newer replica-local runtime activity arrives while
 that snapshot is loading, preventing an older probe success from clearing a
 later failure.
+
+### Ultrafast discovery
+
+Bootstrap admits a model-eligible Pro Max subscription. Live discovery can narrow or extend eligibility by account and model. For example, OpenAI lists GPT-6.2 Sol Ultrafast for Pro 200. That subscription becomes eligible when its own catalog advertises the tier. [OpenAI Pro plans](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-plans)

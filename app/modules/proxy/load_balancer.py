@@ -78,7 +78,7 @@ from app.modules.proxy._load_balancer.model_eligibility import (
     _additional_quota_eligibility,
     _additional_usage_is_exhausted,  # noqa: F401
     _catalog_omission_quota_admission,
-    _effective_model_service_tier,  # noqa: F401
+    _effective_model_service_tier,
     _gated_limit_name_for_model,
     _latest_additional_by_key,
     _ModelAccountFilterResult,
@@ -1247,7 +1247,8 @@ class LoadBalancer:
             pre_model_filter_accounts = accounts
             model_catalog_omitted_account_ids: frozenset[str] = frozenset()
             applied_service_tier: str | None = None
-            if model and _mapped_model_has_registry_entry(model):
+            strict_tier = _effective_model_service_tier(service_tier) == "ultrafast"
+            if model and (strict_tier or _mapped_model_has_registry_entry(model)):
                 continuity_owner_candidates = _filter_accounts_for_model(
                     scoped_accounts,
                     model,
@@ -1275,7 +1276,7 @@ class LoadBalancer:
                 # before PAUSED/DEACTIVATED/etc. can manufacture uniqueness.
                 continuity_owner_candidates = scoped_accounts
             if model and not accounts:
-                if not all_accounts:
+                if not all_accounts and not strict_tier:
                     selection_inputs = _SelectionInputs(
                         accounts=[],
                         latest_primary={},
@@ -1292,7 +1293,7 @@ class LoadBalancer:
                         _clone_selection_inputs(selection_inputs), key=cache_key, generation=load_generation
                     )
                     return selection_inputs
-                if not pre_model_filter_accounts:
+                if not pre_model_filter_accounts and not strict_tier:
                     selection_inputs = _SelectionInputs(
                         accounts=[],
                         latest_primary={},
@@ -1907,6 +1908,7 @@ class LoadBalancer:
             health_primary_used = _health_tier_primary_used(
                 plan_type=account.plan_type,
                 primary_used=normalized_usage.primary_used,
+                window_minutes=primary_entry.window_minutes if primary_entry else None,
             )
             routing_policy = _normalize_account_routing_policy(account.routing_policy)
         # C2-3 resilience toggles: one dashboard snapshot before the lock.
@@ -2361,7 +2363,11 @@ def _state_from_account(
     if secondary_used is not None and secondary_reset is not None and secondary_reset <= int(now):
         secondary_used = 0.0
         secondary_reset = None
-    quota_primary_used = _health_tier_primary_used(plan_type=account.plan_type, primary_used=primary_used)
+    quota_primary_used = _health_tier_primary_used(
+        plan_type=account.plan_type,
+        primary_used=primary_used,
+        window_minutes=primary_entry.window_minutes if primary_entry else None,
+    )
     quota_available = usage_windows_allow_recovery(
         quota_primary_used, secondary_used, credits_has, credits_unlimited, credits_balance
     )
@@ -2410,8 +2416,9 @@ def _state_from_account(
             if quota_available and _usage_entry_recorded_after_block(early_freshness_entry, effective_blocked_at):
                 rate_limited_cooldown_deadline = None
 
-    primary_capacity = usage_core.capacity_for_account(account, "primary")
-    if primary_capacity == 0.0 and (
+    if usage_core.primary_window_inapplicable(
+        account.plan_type, primary_entry.window_minutes if primary_entry else None
+    ) and (
         account.status != AccountStatus.RATE_LIMITED
         or (
             rate_limited_cooldown_deadline is None
@@ -2425,10 +2432,7 @@ def _state_from_account(
             )
         )
     ):
-        primary_used = _health_tier_primary_used(
-            plan_type=account.plan_type,
-            primary_used=primary_used,
-        )
+        primary_used = None
         primary_reset = None
         primary_window_minutes = None
         ignore_zero_capacity_primary_runtime_reset = account.status == AccountStatus.RATE_LIMITED
@@ -2679,8 +2683,9 @@ def _normalize_usage_inputs(
     # Weekly-only accounts may not emit a dedicated secondary row; treat the
     # weekly primary row as quota-window input for balancer decisions. When
     # both rows exist, prefer the newer weekly snapshot.
-    if primary_row is not None and usage_core.should_use_weekly_primary(primary_row, secondary_row):
-        effective_secondary_entry = primary_entry
+    if primary_row is not None and usage_core.is_weekly_window_minutes(primary_row.window_minutes):
+        if usage_core.should_use_weekly_primary(primary_row, secondary_row):
+            effective_secondary_entry = primary_entry
         primary_used = None
         primary_reset = None
         primary_window_minutes = None
@@ -2718,13 +2723,15 @@ def _normalize_usage_inputs(
     )
 
 
-def _health_tier_primary_used(*, plan_type: str | None, primary_used: float | None) -> float | None:
-    """Drop primary usage when the plan has no primary-window capacity."""
+def _health_tier_primary_used(
+    *, plan_type: str | None, primary_used: float | None, window_minutes: int | None
+) -> float | None:
+    """Exclude non-applicable primary usage from health and recovery decisions."""
     # Storage may retain a legacy/synthetic primary row for free accounts. The
     # health state machine must follow plan capacity, not the row's slot, or
     # both ordinary routing and Force Probe can drain an account on a quota it
     # does not have.
-    if usage_core.capacity_for_plan(plan_type, "primary") == 0.0:
+    if usage_core.primary_window_inapplicable(plan_type, window_minutes):
         return None
     return primary_used
 
@@ -2838,6 +2845,7 @@ def background_recovery_state_from_account(
             _health_tier_primary_used(
                 plan_type=account.plan_type,
                 primary_used=normalized_usage.primary_used,
+                window_minutes=primary_entry.window_minutes if primary_entry else None,
             ),
             normalized_usage.secondary_used,
             credits_has,

@@ -14,7 +14,7 @@ from app.core.plan_types import normalize_account_plan_type
 from app.core.resilience.toggles import resolve_resilience_toggles
 from app.core.scheduling.leader_election_handle import get_leader_election as _get_leader_election
 from app.core.scheduling.task_shutdown import stop_task_after_grace
-from app.core.usage import capacity_for_account, capacity_for_plan, default_window_minutes
+from app.core.usage import capacity_for_plan, default_window_minutes, primary_window_inapplicable
 from app.core.usage.refresh_policy import USAGE_REFRESH_INTERVAL_SECONDS
 from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountLimitWarmup, AccountStatus, UsageHistory
@@ -540,8 +540,7 @@ def _short_window_blocks_recovery(entry: UsageHistory | None, *, account: Accoun
         return False
     if _is_long_window_minutes(entry.window_minutes):
         return False
-    capacity = capacity_for_account(account, "primary")
-    if capacity is not None and capacity <= 0:
+    if primary_window_inapplicable(account.plan_type, entry.window_minutes):
         return False
     return entry.reset_at is None or entry.reset_at > now
 

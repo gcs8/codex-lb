@@ -744,27 +744,27 @@ async def test_account_quota_tier_override_round_trip(async_client):
     expires = (datetime.now(timezone.utc) + timedelta(days=14)).replace(microsecond=0)
     response = await async_client.put(
         "/api/accounts/acc_tier/quota-tier",
-        json={"quotaTierMultiplier": 20, "quotaTierMultiplierExpiresAt": expires.isoformat()},
+        json={"quotaTierMultiplier": 30, "quotaTierMultiplierExpiresAt": expires.isoformat()},
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["quotaTierMultiplier"] == 20
-    assert body["planQuotaTierMultiplier"] == 10
-    assert body["effectiveQuotaTierMultiplier"] == 20
+    assert body["quotaTierMultiplier"] == 30
+    assert body["planQuotaTierMultiplier"] == 20
+    assert body["effectiveQuotaTierMultiplier"] == 30
 
     accounts = (await async_client.get("/api/accounts")).json()["accounts"]
     account = next(item for item in accounts if item["accountId"] == "acc_tier")
-    assert account["effectiveQuotaTierMultiplier"] == 20
+    assert account["effectiveQuotaTierMultiplier"] == 30
     pro_weekly = capacity_for_plan("pro", "secondary")
     assert pro_weekly is not None
-    assert account["capacityCreditsSecondary"] == pytest.approx(2 * pro_weekly)
-    assert account["capacityCreditsSecondaryMonthlyEquivalent"] == pytest.approx(7560.0 * 20)
+    assert account["capacityCreditsSecondary"] == pytest.approx(1.5 * pro_weekly)
+    assert account["capacityCreditsSecondaryMonthlyEquivalent"] == pytest.approx(7560.0 * 30)
 
     cleared = await async_client.put("/api/accounts/acc_tier/quota-tier", json={"quotaTierMultiplier": None})
     assert cleared.status_code == 200
     assert cleared.json()["quotaTierMultiplier"] is None
     assert cleared.json()["quotaTierMultiplierExpiresAt"] is None
-    assert cleared.json()["effectiveQuotaTierMultiplier"] == 10
+    assert cleared.json()["effectiveQuotaTierMultiplier"] == 20
 
 
 @pytest.mark.asyncio
@@ -839,7 +839,7 @@ async def test_account_quota_tier_raw_monthly_credits(async_client):
     cleared = await async_client.put("/api/accounts/acc_tier_credits/quota-tier", json={"quotaMonthlyCredits": None})
     assert cleared.status_code == 200
     assert cleared.json()["quotaMonthlyCredits"] is None
-    assert cleared.json()["effectiveQuotaTierMultiplier"] == 5
+    assert cleared.json()["effectiveQuotaTierMultiplier"] == 10
 
 
 @pytest.mark.asyncio

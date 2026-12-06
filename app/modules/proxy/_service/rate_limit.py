@@ -110,6 +110,7 @@ class _RateLimitMixin:
             primary_rows, secondary_rows = usage_core.normalize_weekly_only_rows(
                 primary_rows_raw,
                 secondary_rows_raw,
+                account_map=account_map,
             )
             now_epoch = int(time.time())
             primary_rows = usage_core.expire_elapsed_window_rows(primary_rows, now_epoch=now_epoch)
@@ -154,6 +155,7 @@ class _RateLimitMixin:
             primary_rows, secondary_rows = usage_core.normalize_weekly_only_rows(
                 primary_rows_raw,
                 secondary_rows_raw,
+                account_map=account_map,
             )
             now_epoch = int(time.time())
             primary_rows = usage_core.expire_elapsed_window_rows(primary_rows, now_epoch=now_epoch)
