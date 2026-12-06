@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import extract_id_token_claims, resolve_seat_identity
 from app.core.crypto import TokenEncryptor
+from app.core.plan_types import canonicalize_account_plan_type
 from app.core.upstream_proxy.cache import get_upstream_route_cache
 from app.core.utils.time import utcnow
 from app.db.account_identity_lock import advisory_lock_key, lock_postgresql_account_identities
@@ -1294,14 +1295,14 @@ class AccountsRepository:
         async with sqlite_writer_section():
             if self._dialect_name() == "postgresql":
                 await self._lock_postgresql_account_identity_membership(account_id, chatgpt_account_id)
-            values: dict[str, bytes | datetime | str] = {
+            values: dict[str, Any] = {
                 "access_token_encrypted": access_token_encrypted,
                 "refresh_token_encrypted": refresh_token_encrypted,
                 "id_token_encrypted": id_token_encrypted,
                 "last_refresh": last_refresh,
             }
             if plan_type is not None:
-                values["plan_type"] = plan_type
+                values.update(_plan_change_calibration_values(plan_type, utcnow()))
             if email is not None:
                 values["email"] = email
             if chatgpt_account_id is not None:
@@ -1354,9 +1355,9 @@ class AccountsRepository:
         async with sqlite_writer_section():
             if self._dialect_name() == "postgresql":
                 await self._lock_postgresql_account_identity_membership(account_id, chatgpt_account_id)
-            values: dict[str, str | datetime] = {}
+            values: dict[str, Any] = {}
             if plan_type is not None:
-                values["plan_type"] = plan_type
+                values.update(_plan_change_calibration_values(plan_type, utcnow()))
             if email is not None:
                 values["email"] = email
             if chatgpt_account_id is not None:
@@ -1598,6 +1599,22 @@ class AccountsRepository:
         )
 
 
+def _plan_change_calibration_values(plan_type: str, changed_at: datetime) -> dict[str, Any]:
+    plan_changed = func.lower(Account.plan_type).is_distinct_from(plan_type.lower())
+    return {
+        "plan_type": plan_type,
+        "plan_changed_at": case((plan_changed, changed_at), else_=Account.plan_changed_at),
+        "calibrated_weekly_capacity_credits": case(
+            (plan_changed, None), else_=Account.calibrated_weekly_capacity_credits
+        ),
+        "calibrated_weekly_window_count": case((plan_changed, None), else_=Account.calibrated_weekly_window_count),
+        "calibrated_weekly_confidence": case((plan_changed, None), else_=Account.calibrated_weekly_confidence),
+        "calibrated_weekly_rule_version": case((plan_changed, None), else_=Account.calibrated_weekly_rule_version),
+        "calibrated_weekly_plan_type": case((plan_changed, None), else_=Account.calibrated_weekly_plan_type),
+        "calibrated_weekly_updated_at": case((plan_changed, None), else_=Account.calibrated_weekly_updated_at),
+    }
+
+
 def _apply_account_updates(target: Account, source: Account) -> None:
     if source.chatgpt_account_id is not None:
         target.chatgpt_account_id = source.chatgpt_account_id
@@ -1610,6 +1627,14 @@ def _apply_account_updates(target: Account, source: Account) -> None:
         target.seat_type = source.seat_type
     if not target.codex_installation_id:
         target.codex_installation_id = source.codex_installation_id or str(uuid.uuid4())
+    if canonicalize_account_plan_type(target.plan_type) != canonicalize_account_plan_type(source.plan_type):
+        target.plan_changed_at = utcnow()
+        target.calibrated_weekly_capacity_credits = None
+        target.calibrated_weekly_window_count = None
+        target.calibrated_weekly_confidence = None
+        target.calibrated_weekly_rule_version = None
+        target.calibrated_weekly_plan_type = None
+        target.calibrated_weekly_updated_at = None
     target.plan_type = source.plan_type
     target.access_token_encrypted = source.access_token_encrypted
     target.refresh_token_encrypted = source.refresh_token_encrypted

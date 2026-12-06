@@ -13,7 +13,9 @@ _ACCOUNT_COLUMNS = (
     ("calibrated_weekly_window_count", sa.Integer()),
     ("calibrated_weekly_confidence", sa.String()),
     ("calibrated_weekly_rule_version", sa.String()),
+    ("calibrated_weekly_plan_type", sa.String()),
     ("calibrated_weekly_updated_at", sa.DateTime()),
+    ("plan_changed_at", sa.DateTime()),
 )
 
 

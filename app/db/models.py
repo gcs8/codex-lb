@@ -117,7 +117,9 @@ class Account(Base):
     calibrated_weekly_window_count: Mapped[int | None] = mapped_column(Integer)
     calibrated_weekly_confidence: Mapped[str | None] = mapped_column(String)
     calibrated_weekly_rule_version: Mapped[str | None] = mapped_column(String)
+    calibrated_weekly_plan_type: Mapped[str | None] = mapped_column(String)
     calibrated_weekly_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
+    plan_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     refresh_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

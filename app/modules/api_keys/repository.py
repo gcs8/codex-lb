@@ -258,6 +258,7 @@ class ApiKeysRepository:
                     Account.calibrated_weekly_capacity_credits,
                     Account.calibrated_weekly_window_count,
                     Account.calibrated_weekly_rule_version,
+                    Account.calibrated_weekly_plan_type,
                 )
             )
             .where(Account.id.in_(account_ids))
@@ -290,6 +291,7 @@ class ApiKeysRepository:
                     Account.calibrated_weekly_capacity_credits,
                     Account.calibrated_weekly_window_count,
                     Account.calibrated_weekly_rule_version,
+                    Account.calibrated_weekly_plan_type,
                 )
             )
             .where(~Account.status.in_((AccountStatus.DEACTIVATED, AccountStatus.PAUSED)))

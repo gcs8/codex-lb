@@ -355,8 +355,15 @@ class UsageRefreshScheduler:
                 if usage_written and (
                     last_calibration is None or last_calibration <= refresh_started_at - timedelta(days=1)
                 ):
-                    async with get_background_session() as session:
-                        await recalibrate_capacity(session, selected_account.id)
+                    try:
+                        async with get_background_session() as session:
+                            await recalibrate_capacity(session, selected_account.id)
+                    except Exception:
+                        logger.warning(
+                            "Weekly capacity recalibration failed for account_id=%s",
+                            selected_account.id,
+                            exc_info=True,
+                        )
                 if cycle_complete:
                     await _invalidate_usage_refresh_caches()
             except Exception:

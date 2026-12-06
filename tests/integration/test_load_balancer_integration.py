@@ -773,6 +773,7 @@ async def test_weekly_draw_prefers_measured_account_over_larger_nominal_plan(db_
                 account.calibrated_weekly_capacity_credits = 24000
                 account.calibrated_weekly_window_count = 2
                 account.calibrated_weekly_rule_version = ALLOWANCE_RULE_VERSION
+                account.calibrated_weekly_plan_type = plan
             session.add(account)
             await session.flush()
             await UsageRepository(session).add_entry(

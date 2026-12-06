@@ -28,7 +28,7 @@ from app.core.auth.refresh import (
 )
 from app.core.balancer import PERMANENT_FAILURE_CODES, account_status_for_permanent_failure
 from app.core.crypto import TokenEncryptor
-from app.core.plan_types import coerce_account_plan_type
+from app.core.plan_types import canonicalize_account_plan_type, coerce_account_plan_type
 from app.core.upstream_proxy import UpstreamProxyRouteError, resolve_upstream_route
 from app.core.utils.shared_future import wait_on_shared_future
 from app.core.utils.time import utcnow
@@ -715,6 +715,9 @@ class AuthManager:
         if adopted is not None:
             return adopted
 
+        plan_changed = canonicalize_account_plan_type(account.plan_type) != canonicalize_account_plan_type(
+            new_plan_type
+        )
         account.access_token_encrypted = new_access_token_encrypted
         account.refresh_token_encrypted = new_refresh_token_encrypted
         account.id_token_encrypted = new_id_token_encrypted
@@ -722,6 +725,15 @@ class AuthManager:
         account.chatgpt_account_id = new_chatgpt_account_id
         account.chatgpt_user_id = new_chatgpt_user_id
         account.plan_type = new_plan_type
+        if plan_changed:
+            account.plan_changed_at = new_last_refresh
+            account.calibrated_weekly_capacity_credits = None
+            account.calibrated_weekly_window_count = None
+            account.calibrated_weekly_confidence = None
+            account.calibrated_weekly_rule_version = None
+            account.calibrated_weekly_plan_type = None
+            account.calibrated_weekly_updated_at = None
+            get_account_selection_cache().invalidate()
         account.email = new_email
         account.workspace_id = next_workspace_id
         account.workspace_label = new_workspace_label

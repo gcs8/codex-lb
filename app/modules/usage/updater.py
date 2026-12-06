@@ -21,7 +21,12 @@ from app.core.balancer import (
 )
 from app.core.clients.usage import UsageFetchError, fetch_usage
 from app.core.crypto import TokenEncryptor
-from app.core.plan_types import ACCOUNT_PLAN_TYPES, coerce_account_plan_type, normalize_account_plan_type
+from app.core.plan_types import (
+    ACCOUNT_PLAN_TYPES,
+    canonicalize_account_plan_type,
+    coerce_account_plan_type,
+    normalize_account_plan_type,
+)
 from app.core.scheduling.task_shutdown import stop_task_after_grace
 from app.core.upstream_proxy import ResolvedUpstreamRoute, UpstreamProxyRouteError, resolve_upstream_route
 from app.core.usage.models import AdditionalRateLimitPayload, UsagePayload, UsageWindow
@@ -863,7 +868,18 @@ class UsageUpdater:
         ):
             return True
 
+        plan_changed = canonicalize_account_plan_type(account.plan_type) != canonicalize_account_plan_type(
+            next_plan_type
+        )
         account.plan_type = next_plan_type
+        if plan_changed:
+            account.plan_changed_at = utcnow()
+            account.calibrated_weekly_capacity_credits = None
+            account.calibrated_weekly_window_count = None
+            account.calibrated_weekly_confidence = None
+            account.calibrated_weekly_rule_version = None
+            account.calibrated_weekly_plan_type = None
+            account.calibrated_weekly_updated_at = None
         account.workspace_id = next_workspace_id
         account.workspace_label = next_workspace_label
         account.seat_type = next_seat_type
@@ -884,6 +900,8 @@ class UsageUpdater:
             workspace_label=account.workspace_label,
             seat_type=account.seat_type,
         )
+        if plan_changed:
+            get_account_selection_cache().invalidate()
         return True
 
     async def _recover_quota_status_from_usage(
@@ -981,6 +999,13 @@ class UsageUpdater:
         account.workspace_label = stored.workspace_label
         account.seat_type = stored.seat_type
         account.plan_type = stored.plan_type
+        account.plan_changed_at = stored.plan_changed_at
+        account.calibrated_weekly_capacity_credits = stored.calibrated_weekly_capacity_credits
+        account.calibrated_weekly_window_count = stored.calibrated_weekly_window_count
+        account.calibrated_weekly_confidence = stored.calibrated_weekly_confidence
+        account.calibrated_weekly_rule_version = stored.calibrated_weekly_rule_version
+        account.calibrated_weekly_plan_type = stored.calibrated_weekly_plan_type
+        account.calibrated_weekly_updated_at = stored.calibrated_weekly_updated_at
         account.access_token_encrypted = stored.access_token_encrypted
         account.refresh_token_encrypted = stored.refresh_token_encrypted
         account.id_token_encrypted = stored.id_token_encrypted

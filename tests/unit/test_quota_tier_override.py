@@ -108,12 +108,16 @@ def test_calibrated_capacity_after_override_expiry_requires_current_evidence() -
     account = _account("plus", 1.0, NOW)
     account.calibrated_weekly_capacity_credits = 9000.0
     account.calibrated_weekly_rule_version = ALLOWANCE_RULE_VERSION
+    account.calibrated_weekly_plan_type = "plus"
     account.calibrated_weekly_window_count = 1
     assert weekly_capacity(account, NOW) == (1764.0, "plan_default")
     account.calibrated_weekly_window_count = 2
     assert weekly_capacity(account, NOW - timedelta(seconds=1)) == (1764.0, "override")
     assert weekly_capacity(account, NOW) == (9000.0, "calibrated")
     assert capacity_for_account(account, "primary", NOW) == 225.0
+    account.calibrated_weekly_plan_type = "pro"
+    assert weekly_capacity(account, NOW) == (1764.0, "plan_default")
+    account.calibrated_weekly_plan_type = "plus"
     account.calibrated_weekly_rule_version = "retired"
     assert weekly_capacity(account, NOW) == (1764.0, "plan_default")
 

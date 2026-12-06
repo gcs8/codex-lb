@@ -9,11 +9,12 @@ from statistics import median
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.plan_types import canonicalize_account_plan_type
 from app.core.usage import DEFAULT_WINDOW_MINUTES_SECONDARY
 from app.core.usage.allowance import ALLOWANCE_RULE_VERSION
 from app.core.usage.logs import SUCCESS_STATUS
-from app.core.utils.time import naive_utc_to_epoch, utcnow
-from app.db.models import Account, RequestLog, UsageHistory
+from app.core.utils.time import naive_utc_to_epoch, to_utc_naive, utcnow
+from app.db.models import Account, DashboardSettings, RequestLog, UsageHistory
 from app.db.session import sqlite_writer_section
 from app.modules.accounts.usage_time_rollup import WARMUP_REQUEST_KINDS
 from app.modules.proxy.account_cache import get_account_selection_cache, propagate_account_routing_change
@@ -111,7 +112,23 @@ async def _has_purchased_usage(session: AsyncSession, account_id: str, stretch: 
 
 async def recalibrate_capacity(session: AsyncSession, account_id: str) -> bool:
     now = utcnow()
+    account_row = (
+        await session.execute(
+            select(Account.plan_type, Account.plan_changed_at).where(
+                Account.id == account_id,
+                Account.delete_requested_at.is_(None),
+            )
+        )
+    ).one_or_none()
+    if account_row is None:
+        return False
+    account_plan, plan_changed_at = account_row
+    canonical_plan = canonicalize_account_plan_type(account_plan)
+    retention_days = await session.scalar(select(DashboardSettings.request_log_retention_days).limit(1))
     since = max(datetime.fromisoformat(ALLOWANCE_RULE_VERSION), now - timedelta(weeks=_MAX_WINDOWS))
+    if plan_changed_at is not None:
+        since = max(since, to_utc_naive(plan_changed_at))
+    retention_cutoff = now - timedelta(days=retention_days) if retention_days and retention_days > 0 else None
     history = UsageHistory
     result = await session.execute(
         select(history.recorded_at, history.reset_at, history.used_percent, history.window)
@@ -140,6 +157,10 @@ async def recalibrate_capacity(session: AsyncSession, account_id: str) -> bool:
     tokens = func.coalesce(log.input_tokens, 0) + func.coalesce(log.output_tokens, log.reasoning_tokens, 0)
     estimates = []
     for stretch in _weekly_stretches(samples):
+        # Skip stretches whose start precedes or straddles the request-log
+        # retention frontier; pruned request logs would undercount credits.
+        if retention_cutoff is not None and stretch.start <= retention_cutoff:
+            continue
         credits, total, unknown, stale = (
             await session.execute(
                 select(
@@ -165,13 +186,19 @@ async def recalibrate_capacity(session: AsyncSession, account_id: str) -> bool:
     capacity, count, confidence = summarize_estimates(estimates)
     # Release the read snapshot before acquiring the SQLite writer lock.
     await session.commit()
+    plan_changed_clause = (
+        Account.plan_changed_at.is_(None) if plan_changed_at is None else Account.plan_changed_at == plan_changed_at
+    )
     async with sqlite_writer_section():
-        # An older concurrent scan must not replace a newer observation.
+        # An older concurrent scan or a scan from before a plan change must not
+        # overwrite a newer observation or re-attach stale-plan capacity.
         saved = await session.scalar(
             update(Account)
             .where(
                 Account.id == account_id,
                 Account.delete_requested_at.is_(None),
+                Account.plan_type == account_plan,
+                plan_changed_clause,
                 or_(Account.calibrated_weekly_updated_at.is_(None), Account.calibrated_weekly_updated_at <= now),
             )
             .values(
@@ -179,6 +206,7 @@ async def recalibrate_capacity(session: AsyncSession, account_id: str) -> bool:
                 calibrated_weekly_window_count=count,
                 calibrated_weekly_confidence=confidence,
                 calibrated_weekly_rule_version=ALLOWANCE_RULE_VERSION,
+                calibrated_weekly_plan_type=canonical_plan,
                 calibrated_weekly_updated_at=now,
             )
             .returning(Account.id)

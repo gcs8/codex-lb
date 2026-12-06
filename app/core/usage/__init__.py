@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Iterable, Literal, Mapping
 
-from app.core.plan_types import normalize_account_plan_type
+from app.core.plan_types import canonicalize_account_plan_type, normalize_account_plan_type
 from app.core.usage.allowance import ALLOWANCE_RULE_VERSION
 from app.core.usage.models import UsageWindow
 from app.core.usage.types import (
@@ -114,11 +114,14 @@ def weekly_capacity(account: Account, now: datetime | None = None) -> tuple[floa
     if override is not None:
         return weekly_credits_from_monthly(PLUS_MONTHLY_QUOTA_CREDITS * override), "override"
     measured = account.calibrated_weekly_capacity_credits
+    calibrated_plan = getattr(account, "calibrated_weekly_plan_type", None)
     if (
         measured is not None
         and measured > 0
         and (account.calibrated_weekly_window_count or 0) >= 2
         and account.calibrated_weekly_rule_version == ALLOWANCE_RULE_VERSION
+        and calibrated_plan is not None
+        and canonicalize_account_plan_type(calibrated_plan) == canonicalize_account_plan_type(account.plan_type)
     ):
         return measured, "calibrated"
     return capacity_for_plan(account.plan_type, "secondary"), "plan_default"
