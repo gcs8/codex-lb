@@ -117,11 +117,13 @@ class DashboardService:
             reverse=True,
         )
 
-        primary_rows_raw = _rows_from_latest(primary_usage)
-        secondary_rows_raw = _rows_from_latest(secondary_usage)
+        # Historical short/weekly samples can survive a switch to a monthly quota.
+        monthly_ids = {
+            account.account_id for account in account_summaries if account.window_minutes_monthly is not None
+        }
         primary_rows, secondary_rows = usage_core.normalize_weekly_only_rows(
-            primary_rows_raw,
-            secondary_rows_raw,
+            [row for row in _rows_from_latest(primary_usage) if row.account_id not in monthly_ids],
+            [row for row in _rows_from_latest(secondary_usage) if row.account_id not in monthly_ids],
         )
 
         bucket_since = now - timedelta(minutes=overview_timeframe.window_minutes)
@@ -168,6 +170,7 @@ class DashboardService:
         dashboard_settings = await self._repo.get_settings()
         summary = build_dashboard_overview_summary(
             accounts=accounts,
+            account_summaries=account_summaries,
             primary_rows=primary_rows,
             secondary_rows=secondary_rows,
             activity_metrics=activity_metrics,

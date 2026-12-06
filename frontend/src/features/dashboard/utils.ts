@@ -79,6 +79,8 @@ export type DashboardView = {
   // weekly-only); the 5 h donut is hidden rather than shown as exhausted.
   hasPrimaryWindow: boolean;
   secondaryUsageItems: RemainingItem[];
+  monthlyUsageItems: RemainingItem[];
+  showWeeklyDonut: boolean;
   /** Sum of visible primary remaining items shown in the donut center label. */
   primaryTotal: number;
   /** Sum of visible secondary remaining items shown in the donut center label. */
@@ -137,7 +139,8 @@ function isMonthlyOnlyAccount(account: AccountSummary): boolean {
   );
 }
 
-function accountRemainingPercent(account: AccountSummary, windowKey: "primary" | "secondary"): number | null {
+function accountRemainingPercent(account: AccountSummary, windowKey: "primary" | "secondary" | "monthly"): number | null {
+  if (windowKey === "monthly") return account.usage?.monthlyRemainingPercent ?? null;
   if (windowKey === "secondary") {
     return account.usage?.secondaryRemainingPercent ?? null;
   }
@@ -184,20 +187,22 @@ export function applySecondaryConstraint(
 export function buildRemainingItems(
   accounts: AccountSummary[],
   window: UsageWindow | null,
-  windowKey: "primary" | "secondary",
+  windowKey: "primary" | "secondary" | "monthly",
   isDark = false,
 ): RemainingItem[] {
   const usageIndex = buildWindowIndex(window);
   const palette = buildDonutPalette(accounts.length, isDark);
   return accounts
     .map((account, index) => {
-      if (isMonthlyOnlyAccount(account)) {
+      if (windowKey === "monthly" ? account.windowMinutesMonthly == null : isMonthlyOnlyAccount(account)) {
         return null;
       }
       if (windowKey === "primary" && isWeeklyOnlyAccount(account)) {
         return null;
       }
-      const remaining = usageIndex.get(account.accountId) ?? 0;
+      const remaining = windowKey === "monthly"
+        ? account.remainingCreditsMonthly ?? 0
+        : usageIndex.get(account.accountId) ?? 0;
       const rawLabel = account.displayName || account.email || account.accountId;
       const labelIsEmail = !!account.email && rawLabel === account.email;
       const labelSuffix = account.isEmailDuplicate === true
@@ -886,6 +891,8 @@ export function buildDashboardView(
     primaryUsageItems,
     hasPrimaryWindow,
     secondaryUsageItems,
+    monthlyUsageItems: overview.summary.monthlyWindow ? buildRemainingItems(overview.accounts, null, "monthly", isDark) : [],
+    showWeeklyDonut: !overview.summary.monthlyWindow || overview.accounts.some((account) => account.windowMinutesSecondary != null),
     primaryTotal: sumRemaining(primaryUsageItems),
     secondaryTotal: sumRemaining(secondaryUsageItems),
     safeLinePrimary: buildDepletionView(projections?.depletionPrimary ?? overview.depletionPrimary),

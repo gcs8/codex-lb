@@ -173,6 +173,12 @@ export const DashboardOverviewSchema = z.object({
   summary: z.object({
     primaryWindow: UsageSummaryWindowSchema,
     secondaryWindow: UsageSummaryWindowSchema.nullable(),
+    monthlyWindow: UsageSummaryWindowSchema.extend({
+      accountCount: z.number().int().positive(),
+      windowMinutes: z.number().int().positive(),
+      capacityCredits: z.number().nullable(),
+      remainingCredits: z.number().nullable(),
+    }).nullish(),
     cost: UsageCostSchema,
     metrics: DashboardMetricsSchema.nullable(),
     comparison: DashboardMetricsComparisonSchema.optional(),

@@ -49,9 +49,19 @@ class DashboardMetricsComparison(DashboardModel):
     previous: DashboardMetricsComparisonPrevious
 
 
+class DashboardMonthlyWindow(DashboardModel):
+    account_count: int
+    window_minutes: int
+    reset_at: datetime | None
+    remaining_percent: float
+    capacity_credits: float | None
+    remaining_credits: float | None
+
+
 class DashboardOverviewSummary(DashboardModel):
     primary_window: UsageWindow
     secondary_window: UsageWindow | None = None
+    monthly_window: DashboardMonthlyWindow | None = None
     cost: DashboardUsageCost
     metrics: DashboardUsageMetrics | None = None
     comparison: DashboardMetricsComparison | None = None

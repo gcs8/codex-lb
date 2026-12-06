@@ -6,6 +6,7 @@ import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
 import App from "@/App";
+import { formatDateTimeInline } from "@/utils/formatters";
 import {
   createAccountSummary,
   createDashboardOverview,
@@ -115,6 +116,35 @@ describe("dashboard flow integration", () => {
       expect(requestLogCalls).toBeGreaterThan(logsAfterFilter);
     });
     expect(overviewCalls).toBe(overviewAfterTimeframe);
+  });
+
+  it("renders only the monthly donut for a monthly-only overview, including its reset and consumption", async () => {
+    const resetAt = "2027-02-03T12:00:00Z";
+    const account = createAccountSummary({
+      planType: "free",
+      windowMinutesPrimary: null,
+      windowMinutesSecondary: null,
+      windowMinutesMonthly: 43_200,
+      usage: { primaryRemainingPercent: null, secondaryRemainingPercent: null, monthlyRemainingPercent: 80 },
+      capacityCreditsMonthly: 1134,
+      remainingCreditsMonthly: 907.2,
+      resetAtMonthly: resetAt,
+    });
+    const overview = createDashboardOverview({ accounts: [account] });
+    overview.summary.monthlyWindow = {
+      windowMinutes: 43_200, resetAt, remainingPercent: 80, accountCount: 1,
+      capacityCredits: 1134, remainingCredits: 907.2,
+    };
+    server.use(http.get("/api/dashboard/overview", () => HttpResponse.json(overview)));
+    window.history.pushState({}, "", "/dashboard");
+    renderWithProviders(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Monthly Credits" })).toBeVisible();
+    expect(screen.getByTestId("donut-caption")).toHaveTextContent("20% used");
+    expect(screen.getByTestId("donut-center-capacity")).toHaveTextContent("1,134");
+    expect(screen.getByText(`Resets ${formatDateTimeInline(resetAt)}`)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Weekly Credits" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "5-Hour Credits" })).toBeNull();
   });
 
   it("preserves healthy overview through initial request-log failure and Retry recovery", async () => {
@@ -243,6 +273,7 @@ describe("dashboard flow integration", () => {
       // Single-account fixture: the old account-equivalent "0.4 / 0.1" at two decimals.
       expect(screen.getByText("0.39× / 0.12×")).toBeInTheDocument();
       expect(screen.getByRole("heading", { name: "5-Hour Credits" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: /^Monthly (?:Credits|Quota)$/ })).toBeNull();
       expect(screen.getByText("6,055")).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: "Enable limit warm-up for Healthy Overview Account" }),
