@@ -803,19 +803,17 @@ export function buildDashboardView(
 
   const conversationCount = metrics?.conversations !== null && metrics?.conversations !== undefined ? metrics.conversations : null;
   if (conversationCount !== null) {
-    const averageRequestsPerConversation =
-      conversationCount > 0
-        ? ((metrics?.conversationRequests ?? 0) / conversationCount).toFixed(1)
-        : "—";
-
     const sessionCount = metrics?.sessions ?? 0;
+    const useSessions = conversationCount === 0 && sessionCount > 0;
+    const count = useSessions ? sessionCount : conversationCount;
+    const requests = useSessions ? metrics?.sessionRequests : metrics?.conversationRequests;
+
     stats.push({
       label: t("dashboard.stats.conversationsAndSessions", { timeframe: timeframeLabel }),
       value: formatNumber(conversationCount + sessionCount),
-      meta: t("dashboard.stats.conversationsSessionsMeta", {
-        conversations: formatNumber(conversationCount),
+      meta: t(useSessions ? "dashboard.stats.sessionAverageMeta" : "dashboard.stats.conversationsSessionsMeta", {
         sessions: formatNumber(sessionCount),
-        value: averageRequestsPerConversation,
+        value: count > 0 && requests != null ? (requests / count).toFixed(1) : "—",
       }),
       icon: MessageSquare,
       trend: trendPointsToValues(trends.conversations),

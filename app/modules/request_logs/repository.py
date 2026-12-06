@@ -818,7 +818,7 @@ class RequestLogsRepository:
             func.coalesce(func.sum(union.c.request_count), 0).label("conversation_request_count"),
         )
         conversation_row = (await self._session.execute(conversation_stmt)).one()
-        session_count = await self._distinct_session_count(since, until)
+        session_count, session_request_count = await self._session_counts(since, until)
 
         return RequestActivityAggregate(
             request_count=request_count,
@@ -831,9 +831,10 @@ class RequestLogsRepository:
             conversation_count=int(conversation_row.conversation_count or 0),
             conversation_request_count=int(conversation_row.conversation_request_count or 0),
             session_count=session_count,
+            session_request_count=session_request_count,
         )
 
-    async def _distinct_session_count(self, since: datetime, until: datetime | None) -> int:
+    async def _session_counts(self, since: datetime, until: datetime | None) -> tuple[int, int]:
         # Sessions are not folded into the hourly rollups, so this reads raw
         # rows. It undercounts only when request-log retention has already
         # pruned part of the window.
@@ -845,8 +846,9 @@ class RequestLogsRepository:
         ]
         if until is not None:
             conditions.append(RequestLog.requested_at < until)
-        stmt = select(func.count(func.distinct(RequestLog.session_id))).where(*conditions)
-        return int((await self._session.execute(stmt)).scalar_one() or 0)
+        stmt = select(func.count(func.distinct(RequestLog.session_id)), func.count()).where(*conditions)
+        sessions, requests = (await self._session.execute(stmt)).one()
+        return sessions, requests
 
     async def _cancelled_count(self, since: datetime, until: datetime | None) -> int:
         # Sourced from the demand rollup (status is a dimension there, unlike

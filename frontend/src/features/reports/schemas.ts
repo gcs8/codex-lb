@@ -4,6 +4,7 @@ const DailyReportRowSchema = z.object({
   date: z.string(),
   requests: z.number(),
   conversations: z.number(),
+  sessions: z.number().int().nonnegative().default(0),
   inputTokens: z.number(),
   outputTokens: z.number(),
   reasoningTokens: z.number().nullable(),

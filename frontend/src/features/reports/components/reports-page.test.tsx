@@ -954,6 +954,7 @@ describe("ReportsPage", () => {
               date: "2030-01-15",
               requests: 42,
               conversations: 2,
+              sessions: 3,
               inputTokens: 1000,
               outputTokens: 200,
               reasoningTokens: 0,
@@ -988,7 +989,7 @@ describe("ReportsPage", () => {
 
     expect(createObjectURL).toHaveBeenCalledOnce();
     const csvContent = await blobText();
-    expect(csvContent).toContain("2030-01-15,42,2,1000,200,0,50,0.1500,1,0,0");
+    expect(csvContent).toContain("2030-01-15,42,2,3,1000,200,0,50,0.1500,1,0,0");
   });
 });
 

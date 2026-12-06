@@ -102,6 +102,7 @@ def build_dashboard_overview_summary(
                 "conversations": activity_metrics.conversation_count,
                 "conversation_requests": activity_metrics.conversation_request_count,
                 "sessions": activity_metrics.session_count,
+                "session_requests": activity_metrics.session_request_count,
             }
         ),
         comparison=comparison,

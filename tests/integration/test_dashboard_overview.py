@@ -456,6 +456,7 @@ async def test_dashboard_overview_counts_distinct_sessions_alongside_conversatio
     assert response.status_code == 200
     metrics = response.json()["summary"]["metrics"]
     assert metrics["sessions"] == 2
+    assert metrics["sessionRequests"] == 3
     assert metrics["conversations"] == 1
 
 

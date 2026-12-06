@@ -17,6 +17,7 @@ class DailyReportRow(DashboardModel):
     cost_usd: float
     active_accounts: int
     conversations: int = 0
+    sessions: int = 0
     error_count: int = 0
     cancelled_count: int = 0
     median_ttft_ms: float = 0.0

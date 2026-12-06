@@ -95,6 +95,7 @@ class ReportsService:
                 cost_usd=round(row.cost_usd, 4),
                 active_accounts=row.active_accounts,
                 conversations=row.conversation_count,
+                sessions=row.session_count,
                 error_count=row.error_count,
                 cancelled_count=row.cancelled_count,
                 median_ttft_ms=round(row.median_ttft_ms, 2),
