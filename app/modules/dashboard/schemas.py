@@ -134,6 +134,7 @@ class WeeklyCreditPaceResponse(DashboardModel):
     next_relief_credits: float
     reset_events: list[WeeklyCreditResetEvent] = Field(default_factory=list)
     runway_status: WeeklyCreditRunwayStatus
+    account_exhaustion_count: int = 0
     saturated_account_count: int
     top_api_keys: list[WeeklyCreditApiKeyAttribution] = Field(default_factory=list)
     add_pro_accounts: int | None = None

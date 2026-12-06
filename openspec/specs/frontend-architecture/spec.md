@@ -232,7 +232,7 @@ The dashboard request logs view SHALL allow operators to filter rows by one or m
 
 ### Requirement: Dashboard weekly credits pace
 
-The dashboard SHALL show weekly quota runway when account weekly capacity credits, remaining credits, reset time, and window length are available. The card MUST present, in priority order: fleet headroom (percent and credits), depletion ETA at the recent burn rate, the next reset relief (arrival time and credits returned), a survives-to-relief verdict, and per-API-key burn attribution for the trailing two hours. The runway calculation MUST use credit totals rather than averaging per-account percentages, because weekly ChatGPT quota credits are not the same unit as raw request tokens. The dashboard MUST render the card immediately from the `weeklyCreditPace` object in `GET /api/dashboard/overview` without waiting for any other request, and MAY refine it when the projections payload arrives; it MAY fall back to a local calculation only for older responses that do not include that field. Card status MUST derive from the relief verdict (`safe`, `tight`, `runs_dry`) rather than from deviation against a linear schedule. Linear-schedule pace fields SHALL remain populated in the response for one release for wire compatibility. The dashboard projections payload SHALL expose smoothed weekly pace gap fields for display while preserving instantaneous live usage fields.
+The dashboard SHALL show weekly quota runway when account weekly capacity credits, remaining credits, reset time, and window length are available. The card MUST present, in priority order: fleet headroom (percent and credits), depletion ETA at the recent burn rate, the next reset relief (arrival time and credits returned), a survives-to-relief verdict, and per-API-key burn attribution for the trailing two hours. The runway calculation MUST use credit totals rather than averaging per-account percentages, because weekly ChatGPT quota credits are not the same unit as raw request tokens. The dashboard MUST render the card immediately from the `weeklyCreditPace` object in `GET /api/dashboard/overview` without waiting for any other request, and MAY refine it when the projections payload arrives; it MAY fall back to a local calculation only for older responses that do not include that field. Card status MUST reflect fleet runway and whether an included account is on pace to exhaust its own weekly quota before reset. Linear-schedule pace fields SHALL remain populated in the response for one release for wire compatibility. The dashboard projections payload SHALL expose smoothed weekly pace gap fields for display while preserving instantaneous live usage fields.
 
 #### Scenario: Weekly credits pace uses account reset deadlines
 
@@ -309,6 +309,7 @@ The dashboard SHALL show weekly quota runway when account weekly capacity credit
 
 - **WHEN** the depletion ETA falls after the soonest relief reset
 - **AND** the margin between them is at least 24 hours and fleet headroom is at least 12 percent
+- **AND** no included account is on pace to exhaust before its reset
 - **THEN** the response reports `runwayStatus` as `safe`
 - **AND** the card renders without warning emphasis
 
@@ -340,6 +341,18 @@ The dashboard SHALL show weekly quota runway when account weekly capacity credit
 
 - **WHEN** the overview response has arrived and the projections request is still in flight or failed
 - **THEN** the weekly runway card renders its full content from the overview payload with a stable layout footprint
+
+#### Scenario: Integer-percent steps between dense polls
+- **WHEN** two or more distinct timestamps are available in the last six hours
+- **THEN** account burn MUST equal the sum of positive usage increases inside quota segments divided by the observed span with a 30-minute minimum
+- **AND** transitions with a changed known reset or window duration MUST contribute zero
+- **AND** depletion MUST use the account slope and both fleet rate fields MUST sum measured account slopes weighted by credit capacity
+- **AND** a flat window MUST have zero burn and no exhaustion ETA from that slope
+
+#### Scenario: A single account exhausts before reset
+- **WHEN** recent burn or week-to-date pace projects an account exhausting before its own reset despite adequate fleet headroom
+- **THEN** the verdict MUST be at least `tight` and the card MUST indicate the account risk
+- **AND** the fleet ETA and `runs_dry` verdict MUST still describe fleet exhaustion
 
 ### Requirement: Account weekly trend planned line
 

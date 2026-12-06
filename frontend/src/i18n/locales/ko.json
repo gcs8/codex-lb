@@ -882,6 +882,7 @@
   "dashboard.usage.averageUsed": "평균 {{used}} 사용",
   "dashboard.usage.weeklyCredits": "weekly credits",
   "dashboard.weeklyPace.actual": "실제",
+  "dashboard.weeklyPace.accountsAtRisk": "재설정 전에 할당량이 소진될 것으로 예상되는 계정: {{count}}개",
   "dashboard.weeklyPace.atBurnRate": "시간당 ~{{credits}} 소모",
   "dashboard.weeklyPace.atBurnRateFloor": "시간당 ≥{{credits}} 소모",
   "dashboard.weeklyPace.attributionRequests": "요청 {{value}}",

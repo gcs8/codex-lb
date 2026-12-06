@@ -255,12 +255,14 @@ describe("WeeklyCreditsPaceCard runway layout", () => {
     expect(screen.queryByText("Recommendations")).not.toBeInTheDocument();
   });
 
-  it("renders an amber verdict badge when tight", () => {
-    render(<WeeklyCreditsPaceCard pace={{ ...RUNWAY_PACE, runwayStatus: "tight" }} />);
+  it("renders the account warning alongside the fleet ETA when tight", () => {
+    render(<WeeklyCreditsPaceCard pace={{ ...RUNWAY_PACE, runwayStatus: "tight", accountExhaustionCount: 1 }} />);
 
     const verdict = screen.getByTestId("weekly-runway-verdict");
     expect(verdict).toHaveTextContent("Tight");
     expect(verdict.className).toContain("amber");
+    expect(screen.getByText("Accounts on pace to run out before reset: 1")).toBeInTheDocument();
+    expect(screen.getByText("runs out in ~2d 22h")).toBeInTheDocument();
   });
 
   it("pairs depletion and missed relief times with warning emphasis when runs dry", () => {

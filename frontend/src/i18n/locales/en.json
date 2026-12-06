@@ -882,6 +882,7 @@
   "dashboard.usage.averageUsed": "Average {{used}} used",
   "dashboard.usage.weeklyCredits": "Weekly Credits",
   "dashboard.weeklyPace.actual": "Actual",
+  "dashboard.weeklyPace.accountsAtRisk": "Accounts on pace to run out before reset: {{count}}",
   "dashboard.weeklyPace.atBurnRate": "at ~{{credits}}/h",
   "dashboard.weeklyPace.atBurnRateFloor": "at ≥{{credits}}/h",
   "dashboard.weeklyPace.attributionRequests": "{{value}} req",

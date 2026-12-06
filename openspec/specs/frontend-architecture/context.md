@@ -82,3 +82,7 @@ The product-boundary regression renders the real `/dashboard` App route with the
 Accounts uses the existing single-file import endpoint once per selected file. If the second of three imports fails, retry submits the second and third files. Each successful import refreshes the same account data as an individual import.
 
 Plan options come from the accounts visible to the current operator. For example, selecting Pro Lite, Active and lowest weekly quota shows active Pro Lite accounts with exhausted weekly quota first and missing weekly quota last. The browser stores only the sort mode. An invalid preference or unavailable storage falls back to the existing Most reset credits default on the next visit.
+
+## Weekly burn and account warnings
+
+An account with 44% of its quota left, 84 hours until reset and six one-point increases in the last six hours burns 1% per hour. Its depletion ratio is 84 / 44 and its projected exhaustion is 44 hours away. Adding an unused account can keep the pool solvent. The card still shows Tight and counts the account that will run out. Even if recent usage stops, the warning also considers its week-to-date pace using the same elapsed quota time as Pool burn projection.
