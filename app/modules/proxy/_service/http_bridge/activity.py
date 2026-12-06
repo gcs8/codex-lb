@@ -8,6 +8,7 @@ from app.core.resilience.overload import local_overload_error
 from app.modules.proxy._service.http_bridge.helpers import (
     _close_http_bridge_session_bounded,
     _http_bridge_capacity_generation_count,
+    _http_bridge_compatible,
     _http_bridge_pending_count_nowait,
     _http_bridge_pending_state_is_stale,
     _http_bridge_request_counts_against_queue,
@@ -18,7 +19,6 @@ from app.modules.proxy._service.http_bridge.helpers import (
 )
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
 from app.modules.proxy._service.support import (
-    _http_bridge_session_supports_service_tier,
     _HTTPBridgeSession,
     _HTTPBridgeSessionKey,
 )
@@ -69,7 +69,7 @@ class _HTTPBridgeActivityMixin:
             preferred_account_id=preferred_account_id,
             require_preferred_account=require_preferred_account,
             request_service_tier=request_service_tier,
-            service_tier_supported=_http_bridge_session_supports_service_tier(
+            service_tier_supported=_http_bridge_compatible(
                 existing,
                 request_model=request_model,
                 request_service_tier=request_service_tier,

@@ -1652,7 +1652,7 @@ an omitted tier when tracking whether the enforced value supplied the request's
 tier. The legacy alias `fast` MUST be treated as `priority`.
 
 For a subscription-account route, when an authoritative account catalog says
-the selected model never advertises the enforced tier, the proxy MUST remove
+the selected model never advertises the enforced tier and that tier is not `ultrafast`, the proxy MUST remove
 that tier from the effective request before account selection and upstream
 forwarding. The resulting effective tier MUST survive internal owner
 forwarding unchanged. This fallback MUST NOT remove an explicit non-default
@@ -1689,7 +1689,7 @@ model.
 ### Requirement: Cursor GPT-5 model aliases normalize to canonical slugs
 
 For Responses proxy traffic, the service MUST recognize Cursor-style GPT-5 model aliases formed by appending known suffix tokens
-(`minimal`, `low`, `medium`, `high`, `xhigh`, `extra`, `fast`, `priority`, `reasoning`, `thinking`) to supported GPT-5 family slugs, including the GPT-5.6
+(`minimal`, `low`, `medium`, `high`, `xhigh`, `extra`, `fast`, `priority`, `ultrafast`, `reasoning`, `thinking`) to supported GPT family slugs, including the GPT-5.6
 personality slugs `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`. The alias
 resolver MUST match longer qualified canonical slugs before shorter family prefixes so aliases such as `gpt-5.4-mini-high` and `gpt-5.3-codex-fast` normalize
 to the intended model. Unknown suffix tokens MUST leave the requested model unchanged; `ultra` and `max` are not suffix tokens (they are not effort levels
@@ -6928,7 +6928,7 @@ sending it.
 
 ### Requirement: Responses routes preserve the Ultrafast service tier
 
-Responses-compatible routes MUST accept the canonical `ultrafast` service tier and MUST forward it unchanged. When upstream reports the actual response tier, request logging MUST preserve `ultrafast` using the existing requested, actual, and billable tier contract.
+Subscription Responses (HTTP and WebSocket), Chat Completions and compact routes MUST accept the canonical `ultrafast` service tier from the body, a supported model's `-ultrafast` alias, or API-key enforcement. Supported alias bases MUST include `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-sol` and `gpt-6.2-astra`. The upstream payload MUST contain the canonical model and tier, with a subscription routing hint of `model=<canonical model>;tier=ultrafast`. Fast Mode prohibition MUST preserve Ultrafast. When upstream reports the actual response tier, request logging MUST preserve `ultrafast` using the existing requested, actual, and billable tier contract.
 
 #### Scenario: Explicit Ultrafast request is forwarded
 

@@ -78,6 +78,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_alias_target_is_stale,
     _http_bridge_allow_durable_takeover,
     _http_bridge_can_local_recover_without_ring,
+    _http_bridge_can_reconnect_ultrafast_tier_transition,
     _http_bridge_can_recover_during_drain,
     _http_bridge_can_single_instance_owner_takeover_without_anchor,
     _http_bridge_can_single_instance_prompt_cache_takeover_without_anchor,
@@ -103,6 +104,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _http_bridge_reconnect_turn_state,
     _http_bridge_request_budget_seconds,
     _http_bridge_request_needs_unanchored_handoff,
+    _http_bridge_resolve_transition_fork,
     _http_bridge_session_account_active,
     _http_bridge_session_allows_api_key,
     _http_bridge_session_generation_count,
@@ -509,9 +511,9 @@ class _HTTPBridgeMixin(
                 raise ProxyResponseError(502, _http_bridge_continuity_lost_error_envelope())
             return session
 
-        def bind_account_neutral_recovery_owner(session: _HTTPBridgeSession) -> None:
-            nonlocal preferred_account_id
-            if not is_http_bridge_account_neutral_replay(
+        def bind_account_neutral_recovery_owner(session: _HTTPBridgeSession, *, force: bool = False) -> None:
+            nonlocal preferred_account_id, preferred_account_has_continuity_provenance
+            if not force and not is_http_bridge_account_neutral_replay(
                 kind=session.key.affinity_kind,
                 key=session.key.affinity_key,
             ):
@@ -520,6 +522,8 @@ class _HTTPBridgeMixin(
                 ("requested continuity owner", preferred_account_id),
                 ("local account-neutral recovery", session.account.id),
             )
+            if force:
+                preferred_account_has_continuity_provenance = True
 
         while True:
             account_neutral_recovery = is_http_bridge_account_neutral_replay(
@@ -588,24 +592,26 @@ class _HTTPBridgeMixin(
                                 continue
                             self._http_bridge_turn_state_index.pop(alias_index_key, None)
                             key = _HTTPBridgeSessionKey("turn_state_header", incoming_turn_state, api_key_id)
-                        elif not _http_bridge_models_compatible(alias_session.request_model, request_model):
+                        elif (
+                            alias_transition := _http_bridge_resolve_transition_fork(
+                                alias_session, alias_key, request_model, request_service_tier, request_scope_id
+                            )
+                        )[0] and _http_bridge_session_matches_preferred_account(
+                            session=alias_session,
+                            previous_response_id=previous_response_id,
+                            preferred_account_id=preferred_account_id,
+                            require_preferred_account=require_preferred_account,
+                        ):
                             model_transition_rebind, model_transition_parent_key = True, alias_key
-                            if is_http_bridge_account_neutral_replay(
-                                kind=alias_key.affinity_kind,
-                                key=alias_key.affinity_key,
-                            ):
-                                recovery_fork_key = _http_bridge_incompatible_model_fork_key(
-                                    key=alias_key,
-                                    existing_model=alias_session.request_model,
-                                    request_model=request_model,
-                                    request_scope_id=request_scope_id,
+                            if alias_transition[1] is not None:
+                                bind_account_neutral_recovery_owner(alias_session, force=alias_transition[2])
+                                key, durable_lookup, force_durable_takeover_after_detach = (
+                                    alias_transition[1],
+                                    None,
+                                    False,
                                 )
-                                assert recovery_fork_key is not None
-                                bind_account_neutral_recovery_owner(alias_session)
-                                key = recovery_fork_key
                                 continue
-                            else:
-                                key = _HTTPBridgeSessionKey("turn_state_header", incoming_turn_state, api_key_id)
+                            key = _HTTPBridgeSessionKey("turn_state_header", incoming_turn_state, api_key_id)
                         elif not _http_bridge_compatible(
                             alias_session, request_model, request_service_tier, True
                         ) or not _http_bridge_session_matches_preferred_account(
@@ -643,24 +649,24 @@ class _HTTPBridgeMixin(
                                 )
                                 _register_http_bridge_turn_state_aliases_locked(self, previous_session)
                                 continue
-                            if previous_session is not None and not _http_bridge_models_compatible(
-                                previous_session.request_model, request_model
-                            ):
-                                model_transition_rebind = True
-                                model_transition_parent_key = previous_key
-                                if previous_key is not None and is_http_bridge_account_neutral_replay(
-                                    kind=previous_key.affinity_kind,
-                                    key=previous_key.affinity_key,
-                                ):
-                                    recovery_fork_key = _http_bridge_incompatible_model_fork_key(
-                                        key=previous_key,
-                                        existing_model=previous_session.request_model,
-                                        request_model=request_model,
-                                        request_scope_id=request_scope_id,
+                            if (
+                                prev_transition := _http_bridge_resolve_transition_fork(
+                                    previous_session,
+                                    previous_key,
+                                    request_model,
+                                    request_service_tier,
+                                    request_scope_id,
+                                )
+                            )[0]:
+                                assert previous_session is not None
+                                model_transition_rebind, model_transition_parent_key = True, previous_key
+                                if prev_transition[1] is not None:
+                                    bind_account_neutral_recovery_owner(previous_session, force=prev_transition[2])
+                                    key, durable_lookup, force_durable_takeover_after_detach = (
+                                        prev_transition[1],
+                                        None,
+                                        False,
                                     )
-                                    assert recovery_fork_key is not None
-                                    bind_account_neutral_recovery_owner(previous_session)
-                                    key = recovery_fork_key
                                     continue
                             elif previous_session is not None and (
                                 not _http_bridge_alias_target_is_stale(previous_session)
@@ -723,7 +729,12 @@ class _HTTPBridgeMixin(
                 )
                 if fork_key is not None:
                     if existing is not None:
-                        bind_account_neutral_recovery_owner(existing)
+                        force_owner = bool(
+                            incoming_turn_state or previous_response_id
+                        ) and _http_bridge_can_reconnect_ultrafast_tier_transition(
+                            existing, request_model, request_service_tier
+                        )
+                        bind_account_neutral_recovery_owner(existing, force=force_owner)
                     model_transition_parent_key = key
                     key = fork_key
                     durable_lookup = None

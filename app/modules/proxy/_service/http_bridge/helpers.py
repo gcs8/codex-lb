@@ -68,6 +68,7 @@ from app.core.metrics.prometheus import (
     http_bridge_prewarm_total,
     http_bridge_stuck_retire_total,
 )
+from app.core.openai.model_registry import canonical_service_tier_value
 from app.core.openai.models import OpenAIEvent
 from app.core.openai.parsing import parse_sse_event
 from app.core.openai.requests import (
@@ -1863,6 +1864,109 @@ def _http_bridge_models_compatible(existing_model: str | None, request_model: st
     return existing_model.strip().lower() == request_model.strip().lower()
 
 
+def _http_bridge_ultrafast_handshake_mismatch(
+    session: _HTTPBridgeSession,
+    request_model: str | None,
+    request_service_tier: str | None,
+) -> bool:
+    normalized_request_tier = (
+        canonical_service_tier_value(request_service_tier) if request_service_tier is not None else None
+    )
+    normalized_session_tier = (
+        canonical_service_tier_value(session.request_service_tier) if session.request_service_tier is not None else None
+    )
+    return "ultrafast" in (normalized_request_tier, normalized_session_tier) and (
+        normalized_session_tier != normalized_request_tier or session.request_model != request_model
+    )
+
+
+def _http_bridge_can_reconnect_ultrafast_tier_transition(
+    session: _HTTPBridgeSession,
+    request_model: str | None,
+    request_service_tier: str | None,
+) -> bool:
+    return (
+        _http_bridge_ultrafast_handshake_mismatch(session, request_model, request_service_tier)
+        and _http_bridge_models_compatible(session.request_model, request_model)
+        and _http_bridge_session_supports_service_tier(
+            session,
+            request_model=request_model,
+            request_service_tier=request_service_tier,
+        )
+    )
+
+
+def _http_bridge_ultrafast_transition_fork_key(
+    session: _HTTPBridgeSession | None,
+    key: _HTTPBridgeSessionKey,
+    *,
+    request_model: str | None,
+    request_service_tier: str | None,
+    request_scope_id: str,
+) -> _HTTPBridgeSessionKey | None:
+    if session is None or not _http_bridge_can_reconnect_ultrafast_tier_transition(
+        session, request_model, request_service_tier
+    ):
+        return None
+    return _HTTPBridgeSessionKey(
+        "internal_request_parallel",
+        sha256(f"{key.affinity_kind}\0{key.affinity_key}\0{request_scope_id}".encode()).hexdigest(),
+        key.api_key_id,
+    )
+
+
+def _http_bridge_resolve_transition_fork(
+    session: _HTTPBridgeSession | None,
+    key: _HTTPBridgeSessionKey | None,
+    request_model: str | None,
+    request_service_tier: str | None,
+    request_scope_id: str,
+) -> tuple[bool, _HTTPBridgeSessionKey | None, bool]:
+    """Return ``(needs_transition, fork_key, force_owner)`` for a model or Ultrafast tier transition."""
+    if session is None:
+        return False, None, False
+    model_mismatch = not _http_bridge_models_compatible(session.request_model, request_model)
+    tier_transition = _http_bridge_can_reconnect_ultrafast_tier_transition(session, request_model, request_service_tier)
+    if not model_mismatch and not tier_transition:
+        return False, None, False
+    if key is None or not (
+        tier_transition or is_http_bridge_account_neutral_replay(kind=key.affinity_kind, key=key.affinity_key)
+    ):
+        return True, None, False
+    fork_key = _http_bridge_transition_fork_key(
+        session,
+        key,
+        request_model=request_model,
+        request_service_tier=request_service_tier,
+        request_scope_id=request_scope_id,
+    )
+    return True, fork_key, tier_transition
+
+
+def _http_bridge_transition_fork_key(
+    session: _HTTPBridgeSession,
+    key: _HTTPBridgeSessionKey,
+    *,
+    request_model: str | None,
+    request_service_tier: str | None,
+    request_scope_id: str,
+) -> _HTTPBridgeSessionKey | None:
+    if not _http_bridge_models_compatible(session.request_model, request_model):
+        return _http_bridge_incompatible_model_fork_key(
+            key=key,
+            existing_model=session.request_model,
+            request_model=request_model,
+            request_scope_id=request_scope_id,
+        )
+    return _http_bridge_ultrafast_transition_fork_key(
+        session,
+        key,
+        request_model=request_model,
+        request_service_tier=request_service_tier,
+        request_scope_id=request_scope_id,
+    )
+
+
 def _http_bridge_compatible(
     session: _HTTPBridgeSession,
     request_model: str | None,
@@ -1871,6 +1975,8 @@ def _http_bridge_compatible(
 ) -> bool:
     """Check catalog compatibility while preserving stricter legacy reuse paths."""
 
+    if _http_bridge_ultrafast_handshake_mismatch(session, request_model, request_service_tier):
+        return False
     model_compatible = not same_model_required or _http_bridge_models_compatible(
         session.request_model,
         request_model,
@@ -2029,7 +2135,9 @@ def _http_bridge_parallel_fork_key(
         same_model_required,
     ):
         return None
-    if incoming_turn_state is not None or previous_response_id is not None:
+    if (
+        incoming_turn_state is not None or previous_response_id is not None
+    ) and not _http_bridge_can_reconnect_ultrafast_tier_transition(session, request_model, request_service_tier):
         raise ProxyResponseError(502, _http_bridge_continuity_lost_error_envelope())
 
     fork_key = _HTTPBridgeSessionKey(

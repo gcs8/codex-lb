@@ -1,0 +1,9 @@
+## MODIFIED Requirements
+
+### Requirement: Bounded measurement semantics
+Window SHALL be exactly `1h`, `24h`, or `7d`, default `24h`, with a hard maximum of seven days and an upper bound of the current server time. SQLite request reads SHALL use existing key/time indexes and SQL aggregation rather than materializing raw logs; grouped cardinality SHALL be bounded before grouping using server-owned allowlists. A summary SHALL use at most seven request-stat queries plus one quota-cohort query, independent of row count. Recorded actual tier SHALL not fall back to requested tier. Transport SHALL use upstream transport, never downstream transport; `auto` SHALL remain `configured_auto` rather than claiming HTTP or WebSocket. Cache totals SHALL sum only rows with input between 0 and 10^12, nonnegative cache measurements and cache <= input; ratio SHALL be cached/input for that measured subset, 0 for measured zero input, and null for no measured rows. Unknown counts SHALL distinguish unrecorded data from measured zero. Quotas SHALL use latest recorded primary (including legacy null window) and secondary snapshots with observation timestamps and reset ranges, never pretending an expired snapshot is a fresh measurement. A seven-day snapshot recorded in the primary slot SHALL be reported as the secondary window when the secondary slot is absent, older, or a placeholder (no positive duration and no reset); placeholders SHALL never count as measurements. The plan allowlist SHALL include `prolite` and `promax`. The tier allowlist SHALL include `ultrafast`.
+
+#### Scenario: Seeded SQLite bounded query
+- **WHEN** many historical and foreign-key rows exist and a seven-day summary is requested
+- **THEN** query plans use key/time range indexes and fixed query counts
+- **AND** malformed, negative or oversized windows cannot trigger an unbounded scan

@@ -144,3 +144,7 @@ The scheduler locates the first retained observation of the current reset identi
 For example, live ingestion can record weekly usage falling from 51% to 0%, then receive more snapshots before the scheduler runs. The earlier pair remains usable even though the latest two rows show the same reset deadline. An expired or superseded identity is not replayed, and a missing predecessor supplies no proof.
 
 The first-reset lookup can scan retained history for the selected account/window, and the following span is not row-capped. Already-claimed windows skip this lookup. This cost avoids discarding evidence at an arbitrary time or row limit; no new setting or migration is required.
+
+### Pro subscription allowances
+
+The Pro 100, 200 and 500 defaults are the 10×, 20× and 50× estimates from fork issue #44. Per-account calibration can differ. For example, a Pro Max account with an active 12× override contributes 21,168 weekly credits. Its five-hour credit estimate remains zero. A recorded short window with an outstanding reset can still constrain routing. [Fork issue #44](https://github.com/gcs8/codex-lb/issues/44) · [OpenAI Codex pricing](https://developers.openai.com/codex/pricing/)

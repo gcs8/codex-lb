@@ -13,9 +13,11 @@ from app.core.plan_types import (
 pytestmark = pytest.mark.unit
 
 
-def test_prolite_matches_pro_model_plan_entitlement():
-    assert account_plan_matches_allowed("prolite", frozenset({"pro"})) is True
-    assert account_plan_matches_allowed("prolite", frozenset({"plus"})) is False
+@pytest.mark.parametrize("plan", ["prolite", "promax"])
+def test_pro_variants_match_pro_model_plan_entitlement(plan):
+    assert normalize_account_plan_type(plan) == normalize_rate_limit_plan_type(plan) == plan
+    assert account_plan_matches_allowed(plan, frozenset({"pro"})) is True
+    assert account_plan_matches_allowed(plan, frozenset({"plus"})) is False
 
 
 def test_self_serve_business_prolite_alias_canonicalizes_to_prolite():

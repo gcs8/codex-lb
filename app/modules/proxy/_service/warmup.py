@@ -33,7 +33,7 @@ from app.db.models import Account, AccountStatus
 from app.modules.api_keys.service import TRAFFIC_CLASS_OPPORTUNISTIC, ApiKeyData, ApiKeyUsageReservationData
 from app.modules.proxy._service.support import _call_with_supported_optional_kwargs, _request_log_client_fields
 from app.modules.proxy.helpers import _header_account_id, _normalize_error_code, _parse_openai_error
-from app.modules.proxy.load_balancer import AccountSelection
+from app.modules.proxy.load_balancer import NO_PLAN_SUPPORT_FOR_MODEL, AccountSelection, _filter_accounts_for_model
 from app.modules.proxy.request_policy import (
     apply_prohibit_fast_mode,
     normalize_upstream_model_alias,
@@ -378,7 +378,20 @@ class _WarmupMixin:
         pending_proxy_error: ProxyResponseError | None = None
 
         response = None
+        payload = ResponsesCompactRequest(
+            model=warmup_model, instructions="Warmup request.", input="warmup", store=False
+        )
+        normalize_upstream_model_alias(payload)
+        if api_key and api_key.enforced_service_tier == "ultrafast":
+            payload.service_tier = "ultrafast"
+        apply_prohibit_fast_mode(payload, prohibit_fast_mode=prohibit_fast_mode, request_id=request_id)
         try:
+            if payload.service_tier == "ultrafast" and not _filter_accounts_for_model(
+                [live_account], payload.model, service_tier=payload.service_tier
+            ):
+                error_code = NO_PLAN_SUPPORT_FOR_MODEL
+                error_message = "Warmup account does not support the requested Ultrafast model"
+                return _WarmupSubmitResult(False, request_id, error_code, error_message)
             if api_key is not None and api_key.traffic_class == TRAFFIC_CLASS_OPPORTUNISTIC:
                 target_key = replace(api_key, account_assignment_scope_enabled=True, assigned_account_ids=[account.id])
                 admission = await proxy.check_opportunistic_admission(
@@ -387,7 +400,7 @@ class _WarmupMixin:
                 if admission.account is None:
                     raise ProxyRateLimitError("Warmup capacity is unavailable")
             reservation = await proxy._reserve_websocket_api_key_usage(
-                api_key, request_model=warmup_model, request_service_tier=None
+                api_key, request_model=payload.model, request_service_tier=payload.service_tier
             )
             refresh_timeout = max(1.0, float(with_dashboard_overrides(get_settings()).upstream_connect_timeout_seconds))
             live_account = await proxy._ensure_fresh_with_budget(live_account, timeout_seconds=refresh_timeout)
@@ -399,18 +412,6 @@ class _WarmupMixin:
                 upstream_proxy_pool_id = route.pool_id
                 upstream_proxy_endpoint_id = route.endpoint_id
             route_trace = UpstreamProxyRouteTrace()
-            payload = ResponsesCompactRequest(
-                model=warmup_model,
-                instructions="Warmup request.",
-                input="warmup",
-                store=False,
-            )
-            normalize_upstream_model_alias(payload)
-            apply_prohibit_fast_mode(
-                payload,
-                prohibit_fast_mode=prohibit_fast_mode,
-                request_id=request_id,
-            )
             response = await _call_with_supported_optional_kwargs(
                 _service_core_compact_responses(),
                 payload,
@@ -422,6 +423,7 @@ class _WarmupMixin:
                     "allow_direct_egress": route is None,
                     "route_trace": route_trace,
                     "chatgpt_account_id": account_header_id,
+                    "synthesize_routing_hint": payload.service_tier == "ultrafast",
                 },
             )
             if route_trace.mode is not None:
@@ -528,7 +530,7 @@ class _WarmupMixin:
                         api_key=api_key,
                         api_key_reservation=reservation,
                         response=response,
-                        request_service_tier=None,
+                        request_service_tier=payload.service_tier,
                     ),
                     name=f"warmup-settle-{account.id}",
                 )

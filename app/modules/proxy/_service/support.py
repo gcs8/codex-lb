@@ -26,7 +26,7 @@ from app.core.clients.proxy_websocket import (
 from app.core.clock import REAL_CLOCK, Clock, Scheduler
 from app.core.config.settings import get_settings
 from app.core.errors import OpenAIErrorEnvelope, OpenAIErrorParam, openai_error
-from app.core.openai.model_registry import get_model_registry
+from app.core.openai.model_registry import canonical_service_tier_value, get_model_registry
 from app.core.openai.models import OpenAIEvent
 from app.core.openai.parsing import classify_event_type
 from app.core.plan_types import account_plan_matches_allowed
@@ -42,6 +42,7 @@ from app.modules.api_keys.service import (
     ApiKeyRequestUsageBudget,
     ApiKeyUsageReservationData,
 )
+from app.modules.proxy._load_balancer.model_eligibility import _filter_accounts_for_model
 from app.modules.proxy.affinity import _AffinityPolicy
 from app.modules.proxy.affinity_observation import AffinityObservation
 from app.modules.proxy.deferred_health import DeferredAccountHealth
@@ -1503,6 +1504,12 @@ def _http_bridge_session_supports_service_tier(
         return True
 
     registry = get_model_registry()
+    if request_service_tier is not None and canonical_service_tier_value(request_service_tier) == "ultrafast":
+        return bool(
+            _filter_accounts_for_model(
+                [session.account], request_model, registry=registry, service_tier=request_service_tier
+            )
+        )
     # Mirror select_account: only apply model-account filtering when the model has
     # registry plan-presence. An operator-mapped but unadvertised slug yields an
     # authoritative-empty account catalog, which must not deny bridge session reuse.

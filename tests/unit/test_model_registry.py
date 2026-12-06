@@ -14,6 +14,7 @@ EXPECTED_CORE_MODEL_PLANS = {
     "plus",
     "pro",
     "prolite",
+    "promax",
     "team",
     "business",
     "enterprise",
@@ -27,7 +28,7 @@ EXPECTED_CORE_MODEL_PLANS = {
     "enterprise_cbp_usage_based",
 }
 
-# The 21-plan list upstream advertises for GPT-5.6
+# Bootstrap GPT-5.6 plan eligibility extends the upstream list with Pro Max
 # (codex-rs/models-manager/models.json at rust-v0.145.0).
 EXPECTED_GPT56_MODEL_PLANS = {
     "business",
@@ -47,6 +48,7 @@ EXPECTED_GPT56_MODEL_PLANS = {
     "plus",
     "pro",
     "prolite",
+    "promax",
     "quorum",
     "sci",
     "self_serve_business_usage_based",
@@ -629,6 +631,8 @@ async def test_partial_first_refresh_degrades_account_capabilities_to_unknown():
     assert registry.account_ids_for_model("gpt-5.4") is None
     assert registry.account_ids_for_model_service_tier("gpt-5.4", "priority") is None
     assert registry.plan_types_for_model_service_tier("gpt-5.4", "priority") == frozenset({"pro"})
+    assert registry.plan_types_for_model_service_tier("gpt-5.4", "ultrafast") == frozenset({"promax"})
+    assert registry.plan_types_for_model_service_tier("gpt-6.2-sol", "ultrafast") == frozenset({"promax"})
     bootstrap_models = registry.get_models_with_fallback()
     assert "gpt-5.6-sol" in bootstrap_models
     assert registry.plan_types_for_model("gpt-5.6-sol") == EXPECTED_GPT56_MODEL_PLANS

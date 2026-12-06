@@ -23,14 +23,15 @@ PLAN_CAPACITY_CREDITS_PRIMARY = {
     "business": 225.0,
     "team": 225.0,
     "edu": 225.0,
-    "pro": 1500.0,
-    "prolite": 1125.0,
+    "pro": 0.0,
+    "prolite": 0.0,
+    "promax": 0.0,
     "enterprise": 1500.0,
 }
 
 # Subscription quotas are published per MONTH: Plus = 7,560 credits, and each
-# plan is a multiple of Plus (Pro 100 / "prolite" = 5x, Pro 200 = 10x). The
-# 7-day ("secondary") window is the same allowance pro-rated to a week. These
+# plan is a multiple of Plus. The 7-day ("secondary") window is the same
+# allowance pro-rated to a week. These
 # monthly values were previously used directly as weekly capacity, which
 # overstated every weekly pool by 30/7 (~4.3x).
 PLUS_MONTHLY_QUOTA_CREDITS = 7560.0
@@ -42,10 +43,9 @@ PLAN_QUOTA_TIER_MULTIPLIERS = {
     "business": 1.0,
     "team": 1.0,
     "edu": 1.0,
-    "prolite": 5.0,
-    # Current Pro 200. Grandfathered Pro 200 (20x until 2026-10-29) is
-    # under-stated here, which only makes pacing conservative.
-    "pro": 10.0,
+    "prolite": 10.0,
+    "pro": 20.0,
+    "promax": 50.0,
     "enterprise": 10.0,
 }
 
@@ -255,12 +255,14 @@ def summarize_usage_window(
     window_minutes_values: set[int] = set()
 
     for row in usage_rows:
+        account = account_map.get(row.account_id)
+        capacity = capacity_for_account(account, window)
+        if capacity == 0.0 and primary_window_inapplicable(account.plan_type if account else None, row.window_minutes):
+            continue
         if row.reset_at is not None:
             reset_candidates.append(row.reset_at)
         if row.window_minutes is not None and row.window_minutes > 0:
             window_minutes_values.add(row.window_minutes)
-        account = account_map.get(row.account_id)
-        capacity = capacity_for_account(account, window)
         if row.used_percent is None or capacity is None:
             continue
         total_capacity += capacity
@@ -293,6 +295,14 @@ def capacity_for_plan(plan_type: str | None, window: str) -> float | None:
     if window_key == "monthly":
         return PLAN_CAPACITY_CREDITS_MONTHLY.get(normalized)
     return None
+
+
+def primary_window_inapplicable(plan_type: str | None, window_minutes: int | None) -> bool:
+    """Pro can retain real short-window observations even without a published credit capacity."""
+    plan = normalize_account_plan_type(plan_type)
+    if plan is None or PLAN_CAPACITY_CREDITS_PRIMARY.get(plan) != 0.0:
+        return False
+    return plan == "free" or window_minutes is None or not 0 < window_minutes < DEFAULT_WINDOW_MINUTES_SECONDARY
 
 
 def default_window_minutes(window: str) -> int | None:
@@ -361,6 +371,8 @@ def expire_elapsed_window_rows(
 def normalize_weekly_only_rows(
     primary_rows: Iterable[UsageWindowRow],
     secondary_rows: Iterable[UsageWindowRow],
+    *,
+    account_map: Mapping[str, Account] | None = None,
 ) -> tuple[list[UsageWindowRow], list[UsageWindowRow]]:
     # Some plans (notably free) can report only one weekly window in the
     # primary slot. Re-map those rows into secondary so downstream 5h/7d
@@ -376,6 +388,10 @@ def normalize_weekly_only_rows(
             if should_use_weekly_primary(primary_row, secondary_row):
                 normalized_secondary_by_account[account_id] = primary_row
             continue
+        if account_map is not None:
+            account = account_map.get(account_id)
+            if account and primary_window_inapplicable(account.plan_type, primary_row.window_minutes):
+                continue
         normalized_primary.append(primary_row)
 
     return normalized_primary, list(normalized_secondary_by_account.values())

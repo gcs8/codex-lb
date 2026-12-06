@@ -422,12 +422,17 @@ def _compute_pooled_credits(
     primary_rows, secondary_rows = usage_core.normalize_weekly_only_rows(
         primary_rows_raw,
         secondary_rows_raw,
+        account_map=account_map,
     )
     now_epoch = int(time.time())
     # A live primary sample is one whose reset has not elapsed; when none
     # exists (upstream stopped reporting the short window), the pooled
     # primary bar must read absent rather than frozen or optimistic.
-    has_live_primary = any(row.reset_at is None or row.reset_at > now_epoch for row in primary_rows)
+    has_live_primary = any(
+        (row.reset_at is None or row.reset_at > now_epoch)
+        and usage_core.capacity_for_account(account_map[row.account_id], "primary") != 0.0
+        for row in primary_rows
+    )
     primary_rows = usage_core.expire_elapsed_window_rows(primary_rows, now_epoch=now_epoch)
     # Secondary (weekly) rows pool raw: upstream still reports long windows,
     # so an elapsed sample is transient staleness the next refresh rewrites —

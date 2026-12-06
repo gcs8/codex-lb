@@ -59,7 +59,7 @@ non-pending-deletion accounts. Windows use each account's latest recorded snapsh
 (legacy null window means primary), not a live refresh. `primary` is the 5-hour window and
 `secondary` the weekly one: weekly-only plans (Pro, Pro Lite) that report their 7-day window
 in the primary slot are normalized to `secondary`, and a zero-duration slot with no reset is
-treated as absent rather than 0 % used. Plans are `free`, `plus`, `prolite`, `pro`, `team`,
+treated as absent rather than 0 % used. Plans are `free`, `plus`, `prolite`, `pro`, `promax`, `team`,
 `business`, `enterprise`, `edu`, else `unknown`. Each window contains exactly:
 
 - `known_accounts`: count with valid finite percentages in [0,100].
@@ -73,9 +73,9 @@ ranges let consumers distinguish partial/stale coverage from a measured zero.
 
 ## Bounded labels and SQLite cost
 
-Plans: free, plus, prolite, pro, team, business, enterprise, edu; statuses: active,
+Plans: free, plus, prolite, pro, promax, team, business, enterprise, edu; statuses: active,
 rate_limited, quota_exceeded, paused, reauth_required, deactivated. Tiers: auto,
-default, flex, priority, scale. Errors: stream_incomplete, server_error, overloaded,
+default, flex, priority, ultrafast, scale. Errors: stream_incomplete, server_error, overloaded,
 rate_limit_exceeded, insufficient_quota, upstream_error, timeout,
 invalid_request_error, model_not_found, authentication_error.
 

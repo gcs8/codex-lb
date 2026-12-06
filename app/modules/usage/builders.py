@@ -302,7 +302,11 @@ def _build_account_history(
         used_percent = usage.used_percent if usage else None
         used_percent_value = float(used_percent) if used_percent is not None else None
         remaining_percent = usage_core.remaining_percent_from_used(used_percent_value)
-        if remaining_percent is None:
+        if window == "primary" and usage_core.primary_window_inapplicable(
+            account.plan_type, usage.window_minutes if usage else None
+        ):
+            remaining_percent = None
+        elif remaining_percent is None:
             remaining_percent = missing_remaining_percent
         capacity = usage_core.capacity_for_account(account, window)
         remaining_credits = usage_core.remaining_credits_from_percent(used_percent_value, capacity)

@@ -77,6 +77,7 @@ from app.core.errors import (
 )
 from app.core.exceptions import AppError, ProxyAuthError
 from app.core.openai.exceptions import ClientPayloadError
+from app.core.openai.model_registry import canonical_service_tier_value
 from app.core.openai.models import OpenAIEvent
 from app.core.openai.parsing import (
     _LIFECYCLE_EVENT_TYPES,
@@ -1558,6 +1559,7 @@ class _WebSocketMixin:
         )
         account: Account | None = None
         account_lease: AccountLease | None = None
+        upstream_ultrafast_model: str | None = None
         upstream_requires_security_work_authorized: bool | None = None
         upstream_turn_state: str | None = _sticky_key_from_turn_state_header(headers)
         # Synthesized downstream state arrives through its explicit provenance
@@ -1599,7 +1601,7 @@ class _WebSocketMixin:
 
         async def retire_current_upstream() -> None:
             nonlocal account, upstream, upstream_control, upstream_reader
-            nonlocal upstream_requires_security_work_authorized
+            nonlocal upstream_requires_security_work_authorized, upstream_ultrafast_model
             if upstream_control is not None:
                 upstream_control.reconnect_requested = True
             if upstream_reader is not None:
@@ -1620,6 +1622,7 @@ class _WebSocketMixin:
             await release_current_account_lease()
             account = None
             upstream_requires_security_work_authorized = None
+            upstream_ultrafast_model = None
 
         async def quiesce_current_upstream_reader_after_send_failure() -> bool:
             """Stop one reader before its control owner can be retired."""
@@ -2378,14 +2381,26 @@ class _WebSocketMixin:
                             key: value for key, value in filtered_headers.items() if key.lower() != "x-codex-turn-state"
                         }
 
+                requested_is_ultrafast = (
+                    request_state is not None
+                    and request_state.requested_service_tier is not None
+                    and canonical_service_tier_value(request_state.requested_service_tier) == "ultrafast"
+                )
                 if (
                     request_state is not None
                     and upstream is not None
                     and account is not None
-                    and request_state.require_security_work_authorized
+                    and (
+                        request_state.require_security_work_authorized
+                        or requested_is_ultrafast
+                        or upstream_ultrafast_model is not None
+                    )
                 ):
                     capability_account_reusable = False
-                    if upstream_requires_security_work_authorized:
+                    requested_ultrafast_model = request_state.model if requested_is_ultrafast else None
+                    if (
+                        not request_state.require_security_work_authorized or upstream_requires_security_work_authorized
+                    ) and requested_ultrafast_model == upstream_ultrafast_model:
                         try:
                             (
                                 revalidated_account,
@@ -2506,6 +2521,7 @@ class _WebSocketMixin:
                         api_key=request_state.api_key or api_key,
                         affinity_policy=request_state.affinity_policy,
                         model=request_state.model,
+                        service_tier=request_state.requested_service_tier,
                         preferred_account_id=account.id,
                         require_security_work_authorized=request_state.require_security_work_authorized,
                         fallback_on_preferred_account_unavailable=False,
@@ -2754,6 +2770,12 @@ class _WebSocketMixin:
                         # owner when a transparent replay reconnects.
                         upstream_turn_state = None
                     upstream_account_id = account.id
+                    upstream_ultrafast_model = (
+                        request_state.model
+                        if request_state.requested_service_tier is not None
+                        and canonical_service_tier_value(request_state.requested_service_tier) == "ultrafast"
+                        else None
+                    )
                     upstream_requires_security_work_authorized = request_state.require_security_work_authorized
                     upstream_turn_state = _facade()._upstream_turn_state_from_socket(upstream) or upstream_turn_state
                     upstream_control = _WebSocketUpstreamControl()
@@ -4985,7 +5007,7 @@ class _WebSocketMixin:
                     "allow_direct_egress": route is None,
                     # This opener already selected a subscription account.
                     # Preconnect without a model has no hint; reused sockets
-                    # retain their original handshake, as in the Codex CLI.
+                    # retain their original handshake. Ultrafast tier changes reconnect above.
                     "routing_hint": (
                         (request_state.model, request_state.requested_service_tier)
                         if request_state is not None and request_state.model is not None

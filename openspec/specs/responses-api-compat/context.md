@@ -123,11 +123,7 @@ documents `ultrafast` as an access-controlled processing tier currently
 available for `gpt-5.6-sol`. codex-lb forwards this canonical value unchanged;
 it does not grant Ultrafast access by itself.
 
-Account eligibility comes from live or retained per-account upstream catalog
-metadata. The bundled bootstrap catalog deliberately does not advertise
-Ultrafast. If no account advertises the tier, an explicit Ultrafast request
-cannot select an eligible account; API-key enforcement follows the existing
-model-capability fallback when the model itself does not advertise the tier.
+Before per-account discovery, the proxy restricts Ultrafast to model-eligible Pro Max subscriptions. Once discovery is authoritative, the selected account must advertise Ultrafast for the requested model. The same rule applies to an enforced API-key tier and to aliases such as `gpt-6.2-sol-ultrafast`. A pool with no matching account refuses the request.
 
 Send a Responses request with:
 

@@ -87,11 +87,11 @@ def _encode_jwt(payload: dict) -> str:
     return f"header.{body}.sig"
 
 
-def _make_auth_json(account_id: str, email: str) -> dict:
+def _make_auth_json(account_id: str, email: str, *, plan_type: str = "plus") -> dict:
     payload = {
         "email": email,
         "chatgpt_account_id": account_id,
-        "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"},
+        "https://api.openai.com/auth": {"chatgpt_plan_type": plan_type},
     }
     return {
         "tokens": {
@@ -103,8 +103,8 @@ def _make_auth_json(account_id: str, email: str) -> dict:
     }
 
 
-async def _import_account(async_client, account_id: str, email: str) -> str:
-    auth_json = _make_auth_json(account_id, email)
+async def _import_account(async_client, account_id: str, email: str, *, plan_type: str = "plus") -> str:
+    auth_json = _make_auth_json(account_id, email, plan_type=plan_type)
     files = {"auth_json": ("auth.json", json.dumps(auth_json), "application/json")}
     response = await async_client.post("/api/accounts/import", files=files)
     assert response.status_code == 200
@@ -3340,7 +3340,7 @@ async def test_v1_responses_ultrafast_cost_logs_and_settlement(
     )
     assert created.status_code == 200
     key = created.json()
-    await _import_account(async_client, "acc_ultrafast_cost", "ultrafast-cost@example.test")
+    await _import_account(async_client, "acc_ultrafast_cost", "ultrafast-cost@example.test", plan_type="promax")
     seen = {"calls": 0}
     recorded = asyncio.Event()
     settled = asyncio.Event()

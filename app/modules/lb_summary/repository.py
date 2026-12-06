@@ -15,9 +15,9 @@ from app.core.usage import DEFAULT_WINDOW_MINUTES_SECONDARY
 from app.db.models import Account, RequestLog, UsageHistory
 
 # Closed, server-owned labels. Never derive these from request data or a dynamic registry.
-PLANS = ("free", "plus", "prolite", "pro", "team", "business", "enterprise", "edu")
+PLANS = ("free", "plus", "prolite", "pro", "promax", "team", "business", "enterprise", "edu")
 STATUSES = ("active", "rate_limited", "quota_exceeded", "paused", "reauth_required", "deactivated")
-TIERS = ("auto", "default", "flex", "priority", "scale")
+TIERS = ("auto", "default", "flex", "priority", "ultrafast", "scale")
 ERRORS = (
     "stream_incomplete",
     "server_error",
