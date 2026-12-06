@@ -1,0 +1,3 @@
+- [x] Port the import dialog, sort modes and plan filter to the fork.
+- [x] Sync all three locales, the frontend architecture requirements and operator documentation.
+- [x] Verify the Accounts page at 1440px and 3840px and run the requested local checks.

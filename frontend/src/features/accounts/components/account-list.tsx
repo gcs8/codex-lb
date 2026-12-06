@@ -23,7 +23,9 @@ import {
 } from "@/features/accounts/sorting";
 import { useAccountQuotaDisplayStore } from "@/hooks/use-account-quota-display";
 import { cn } from "@/lib/utils";
-import { formatSlug } from "@/utils/formatters";
+import { accountPlanName, formatSlug } from "@/utils/formatters";
+
+const ALL_PLANS = "all";
 
 const STATUS_FILTER_OPTIONS = ["all", "active", "paused", "rate_limited", "quota_exceeded", "reauth_required", "deactivated"];
 
@@ -52,15 +54,25 @@ export function AccountList({
 }: AccountListProps) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
+  const [planFilter, setPlanFilter] = useState(ALL_PLANS);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [helpOpen, setHelpOpen] = useState(false);
   const [chooserOpen, setChooserOpen] = useState(false);
   const quotaDisplay = useAccountQuotaDisplayStore((s) => s.quotaDisplay);
   const activeSortMode = sortMode ?? DEFAULT_ACCOUNT_SORT_MODE;
 
+  const plans = useMemo(
+    () => [...new Set(accounts.map((account) => accountPlanName(account.planType)).filter(Boolean))].sort(),
+    [accounts],
+  );
+  const selectedPlan = plans.find((plan) => `plan:${plan}` === planFilter);
+
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return sortAccountsForDisplay(accounts, quotaDisplay, activeSortMode).filter((account) => {
+      if (selectedPlan && accountPlanName(account.planType) !== selectedPlan) {
+        return false;
+      }
       if (statusFilter !== "all" && account.status !== statusFilter) {
         return false;
       }
@@ -72,15 +84,16 @@ export function AccountList({
         (account.alias?.toLowerCase().includes(needle) ?? false) ||
         account.displayName.toLowerCase().includes(needle) ||
         account.accountId.toLowerCase().includes(needle) ||
-        account.planType.toLowerCase().includes(needle)
+        account.planType.toLowerCase().includes(needle) ||
+        accountPlanName(account.planType).toLowerCase().includes(needle)
       );
     });
-  }, [accounts, quotaDisplay, search, statusFilter, activeSortMode]);
+  }, [accounts, quotaDisplay, search, statusFilter, activeSortMode, selectedPlan]);
 
   return (
     <div className="flex max-h-[calc(100dvh-15rem)] min-h-0 min-w-0 flex-1 flex-col space-y-3">
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div className="relative min-w-0 sm:col-span-2">
+        <div className="relative min-w-0">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/60" aria-hidden />
           <Input
             placeholder={t("accounts.list.searchPlaceholder")}
@@ -89,6 +102,17 @@ export function AccountList({
             className="h-8 pl-8"
           />
         </div>
+        <Select value={selectedPlan ? planFilter : ALL_PLANS} onValueChange={setPlanFilter}>
+          <SelectTrigger size="sm" className="w-full min-w-0" aria-label={t("accounts.list.planFilterAria")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL_PLANS}>{t("accounts.list.allPlans")}</SelectItem>
+            {plans.map((plan) => (
+              <SelectItem key={plan} value={`plan:${plan}`}>{formatSlug(plan)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
           <SelectTrigger
             size="sm"

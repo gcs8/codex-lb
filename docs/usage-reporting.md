@@ -15,6 +15,12 @@ The **Request Logs** token cell shows total tokens, with reported cached-input a
 
 The **Reports** page shows the reported reasoning total for the selected date range and filters. Its coverage count states how many requests supplied a reasoning value. The daily breakdown and CSV export include the same reasoning field.
 
+## Filtering accounts and sorting quota
+
+On the Accounts page, choose a subscription plan and combine it with search or status. Pro Lite and Pro Max each have their own filter when present in the pool.
+
+Choose a sort order to compare status or remaining 5-hour, weekly, or monthly quota in either direction. Unknown quota values appear last. Zero means that the quota is exhausted. The browser remembers your choice. The default is **Most reset credits**.
+
 ## Missing Usage
 
 A reported zero remains `0`. A missing value remains unknown and appears as `—` in the daily report or is omitted from request details. codex-lb does not turn missing usage into zero.
@@ -62,4 +68,4 @@ For key-scoped usage, `/v1/usage` and `/v1/lb/summary` require a registered prox
 
 ---
 
-*Specs: [frontend-architecture](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/frontend-architecture) · [upstream-metadata](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/upstream-metadata) · [usage-refresh-policy](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/usage-refresh-policy)*
+*Specs: [frontend-architecture](https://github.com/gcs8/codex-lb/tree/ryoko/integration/openspec/specs/frontend-architecture) · [upstream-metadata](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/upstream-metadata) · [usage-refresh-policy](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/usage-refresh-policy)*

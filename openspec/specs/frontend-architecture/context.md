@@ -76,3 +76,9 @@ If overview, projections, and request-log options return successfully while the 
 ### Testing notes
 
 The product-boundary regression renders the real `/dashboard` App route with the production query retry policy and MSW handlers. It counts each request family, seeds unique values for a statistic, quota surface, projection metric, and account control, focuses and keyboard-activates native Retry, holds the recovered listing response pending long enough to assert all healthy surfaces remain mounted, and then verifies the recovered row.
+
+## Working with an account pool
+
+Accounts uses the existing single-file import endpoint once per selected file. If the second of three imports fails, retry submits the second and third files. Each successful import refreshes the same account data as an individual import.
+
+Plan options come from the accounts visible to the current operator. For example, selecting Pro Lite, Active and lowest weekly quota shows active Pro Lite accounts with exhausted weekly quota first and missing weekly quota last. The browser stores only the sort mode. An invalid preference or unavailable storage falls back to the existing Most reset credits default on the next visit.
