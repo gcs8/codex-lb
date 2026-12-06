@@ -19,7 +19,6 @@ EPOCH = naive_utc_to_epoch(NOW)
 
 @pytest.fixture
 def fixed_clock(monkeypatch):
-    monkeypatch.setattr("app.modules.proxy.api.utcnow", lambda: NOW, raising=False)
     monkeypatch.setattr("time.time", lambda: float(EPOCH))
 
 
@@ -141,25 +140,15 @@ async def test_all_elapsed_or_unknown_reset_windows_are_not_fabricated(
 
 
 @pytest.mark.parametrize("weekly_primary", [False, True])
-async def test_secondary_raw_policy_and_header_comparator(async_client, app_instance, fixed_clock, weekly_primary):
+async def test_elapsed_weekly_limit_is_omitted_in_either_storage_slot(
+    async_client, app_instance, fixed_clock, weekly_primary
+):
     await _seed("primary" if weekly_primary else "secondary", offset=-21 * 86400, duration=10080, live=False)
     key = await _key()
     before = await _raw_rows()
     response = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {key}"})
     assert response.status_code == 200
-    assert response.json()["upstream_limits"] == [
-        {
-            "limit_type": "credits",
-            "limit_window": "7d",
-            # One Plus account, weekly = 7,560/month x 7/30 (gcs8/codex-lb#7).
-            "max_value": 1764,
-            "current_value": 1764,
-            "remaining_value": 0,
-            "model_filter": None,
-            "reset_at": _iso(EPOCH - 21 * 86400),
-            "source": "aggregate",
-        }
-    ]
+    assert response.json()["upstream_limits"] == response.json()["limits"] == []
     assert response.json()["account_pool_usage"] == {"primary": None, "secondary": 0.0}
     # Native headers already expire weekly display rows. That is not admission policy.
     service = get_proxy_service_for_app(app_instance)
@@ -215,23 +204,22 @@ async def test_hidden_elapsed_aggregate_and_unpromised_v1_trailing_slash(async_c
     assert slash.json()["error"]["code"] == "not_found"
 
 
-async def test_secondary_silent_reset_still_requires_owner_policy(async_client, fixed_clock):
-    await _seed("secondary", offset=-21 * 86400, duration=10080)
+async def test_elapsed_weekly_sample_is_excluded_from_aggregate_capacity_and_usage(async_client, fixed_clock):
+    await _seed("secondary", offset=0, duration=10080)
     key = await _key()
     before = await _raw_rows()
     response = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {key}"})
     assert response.status_code == 200
-    # Intentionally unresolved: expiring this row would advertise free weekly credits.
     assert response.json()["upstream_limits"] == [
         {
             "limit_type": "credits",
             "limit_window": "7d",
-            # Two Plus accounts at 1,764 weekly each, 60 % used (gcs8/codex-lb#7).
-            "max_value": 3528,
-            "current_value": 2117,
+            # Only the live Plus account contributes to this aggregate.
+            "max_value": 1764,
+            "current_value": 353,
             "remaining_value": 1411,
             "model_filter": None,
-            "reset_at": _iso(EPOCH - 21 * 86400),
+            "reset_at": _iso(EPOCH + 3600),
             "source": "aggregate",
         }
     ]
@@ -261,3 +249,33 @@ async def test_nonapplicable_old_short_bucket_does_not_fabricate_primary(async_c
     assert [row["limit_window"] for row in response.json()["upstream_limits"]] == ["monthly"]
     assert response.json()["account_pool_usage"]["primary"] is None
     assert await _raw_rows() == before
+
+
+@pytest.mark.parametrize("weekly_slot", ["primary", "secondary"])
+@pytest.mark.parametrize(
+    ("monthly_lead", "visible_windows"),
+    [(6, ["monthly"]), (5, ["7d", "monthly"]), (-6, ["7d"])],
+)
+async def test_free_account_switches_weekly_and_monthly_windows(
+    async_client, fixed_clock, weekly_slot, monthly_lead, visible_windows
+):
+    async with SessionLocal() as session:
+        session.add(_account("switching", "free"))
+        await session.flush()
+        for slot, minutes, offset in [(weekly_slot, 10080, 0), ("monthly", 43200, monthly_lead)]:
+            session.add(
+                UsageHistory(
+                    account_id="switching",
+                    window=slot,
+                    window_minutes=minutes,
+                    recorded_at=NOW - timedelta(minutes=1) + timedelta(seconds=offset),
+                    used_percent=35.0,
+                    reset_at=EPOCH + 3600,
+                )
+            )
+        await session.commit()
+
+    key = await _key()
+    response = await async_client.get("/v1/usage", headers={"Authorization": f"Bearer {key}"})
+    assert response.status_code == 200
+    assert [row["limit_window"] for row in response.json()["upstream_limits"]] == visible_windows
