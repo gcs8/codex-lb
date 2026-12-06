@@ -1,5 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Clock, Flame, RotateCcw } from "lucide-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ import {
   formatQuotaResetLabel,
   formatResetRelative,
   formatSingleUnitRemaining,
+  formatTimeLong,
   formatWindowLabel,
 } from "@/utils/formatters";
 
@@ -100,11 +102,12 @@ function formatAdditionalLimitName(limitName: string, quotaKey?: string | null):
   return ADDITIONAL_LIMIT_LABELS[normalized] ?? limitName.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function formatResetCountdown(resetAt: number | null): string | null {
+function formatResetCountdown(resetAt: number | null, t: TFunction): string | null {
   if (resetAt === null) return null;
   const diffMs = resetAt * 1000 - Date.now();
-  if (diffMs <= 0) return "resetting";
-  return formatResetRelative(diffMs);
+  if (diffMs < -5 * 60_000) return t("accounts.usage.noRecentData");
+  if (diffMs <= 0) return t("formatters.resetting");
+  return t("accounts.usage.resetsAt", { label: formatResetRelative(diffMs) });
 }
 
 function AdditionalQuotaRow({
@@ -118,12 +121,7 @@ function AdditionalQuotaRow({
 }) {
   const { t } = useTranslation();
   const clamped = Math.max(0, Math.min(100, usedPercent));
-  const countdown = formatResetCountdown(resetAt);
-  const countdownLabel = countdown === "resetting"
-    ? t("formatters.resetting")
-    : countdown
-      ? t("accounts.usage.resetsAt", { label: countdown })
-      : null;
+  const countdownLabel = formatResetCountdown(resetAt, t);
 
   return (
     <div className="space-y-1.5">
@@ -240,6 +238,7 @@ function AccountUsagePanelContent({
   onReset,
 }: AccountUsagePanelProps) {
   const { t } = useTranslation();
+  const dateDisplayFormat = useDateDisplayFormatStore((state) => state.dateDisplayFormat);
   const primaryState = useSmoothPercent(account.usage?.primaryRemainingPercent ?? null);
   const secondaryState = useSmoothPercent(account.usage?.secondaryRemainingPercent ?? null);
   const monthlyState = useSmoothPercent(account.usage?.monthlyRemainingPercent ?? null);
@@ -314,20 +313,30 @@ function AccountUsagePanelContent({
                   </span>
                 ) : null}
               </p>
-              {quota.primaryWindow != null ? (
-                <AdditionalQuotaRow
-                  label={formatWindowLabel("primary", quota.primaryWindow.windowMinutes ?? null)}
-                  usedPercent={quota.primaryWindow.usedPercent}
-                  resetAt={quota.primaryWindow.resetAt ?? null}
-                />
-              ) : null}
-              {quota.secondaryWindow != null ? (
-                <AdditionalQuotaRow
-                  label={formatWindowLabel("secondary", quota.secondaryWindow.windowMinutes ?? null)}
-                  usedPercent={quota.secondaryWindow.usedPercent}
-                  resetAt={quota.secondaryWindow.resetAt ?? null}
-                />
-              ) : null}
+              {quota.state === "standby" ? (
+                <p className="text-xs text-muted-foreground">{t("accounts.usage.reserveStandby")}</p>
+              ) : quota.state === "not_offered" ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("accounts.usage.reserveNotOffered", { date: formatTimeLong(quota.lastRecordedAt, dateDisplayFormat).date })}
+                </p>
+              ) : (
+                <>
+                  {quota.primaryWindow != null ? (
+                    <AdditionalQuotaRow
+                      label={formatWindowLabel("primary", quota.primaryWindow.windowMinutes ?? null)}
+                      usedPercent={quota.primaryWindow.usedPercent}
+                      resetAt={quota.primaryWindow.resetAt ?? null}
+                    />
+                  ) : null}
+                  {quota.secondaryWindow != null ? (
+                    <AdditionalQuotaRow
+                      label={formatWindowLabel("secondary", quota.secondaryWindow.windowMinutes ?? null)}
+                      usedPercent={quota.secondaryWindow.usedPercent}
+                      resetAt={quota.secondaryWindow.resetAt ?? null}
+                    />
+                  ) : null}
+                </>
+              )}
             </div>
           ))}
         </div>

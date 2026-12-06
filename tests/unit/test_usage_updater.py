@@ -3692,8 +3692,9 @@ async def test_additional_rate_limits_written_to_additional_repo(monkeypatch) ->
                 },
                 "additional_rate_limits": [
                     {
-                        "limit_name": "o-pro",
-                        "metered_feature": "o_pro",
+                        "quota_key": "gpt_reserve",
+                        "limit_name": "Reserve",
+                        "metered_feature": "base_model_inference",
                         "rate_limit": {
                             "primary_window": {
                                 "used_percent": 50.0,
@@ -3729,16 +3730,17 @@ async def test_additional_rate_limits_written_to_additional_repo(monkeypatch) ->
 
     primary = by_window["primary"]
     assert primary.account_id == "acc_add"
-    assert primary.limit_name == "o-pro"
-    assert primary.metered_feature == "o_pro"
+    assert primary.quota_key == "gpt_reserve"
+    assert primary.limit_name == "Reserve"
+    assert primary.metered_feature == "base_model_inference"
     assert primary.used_percent == 50.0
     assert primary.reset_at == 1735689600
     assert primary.window_minutes == 5
 
     secondary = by_window["secondary"]
     assert secondary.account_id == "acc_add"
-    assert secondary.limit_name == "o-pro"
-    assert secondary.metered_feature == "o_pro"
+    assert secondary.limit_name == "Reserve"
+    assert secondary.metered_feature == "base_model_inference"
     assert secondary.used_percent == 75.0
     assert secondary.reset_at == 2120  # now_epoch(2000) + 120
     assert secondary.window_minutes == 60
@@ -4004,7 +4006,7 @@ async def test_additional_only_account_not_repolled_within_interval(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_additional_rate_limits_empty_list_writes_nothing(monkeypatch) -> None:
+async def test_empty_additional_limits_preserve_only_last_reserve_observation(monkeypatch) -> None:
 
     async def stub_fetch_usage(**_: Any) -> UsagePayload:
         return UsagePayload.model_validate(
@@ -4027,10 +4029,14 @@ async def test_additional_rate_limits_empty_list_writes_nothing(monkeypatch) -> 
     updater = UsageUpdater(usage_repo, accounts_repo=None, additional_usage_repo=additional_repo)
     acc = _make_account("acc_empty", "workspace_empty", email="empty@example.com")
 
+    for key in ("codex_spark", "gpt_reserve"):
+        additional_repo.entries.append(AdditionalUsageEntry(acc.id, key, "usage", "primary", 0, None, 10080))
+
     await updater.refresh_accounts([acc], latest_usage={})
 
-    assert len(additional_repo.entries) == 0
-    assert additional_repo.deleted_account_ids == ["acc_empty"]
+    assert len(additional_repo.entries) == 2
+    assert additional_repo.deleted_account_ids == []
+    assert additional_repo.deleted_account_limit_pairs == [(acc.id, "codex_spark")]
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ import pytest
 
 from app.core.crypto import TokenEncryptor
 from app.core.usage.models import UsagePayload
-from app.core.utils.time import utcnow
+from app.core.utils.time import naive_utc_to_epoch, utcnow
 from app.db.models import Account, AccountStatus
 from app.db.session import SessionLocal
 from app.modules.accounts.repository import AccountsRepository
@@ -229,3 +229,59 @@ async def test_dashboard_overview_omits_aggregated_additional_quotas_even_when_p
 
     data = response.json()
     assert "additionalQuotas" not in data
+
+
+@pytest.mark.asyncio
+async def test_accounts_age_out_spark_and_keep_last_reserve_offer(async_client, db_setup, monkeypatch):
+    now = utcnow().replace(microsecond=0)
+    account_id = "reserve-account"
+    monkeypatch.setattr("app.modules.accounts.service.utcnow", lambda: now)
+
+    async def quotas():
+        response = await async_client.get("/api/accounts")
+        assert response.status_code == 200
+        account = next(item for item in response.json()["accounts"] if item["accountId"] == account_id)
+        return {q["quotaKey"]: q for q in account["additionalQuotas"]}
+
+    async with SessionLocal() as session:
+        await AccountsRepository(session).upsert(_make_account(account_id, "reserve@example.com"))
+        repo = AdditionalUsageRepository(session)
+        for window, duration in (("primary", 300), ("secondary", 10080)):
+            await repo.add_entry(
+                account_id, "codex_other", "codex_bengalfox", window, 37, window_minutes=duration, recorded_at=now
+            )
+        await repo.add_entry(
+            account_id,
+            "gpt_reserve",
+            "base_model_inference",
+            "primary",
+            0,
+            reset_at=naive_utc_to_epoch(now + timedelta(days=7)),
+            recorded_at=now,
+        )
+        reserve = (await quotas())["gpt_reserve"]
+        assert (reserve["displayLabel"], reserve["state"]) == ("Luna Reserve", "standby")
+        observed = reserve["lastRecordedAt"]
+        assert observed == now.isoformat() + "Z"
+
+        now += timedelta(days=7)
+        spark = (await quotas())["codex_spark"]
+        assert spark["primaryWindow"] is None
+        assert spark["secondaryWindow"]["usedPercent"] == 37
+        now += timedelta(seconds=1)
+        expired = await quotas()
+        assert set(expired) == {"gpt_reserve"}
+        assert expired["gpt_reserve"]["state"] == "not_offered"
+        assert expired["gpt_reserve"]["lastRecordedAt"] == observed
+        assert expired["gpt_reserve"]["routingPolicy"] == "inherit"
+        assert expired["gpt_reserve"]["primaryWindow"] is None
+
+        reset = naive_utc_to_epoch(now + timedelta(days=2))
+        await repo.add_entry(
+            account_id, "gpt_reserve", "base_model_inference", "secondary", 12, reset_at=reset, recorded_at=now
+        )
+        active = (await quotas())["gpt_reserve"]
+        assert active["state"] == "active"
+        assert active["secondaryWindow"]["resetAt"] == reset
+        assert active["secondaryWindow"]["usedPercent"] == 12
+        assert active["primaryWindow"] is None

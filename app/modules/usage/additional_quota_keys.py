@@ -9,6 +9,7 @@ from typing import TypedDict
 
 from app.core.config.settings import get_settings
 
+LUNA_RESERVE_QUOTA_KEY = "gpt_reserve"
 _NORMALIZE_PATTERN = re.compile(r"[^a-z0-9]+")
 ADDITIONAL_QUOTA_ROUTING_POLICIES = frozenset({"inherit", "burn_first", "normal", "preserve"})
 
@@ -291,6 +292,8 @@ def canonicalize_additional_quota_key(
             return resolved
 
     normalized_quota_key = _normalize_identifier(quota_key)
+    if normalized_quota_key == LUNA_RESERVE_QUOTA_KEY:
+        return normalized_quota_key
     if normalized_quota_key is not None:
         resolved = quota_key_alias_to_quota_key.get(normalized_quota_key)
         if resolved is not None:
@@ -375,5 +378,7 @@ def get_additional_display_label_for_quota_key(quota_key: str | None) -> str | N
     resolved_key = canonicalize_additional_quota_key(quota_key=quota_key)
     if resolved_key is None:
         return None
+    if resolved_key == LUNA_RESERVE_QUOTA_KEY:
+        return "Luna Reserve"
     definition = by_quota_key.get(resolved_key)
     return definition.display_label if definition is not None else None

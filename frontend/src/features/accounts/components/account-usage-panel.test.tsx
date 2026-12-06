@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AccountUsagePanel } from "@/features/accounts/components/account-usage-panel";
 import { useDateDisplayFormatStore } from "@/hooks/use-date-format";
+import i18n from "@/i18n";
 import { createAccountSummary, createAccountTrends } from "@/test/mocks/factories";
 import { formatDateTimeInline } from "@/utils/formatters";
 
@@ -238,6 +239,88 @@ describe("AccountUsagePanel", () => {
     expect(screen.queryByText("Weekly remaining")).not.toBeInTheDocument();
     expect(screen.getByText("Monthly remaining")).toBeInTheDocument();
     expect(screen.getByText("85%")).toBeInTheDocument();
+  });
+
+  it("bounds overdue additional-quota resets at 5 minutes and switches to No recent data", () => {
+    const nowSec = Math.floor(new Date("2026-01-01T00:00:00.000Z").getTime() / 1000);
+    const account = createAccountSummary({
+      additionalQuotas: [
+        {
+          limitName: "codex_spark",
+          meteredFeature: "codex_spark",
+          quotaKey: "codex_spark",
+          routingPolicy: "inherit",
+          primaryWindow: { usedPercent: 10, resetAt: nowSec - 300, windowMinutes: 300 },
+          secondaryWindow: { usedPercent: 20, resetAt: nowSec - 301, windowMinutes: 10_080 },
+        },
+      ],
+    });
+
+    render(<AccountUsagePanel account={account} trends={null} />);
+
+    expect(screen.getByText("Resetting...")).toBeInTheDocument();
+    expect(screen.getByText("No recent data")).toBeInTheDocument();
+  });
+
+  it("renders Luna Reserve standby and not_offered states without bars, countdowns, or policy badges", async () => {
+    const standbyAccount = createAccountSummary({
+      additionalQuotas: [
+        {
+          limitName: "gpt_reserve",
+          meteredFeature: "gpt_reserve",
+          quotaKey: "gpt_reserve",
+          displayLabel: "Luna Reserve",
+          state: "standby",
+          routingPolicy: "inherit",
+          primaryWindow: null,
+          secondaryWindow: { usedPercent: 0, resetAt: Math.floor(new Date("2026-01-08T00:00:00.000Z").getTime() / 1000), windowMinutes: 10_080 },
+        },
+      ],
+    });
+
+    const { rerender } = render(<AccountUsagePanel account={standbyAccount} trends={null} />);
+
+    expect(screen.getByText("Luna Reserve")).toBeInTheDocument();
+    expect(screen.getByText("Standby, used after the weekly limit")).toBeInTheDocument();
+    expect(screen.queryByText(/% used/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Resets in/i)).not.toBeInTheDocument();
+
+    const notOfferedAccount = createAccountSummary({
+      additionalQuotas: [
+        {
+          limitName: "gpt_reserve",
+          meteredFeature: "gpt_reserve",
+          quotaKey: "gpt_reserve",
+          displayLabel: "Luna Reserve",
+          state: "not_offered",
+          lastRecordedAt: "2025-12-15T12:00:00.000Z",
+          routingPolicy: "inherit",
+          primaryWindow: null,
+          secondaryWindow: null,
+        },
+      ],
+    });
+
+    rerender(<AccountUsagePanel account={notOfferedAccount} trends={null} />);
+
+    expect(screen.getByText("Luna Reserve")).toBeInTheDocument();
+    expect(screen.getByText("Not offered since 2025-12-15")).toBeInTheDocument();
+    expect(screen.queryByText(/% used/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Burn first/i)).not.toBeInTheDocument();
+
+    await act(async () => {
+      await i18n.changeLanguage("zh-CN");
+    });
+    try {
+      rerender(<AccountUsagePanel account={standbyAccount} trends={null} />);
+      expect(screen.getByText("待命中，周额度用尽后启用")).toBeInTheDocument();
+      rerender(<AccountUsagePanel account={notOfferedAccount} trends={null} />);
+      expect(screen.getByText("自 2025-12-15 起未提供")).toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+    }
   });
 
 });

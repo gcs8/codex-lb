@@ -28,6 +28,7 @@ from app.modules.proxy.types import (
     RateLimitWindowSnapshotData,
 )
 from app.modules.usage.additional_quota_keys import get_additional_display_label_for_quota_key
+from app.modules.usage.additional_windows import additional_window_is_current
 from app.modules.usage.background_repository import BackgroundAdditionalUsageRepository, BackgroundUsageRepository
 from app.modules.usage.mappers import usage_history_to_window_row
 from app.modules.usage.updater import UsageUpdater
@@ -260,10 +261,14 @@ class _RateLimitMixin:
             )
 
             filtered_entries = {
-                account_id: entry for account_id, entry in latest_entries.items() if account_id in account_map
+                account_id: entry
+                for account_id, entry in latest_entries.items()
+                if account_id in account_map and additional_window_is_current(entry, now_epoch)
             }
             filtered_secondary = {
-                account_id: entry for account_id, entry in latest_secondary.items() if account_id in account_map
+                account_id: entry
+                for account_id, entry in latest_secondary.items()
+                if account_id in account_map and additional_window_is_current(entry, now_epoch)
             }
 
             if not filtered_entries and not filtered_secondary:

@@ -57,6 +57,8 @@ const AccountAdditionalWindowSchema = z.object({
 });
 
 export const AccountAdditionalQuotaSchema = z.object({
+  state: z.enum(["active", "standby", "not_offered"]).optional(),
+  lastRecordedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   quotaKey: z.string().nullable().optional(),
   limitName: z.string(),
   meteredFeature: z.string(),

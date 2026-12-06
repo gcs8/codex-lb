@@ -1086,19 +1086,20 @@ async def test_select_account_requires_fresh_additional_usage_data(monkeypatch) 
     accounts_repo = StubAccountsRepository([account_stale, account_fresh])
     usage_repo = StubUsageRepository(primary=usage_rows, secondary={})
     sticky_repo = StubStickySessionsRepository()
+    # Use a weekly window to isolate the shorter polling freshness boundary.
     additional_usage_repo = StubAdditionalUsageRepository(
-        primary={
+        secondary={
             account_stale.id: _additional_entry(
                 31,
                 account_id=account_stale.id,
-                window="primary",
+                window="secondary",
                 used_percent=5.0,
                 recorded_at=now - timedelta(seconds=1201),
             ),
             account_fresh.id: _additional_entry(
                 32,
                 account_id=account_fresh.id,
-                window="primary",
+                window="secondary",
                 used_percent=5.0,
                 recorded_at=now - timedelta(seconds=1199),
             ),
