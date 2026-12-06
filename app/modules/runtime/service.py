@@ -7,6 +7,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import aiohttp
 
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 _GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Soju06/codex-lb/releases/latest"
 _LATEST_RELEASE_PAGE_URL = "https://github.com/Soju06/codex-lb/releases/latest"
+_DEFAULT_BUILD_VERSION_FILE = Path(__file__).resolve().parents[3] / "BUILD_VERSION"
 _VERSION_RE = re.compile(
     r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
     r"(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
@@ -41,8 +43,12 @@ class RuntimeVersionService:
         ttl_seconds: float = 6 * 60 * 60,
         failure_ttl_seconds: float = 15 * 60,
         github_token_env_var: str = "GITHUB_TOKEN",
+        build_version_file: Path | None = None,
     ) -> None:
         self._current_version = current_version
+        self._display_version = (
+            _read_build_version(build_version_file or _DEFAULT_BUILD_VERSION_FILE) or current_version
+        )
         self._ttl_seconds = ttl_seconds
         self._failure_ttl_seconds = failure_ttl_seconds
         self._github_token_env_var = github_token_env_var
@@ -77,7 +83,7 @@ class RuntimeVersionService:
         except Exception:
             logger.warning("Failed to fetch latest codex-lb release from GitHub", exc_info=True)
             return _RuntimeVersionSnapshot(
-                current_version=self._current_version,
+                current_version=self._display_version,
                 latest_version=None,
                 update_available=False,
                 checked_at=checked_at,
@@ -86,7 +92,7 @@ class RuntimeVersionService:
 
         update_available = _is_newer_version(latest_version, self._current_version)
         return _RuntimeVersionSnapshot(
-            current_version=self._current_version,
+            current_version=self._display_version,
             latest_version=latest_version,
             update_available=update_available,
             checked_at=checked_at,
@@ -209,6 +215,14 @@ def _compare_prerelease(candidate: str | None, current: str | None) -> int:
     if len(candidate_parts) == len(current_parts):
         return 0
     return 1 if len(candidate_parts) > len(current_parts) else -1
+
+
+def _read_build_version(path: Path) -> str | None:
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
 
 
 _runtime_version_service = RuntimeVersionService()

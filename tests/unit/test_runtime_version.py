@@ -26,18 +26,45 @@ def _mock_session(response: MagicMock) -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_runtime_version_reports_update_available_for_newer_github_release() -> None:
-    service = RuntimeVersionService(current_version="1.19.0", ttl_seconds=60)
+async def test_runtime_version_reports_build_identity_and_compares_package_version(tmp_path) -> None:
+    build_version_file = tmp_path / "BUILD_VERSION"
+    build_version_file.write_text("fork-e63e364cf698\n", encoding="utf-8")
+    service = RuntimeVersionService(
+        current_version="1.19.0",
+        ttl_seconds=60,
+        build_version_file=build_version_file,
+    )
     session = _mock_session(_mock_response(json_data={"tag_name": "v1.20.0"}))
 
     with patch("app.modules.runtime.service.aiohttp.ClientSession", return_value=session):
         status = await service.get_version_status()
 
-    assert status.current_version == "1.19.0"
+    assert status.current_version == "fork-e63e364cf698"
     assert status.latest_version == "1.20.0"
     assert status.update_available is True
     assert status.source == "github"
     assert status.release_url == "https://github.com/Soju06/codex-lb/releases/latest"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_content", ["   \n", None])
+async def test_runtime_version_falls_back_to_package_version_when_build_file_blank_or_missing(
+    tmp_path, raw_content: str | None
+) -> None:
+    build_version_file = tmp_path / "BUILD_VERSION"
+    if raw_content is not None:
+        build_version_file.write_text(raw_content, encoding="utf-8")
+    service = RuntimeVersionService(
+        current_version="1.19.0",
+        ttl_seconds=60,
+        build_version_file=build_version_file,
+    )
+    session = _mock_session(_mock_response(status=503, json_data=None))
+
+    with patch("app.modules.runtime.service.aiohttp.ClientSession", return_value=session):
+        status = await service.get_version_status()
+
+    assert status.current_version == "1.19.0"
 
 
 @pytest.mark.asyncio

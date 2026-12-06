@@ -69,6 +69,10 @@ COPY scripts/distroless-entrypoint.py /staged-app/scripts/distroless-entrypoint.
 RUN chmod -R a+rX,go-w /staged-app \
     && test -z "$(find /staged-app -type f ! -perm -0004 -print -quit)"
 
+ARG APP_BUILD_VERSION=""
+RUN printf '%s' "${APP_BUILD_VERSION}" > /tmp/BUILD_VERSION \
+    && chmod 0644 /tmp/BUILD_VERSION
+
 FROM gcr.io/distroless/base-debian12:nonroot AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -91,4 +95,6 @@ COPY --from=frontend-build /app/app/static app/static
 EXPOSE 2455 1455
 
 USER nonroot:nonroot
+COPY --from=python-build /tmp/BUILD_VERSION /app/BUILD_VERSION
+
 CMD ["python", "/app/scripts/distroless-entrypoint.py"]

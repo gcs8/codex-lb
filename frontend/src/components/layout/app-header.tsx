@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Eye, EyeOff, LogIn, LogOut, Menu, ShieldAlert } from "lucide-react";
+import { ChevronDown, Eye, EyeOff, LogIn, LogOut, Menu, RotateCcw, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, NavLink, useLocation } from "react-router-dom";
@@ -77,13 +77,18 @@ export function AppHeader({
     (total, account) => total + Math.max(0, account.availableResetCredits ?? 0),
     0,
   );
-  const accountsResetBadge = !showResetCreditBadges
-    ? null
-    : totalAvailableResetCredits > 99
-    ? "99+"
-    : totalAvailableResetCredits > 0
-      ? String(totalAvailableResetCredits)
-      : null;
+  const resetCreditsLabel = t("nav.resetCreditsAvailable", { count: totalAvailableResetCredits });
+  const accountsResetBadge = showResetCreditBadges && totalAvailableResetCredits > 0 ? (
+    <span
+      role="img"
+      aria-label={resetCreditsLabel}
+      title={resetCreditsLabel}
+      className="inline-flex h-4 items-center gap-0.5 rounded-full bg-primary px-1 text-[10px] leading-none font-medium text-primary-foreground"
+    >
+      <RotateCcw className="size-2.5" aria-hidden="true" />
+      {totalAvailableResetCredits > 99 ? "99+" : totalAvailableResetCredits}
+    </span>
+  ) : null;
   const privacyLabel = blurred ? t("nav.showEmails") : t("nav.hideEmails");
 
   return (
@@ -122,14 +127,10 @@ export function AppHeader({
                 )
               }
             >
-              <span className="relative inline-flex items-center">
-                {t(item.labelKey)}
-                {item.to === "/accounts" && accountsResetBadge ? (
-                  <span className="absolute -top-2 -right-4 z-10 grid h-4 min-w-[1rem] place-items-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
-                    {accountsResetBadge}
-                  </span>
-                ) : null}
-              </span>
+              {t(item.labelKey)}
+              {item.to === "/accounts" && accountsResetBadge && (
+                <span className="-mr-2 ml-0.5 inline-flex -translate-y-1.5">{accountsResetBadge}</span>
+              )}
             </NavLink>
           ))}
           {advancedNavItems.length > 0 ? (
@@ -246,11 +247,9 @@ export function AppHeader({
                         )}
                       >
                         {t(item.labelKey)}
-                        {item.to === "/accounts" && accountsResetBadge ? (
-                          <span className="absolute right-2 top-1 z-10 grid h-5 min-w-[1.25rem] place-items-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground">
-                            {accountsResetBadge}
-                          </span>
-                        ) : null}
+                        {item.to === "/accounts" && accountsResetBadge && (
+                          <span className="absolute top-1 right-2 inline-flex">{accountsResetBadge}</span>
+                        )}
                       </span>
                     )}
                   </NavLink>

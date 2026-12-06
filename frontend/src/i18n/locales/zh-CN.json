@@ -1006,6 +1006,8 @@
   "nav.dashboard": "仪表盘",
   "nav.reports": "报表",
   "nav.accounts": "账户",
+  "nav.resetCreditsAvailable_one": "有 {{count}} 次可用重置额度",
+  "nav.resetCreditsAvailable_other": "有 {{count}} 次可用重置额度",
   "nav.automations": "自动化",
   "nav.apis": "API",
   "nav.settings": "设置",
