@@ -7,7 +7,6 @@ from math import ceil, isfinite
 from typing import Literal
 
 from app.core.usage import PLAN_CAPACITY_CREDITS_SECONDARY, monthly_credits_from_weekly
-from app.core.usage.depletion import EWMAState, ewma_update
 from app.core.utils.time import naive_utc_to_epoch
 from app.db.models import Account, AccountStatus, UsageHistory
 from app.modules.accounts.schemas import AccountSummary
@@ -18,10 +17,9 @@ from app.modules.dashboard.schemas import (
     WeeklyCreditResetEvent,
     WeeklyCreditRunwayStatus,
 )
+from app.modules.usage.depletion_service import observed_rate_per_second, recent_burn_history
 
 PRO_WEEKLY_CAPACITY_CREDITS = PLAN_CAPACITY_CREDITS_SECONDARY["pro"]
-RECENT_BURN_WINDOW = timedelta(hours=6)
-FLEET_BURN_WINDOW = timedelta(hours=3)
 DEMAND_WINDOW = timedelta(days=7)
 RELIEF_COHORT_USED_PERCENT = 95.0
 RELIEF_CLUSTER_WINDOW = timedelta(hours=1)
@@ -47,7 +45,6 @@ class _PaceAccount:
     remaining_credits: float
     reset_at_ms: float
     window_ms: float
-    forecast_burn_rate_credits_per_hour: float | None
 
 
 @dataclass
@@ -98,6 +95,7 @@ def build_weekly_credit_pace(
     pace_accounts: list[_PaceAccount] = []
     stale_account_count = 0
     inactive_account_count = 0
+    account_exhaustion_count = 0
     rate_sample_count = 0
     total_full_credits = 0.0
     total_actual_remaining_credits = 0.0
@@ -116,7 +114,10 @@ def build_weekly_credit_pace(
             inactive_account_count += 1
             continue
 
-        rows = sorted(secondary_history.get(summary.account_id, []), key=lambda row: row.recorded_at)
+        rows = sorted(
+            (row for row in secondary_history.get(summary.account_id, []) if row.recorded_at <= now),
+            key=lambda row: row.recorded_at,
+        )
         latest = rows[-1] if rows else None
         if latest is None or latest.recorded_at < freshness_cutoff:
             stale_account_count += 1
@@ -130,7 +131,18 @@ def build_weekly_credit_pace(
             working_days=working_days,
         )
         expected_remaining_credits = full_credits * (1.0 - used_schedule_fraction)
-        account_rate = _recent_burn_rate_credits_per_hour(rows, full_credits, now)
+        rate = observed_rate_per_second(recent_burn_history(rows, now))
+        account_rate = rate * full_credits * 36.0 if rate is not None else None
+        hours_to_reset = (effective_reset_at_ms - now_ms) / 3_600_000.0
+        elapsed_fraction = 1.0 - (effective_reset_at_ms - now_ms) / window_ms
+        # Pool burn projects each account's week-to-date use on elapsed wall time.
+        used_credits = full_credits - actual_remaining_credits
+        if account.status == AccountStatus.QUOTA_EXCEEDED:
+            used_credits = full_credits
+        if (elapsed_fraction > 0 and used_credits > full_credits * elapsed_fraction) or (
+            account_rate is not None and account_rate * hours_to_reset > actual_remaining_credits
+        ):
+            account_exhaustion_count += 1
         smoothed_remaining_credits = _smoothed_remaining_credits(
             rows=rows,
             full_credits=full_credits,
@@ -159,7 +171,6 @@ def build_weekly_credit_pace(
                 remaining_credits=actual_remaining_credits,
                 reset_at_ms=effective_reset_at_ms,
                 window_ms=window_ms,
-                forecast_burn_rate_credits_per_hour=account_rate,
             )
         )
 
@@ -203,20 +214,15 @@ def build_weekly_credit_pace(
 
     headroom_credits = total_actual_remaining_credits
     headroom_percent = 100.0 * headroom_credits / total_full_credits
-    recent_burn_rate = _fleet_recent_burn_rate_credits_per_hour(
-        pace_accounts,
-        secondary_history,
-        now,
-    )
-    depletion_eta_hours = (
-        headroom_credits / recent_burn_rate if recent_burn_rate is not None and recent_burn_rate > 0 else None
-    )
+    depletion_eta_hours = headroom_credits / forecast_rate if forecast_rate is not None and forecast_rate > 0 else None
     next_relief_in_hours, next_relief_credits = _next_relief(pace_accounts, now_ms)
     runway_status = _runway_status(
         depletion_eta_hours=depletion_eta_hours,
         next_relief_in_hours=next_relief_in_hours,
         headroom_percent=headroom_percent,
     )
+    if runway_status == "safe" and account_exhaustion_count:
+        runway_status = "tight"
     saturated_account_count = sum(_used_percent(account) >= SATURATED_USED_PERCENT for account in pace_accounts)
     add_pro_accounts = None
     if trailing_demand_used_percent_by_account is not None:
@@ -258,12 +264,13 @@ def build_weekly_credit_pace(
         scheduled_burn_rate_credits_per_hour=scheduled_burn_rate_credits_per_hour,
         headroom_percent=headroom_percent,
         headroom_credits=headroom_credits,
-        burn_rate_recent_credits_per_hour=recent_burn_rate,
+        burn_rate_recent_credits_per_hour=forecast_rate,
         depletion_eta_hours=depletion_eta_hours,
         next_relief_in_hours=next_relief_in_hours,
         next_relief_credits=next_relief_credits,
         reset_events=_reset_events(pace_accounts, now_ms),
         runway_status=runway_status,
+        account_exhaustion_count=account_exhaustion_count,
         saturated_account_count=saturated_account_count,
         top_api_keys=top_api_keys or [],
         add_pro_accounts=add_pro_accounts,
@@ -273,36 +280,6 @@ def build_weekly_credit_pace(
         inactive_account_count=inactive_account_count,
         confidence=_confidence(len(pace_accounts), rate_sample_count, stale_account_count),
     )
-
-
-def _fleet_recent_burn_rate_credits_per_hour(
-    accounts: list[_PaceAccount],
-    secondary_history: dict[str, list[UsageHistory]],
-    now: datetime,
-) -> float | None:
-    window_start = now - FLEET_BURN_WINDOW
-    total_burn_credits = 0.0
-    considered_recorded_at: list[datetime] = []
-
-    for account in accounts:
-        rows = sorted(
-            (row for row in secondary_history.get(account.account_id, []) if window_start <= row.recorded_at <= now),
-            key=lambda row: row.recorded_at,
-        )
-        if len(rows) < 2:
-            continue
-
-        considered_recorded_at.extend(row.recorded_at for row in rows)
-        for previous, current in zip(rows, rows[1:]):
-            delta_percent = current.used_percent - previous.used_percent
-            if delta_percent > 0:
-                total_burn_credits += account.full_credits * delta_percent / 100.0
-
-    if not considered_recorded_at:
-        return None
-
-    observed_span_hours = (max(considered_recorded_at) - min(considered_recorded_at)).total_seconds() / 3600.0
-    return total_burn_credits / max(0.5, observed_span_hours)
 
 
 def _next_relief(accounts: list[_PaceAccount], now_ms: float) -> tuple[float, float]:
@@ -382,29 +359,6 @@ def _weekly_timing(summary: AccountSummary, now_ms: float) -> tuple[float, float
         effective_reset_at_ms,
         window_ms,
     )
-
-
-def _recent_burn_rate_credits_per_hour(
-    rows: list[UsageHistory],
-    full_credits: float,
-    now: datetime,
-) -> float | None:
-    recent_start = now - RECENT_BURN_WINDOW
-    recent_rows = [row for row in rows if row.recorded_at >= recent_start and row.recorded_at <= now]
-    if len(recent_rows) < 2:
-        return None
-
-    state: EWMAState | None = None
-    for row in recent_rows:
-        state = ewma_update(
-            state,
-            row.used_percent,
-            float(naive_utc_to_epoch(row.recorded_at)),
-            reset_at=row.reset_at,
-        )
-    if state is None or state.rate is None:
-        return None
-    return max(0.0, state.rate * full_credits * 36.0)
 
 
 def _smoothed_remaining_credits(

@@ -882,6 +882,7 @@
   "dashboard.usage.averageUsed": "平均已用 {{used}}",
   "dashboard.usage.weeklyCredits": "每周积分",
   "dashboard.weeklyPace.actual": "实际",
+  "dashboard.weeklyPace.accountsAtRisk": "预计重置前用尽配额的账号数：{{count}}",
   "dashboard.weeklyPace.atBurnRate": "每小时约 {{credits}}",
   "dashboard.weeklyPace.atBurnRateFloor": "每小时 ≥{{credits}}",
   "dashboard.weeklyPace.attributionRequests": "{{value}} 次请求",

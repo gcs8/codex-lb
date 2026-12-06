@@ -310,6 +310,11 @@ function RunwayWeeklyCreditsPaceCard({
             )}
             {burnRateLine ? <span className="ml-1.5">{burnRateLine}</span> : null}
           </p>
+          {pace.accountExhaustionCount ? (
+            <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+              {t("dashboard.weeklyPace.accountsAtRisk", { count: pace.accountExhaustionCount })}
+            </p>
+          ) : null}
           {saturated ? (
             <p className="mt-1 text-[11px] text-muted-foreground">{t("dashboard.weeklyPace.saturatedFloor")}</p>
           ) : null}

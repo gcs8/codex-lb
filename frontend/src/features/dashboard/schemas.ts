@@ -155,6 +155,7 @@ const WeeklyCreditPaceSchema = z.object({
   nextReliefInHours: z.number().nullable().optional(),
   nextReliefCredits: z.number().nullable().optional(),
   resetEvents: z.array(WeeklyCreditResetEventSchema).optional(),
+  accountExhaustionCount: z.number().int().nonnegative().optional(),
   runwayStatus: WeeklyCreditRunwayStatusSchema.optional(),
   saturatedAccountCount: z.number().int().nonnegative().optional(),
   topApiKeys: z.array(WeeklyCreditApiKeyAttributionSchema).optional(),
