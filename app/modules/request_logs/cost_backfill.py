@@ -8,7 +8,7 @@ from typing import cast
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.usage.allowance import allowance_from_log
+from app.core.usage.allowance import ALLOWANCE_RULE_VERSION, allowance_from_log
 from app.core.usage.logs import RequestLogLike, calculated_cost_from_log
 from app.db.models import (
     AccountUsageRollup,
@@ -72,6 +72,7 @@ async def backfill_missing_costs(session: AsyncSession, *, after_id: int = 0, li
                 await _mirror_cost(session, state, log, cost, credits or 0.0)
                 if credits is not None:
                     log.allowance_credits = credits
+                    log.allowance_rule_version = ALLOWANCE_RULE_VERSION
                 log.cost_usd = cost
                 updated += 1
             await session.commit()

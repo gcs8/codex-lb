@@ -5,6 +5,7 @@ from typing import List, Literal
 
 from pydantic import Field, PrivateAttr, StrictFloat, StrictInt, field_validator
 
+from app.core.usage import WeeklyCapacitySource
 from app.modules.shared.schemas import DashboardModel
 
 
@@ -110,6 +111,12 @@ class AccountSummary(DashboardModel):
     capacity_credits_secondary: float | None = None
     # Monthly-quota equivalent of capacity_credits_secondary (x 30/7).
     capacity_credits_secondary_monthly_equivalent: float | None = None
+    calibrated_weekly_capacity_credits: float | None = None
+    calibrated_weekly_window_count: int = 0
+    calibrated_weekly_confidence: str = "none"
+    calibrated_weekly_rule_version: str | None = None
+    calibrated_weekly_updated_at: datetime | None = None
+    effective_weekly_capacity_source: WeeklyCapacitySource = "plan_default"
     quota_tier_multiplier: float | None = None
     quota_tier_multiplier_expires_at: datetime | None = None
     quota_monthly_credits: float | None = None

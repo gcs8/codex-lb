@@ -57,6 +57,7 @@ from app.modules.accounts.service import (
     AccountUsageResetCreditsUnavailableError,
     InvalidAuthJsonError,
 )
+from app.modules.accounts.weekly_calibration import recalibrate_capacity
 
 logger = logging.getLogger(__name__)
 
@@ -406,6 +407,17 @@ async def update_account_limit_warmup(
         status="enabled" if payload.enabled else "disabled",
         enabled=payload.enabled,
     )
+
+
+@router.post("/{account_id}/calibrate-capacity", response_model=AccountUpdateResponse)
+async def calibrate_account_capacity(
+    account_id: str,
+    _write_access=Depends(require_dashboard_permission(Permission.ACCOUNTS_WRITE)),
+    context: AccountsContext = Depends(get_accounts_context),
+) -> AccountUpdateResponse:
+    if not await recalibrate_capacity(context.session, account_id):
+        raise DashboardNotFoundError("Account not found", code="account_not_found")
+    return AccountUpdateResponse(status="calibrated")
 
 
 @router.put("/{account_id}/quota-tier", response_model=AccountQuotaTierUpdateResponse)

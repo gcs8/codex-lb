@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Protocol, cast
 
 from app.core.balancer.logic import RATE_LIMITED_MIN_COOLDOWN_SECONDS
@@ -21,6 +21,7 @@ from app.db.models import Account, AccountLimitWarmup, AccountStatus, UsageHisto
 from app.db.session import detach_session_objects, get_background_session
 from app.modules.accounts.background_repository import BackgroundAccountsRepository
 from app.modules.accounts.repository import AccountsRepository
+from app.modules.accounts.weekly_calibration import recalibrate_capacity
 from app.modules.limit_warmup.repository import LimitWarmupRepository
 from app.modules.limit_warmup.reset_evidence import recover_current_reset_evidence
 from app.modules.limit_warmup.service import (
@@ -350,6 +351,12 @@ class UsageRefreshScheduler:
                     reset_evidence=persisted_reset_evidence,
                     usage_written=usage_written,
                 )
+                last_calibration = selected_account.calibrated_weekly_updated_at
+                if usage_written and (
+                    last_calibration is None or last_calibration <= refresh_started_at - timedelta(days=1)
+                ):
+                    async with get_background_session() as session:
+                        await recalibrate_capacity(session, selected_account.id)
                 if cycle_complete:
                     await _invalidate_usage_refresh_caches()
             except Exception:

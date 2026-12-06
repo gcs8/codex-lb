@@ -99,3 +99,29 @@ def test_raw_monthly_credits_respect_the_shared_expiry() -> None:
     account.quota_monthly_credits = 50_000.0
     assert effective_quota_monthly_credits(account, NOW) == pytest.approx(50_000.0)
     assert effective_quota_monthly_credits(account, NOW + timedelta(hours=2)) == pytest.approx(75_600.0)
+
+
+def test_calibrated_capacity_after_override_expiry_requires_current_evidence() -> None:
+    from app.core.usage import weekly_capacity
+    from app.core.usage.allowance import ALLOWANCE_RULE_VERSION
+
+    account = _account("plus", 1.0, NOW)
+    account.calibrated_weekly_capacity_credits = 9000.0
+    account.calibrated_weekly_rule_version = ALLOWANCE_RULE_VERSION
+    account.calibrated_weekly_window_count = 1
+    assert weekly_capacity(account, NOW) == (1764.0, "plan_default")
+    account.calibrated_weekly_window_count = 2
+    assert weekly_capacity(account, NOW - timedelta(seconds=1)) == (1764.0, "override")
+    assert weekly_capacity(account, NOW) == (9000.0, "calibrated")
+    assert capacity_for_account(account, "primary", NOW) == 225.0
+    account.calibrated_weekly_rule_version = "retired"
+    assert weekly_capacity(account, NOW) == (1764.0, "plan_default")
+
+
+def test_outlier_filter_counts_only_windows_supporting_the_estimate() -> None:
+    from app.modules.accounts.weekly_calibration import summarize_estimates
+
+    assert summarize_estimates([]) == (None, 0, "none")
+    assert summarize_estimates([8000]) == (8000, 1, "low")
+    assert summarize_estimates([499, 8000, 10000]) == (9000, 2, "medium")
+    assert summarize_estimates([2000, 8000, 8000, 10000]) == (8000, 4, "high")

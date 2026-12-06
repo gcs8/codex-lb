@@ -181,8 +181,11 @@ async def test_scheduler_repository_path_scopes_selected_account_history_and_fol
         persisted_selected = await AccountsRepository(session).get_by_id(selected.id)
         persisted_unrelated = await AccountsRepository(session).get_by_id(unrelated.id)
     assert persisted_selected is not None
+    assert persisted_selected.calibrated_weekly_window_count == 0
+    assert persisted_selected.calibrated_weekly_updated_at is not None
     assert persisted_selected.status == AccountStatus.RATE_LIMITED
     assert persisted_unrelated is not None
+    assert persisted_unrelated.calibrated_weekly_updated_at is None
     assert persisted_unrelated.status == AccountStatus.ACTIVE
 
 

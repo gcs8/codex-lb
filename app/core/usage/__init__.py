@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Iterable, Mapping
+from typing import Iterable, Literal, Mapping
 
 from app.core.plan_types import normalize_account_plan_type
+from app.core.usage.allowance import ALLOWANCE_RULE_VERSION
 from app.core.usage.models import UsageWindow
 from app.core.usage.types import (
     UsageCostSummary,
@@ -75,8 +76,8 @@ def plan_quota_tier_multiplier(plan_type: str | None) -> float | None:
     return PLAN_QUOTA_TIER_MULTIPLIERS.get(normalized) if normalized else None
 
 
-def effective_quota_tier_multiplier(account: Account | None, now: datetime | None = None) -> float | None:
-    """The account's tier x Plus: an unexpired owner override, else its plan's default.
+def _active_quota_override(account: Account | None, now: datetime | None = None) -> float | None:
+    """The unexpired owner override, expressed as a multiple of Plus.
 
     The override is either a multiplier or a raw monthly credit allowance (taken as
     ``credits / Plus monthly quota``); both share ``quota_tier_multiplier_expires_at``.
@@ -96,7 +97,31 @@ def effective_quota_tier_multiplier(account: Account | None, now: datetime | Non
             current = current.astimezone(timezone.utc).replace(tzinfo=None)
         if expires_at is None or current < expires_at:
             return float(override)
-    return plan_quota_tier_multiplier(account.plan_type)
+    return None
+
+
+def effective_quota_tier_multiplier(account: Account | None, now: datetime | None = None) -> float | None:
+    if account is None:
+        return None
+    return _active_quota_override(account, now) or plan_quota_tier_multiplier(account.plan_type)
+
+
+WeeklyCapacitySource = Literal["override", "calibrated", "plan_default"]
+
+
+def weekly_capacity(account: Account, now: datetime | None = None) -> tuple[float | None, WeeklyCapacitySource]:
+    override = _active_quota_override(account, now)
+    if override is not None:
+        return weekly_credits_from_monthly(PLUS_MONTHLY_QUOTA_CREDITS * override), "override"
+    measured = account.calibrated_weekly_capacity_credits
+    if (
+        measured is not None
+        and measured > 0
+        and (account.calibrated_weekly_window_count or 0) >= 2
+        and account.calibrated_weekly_rule_version == ALLOWANCE_RULE_VERSION
+    ):
+        return measured, "calibrated"
+    return capacity_for_plan(account.plan_type, "secondary"), "plan_default"
 
 
 def effective_quota_monthly_credits(account: Account | None, now: datetime | None = None) -> float | None:
@@ -105,13 +130,9 @@ def effective_quota_monthly_credits(account: Account | None, now: datetime | Non
 
 
 def capacity_for_account(account: Account | None, window: str, now: datetime | None = None) -> float | None:
-    """Plan capacity for ``window``, scaled by the account's tier override.
-
-    Without an active override this is exactly ``capacity_for_plan``. With one,
-    weekly capacity is ``Plus monthly x override x 7/30`` and the 5 h capacity
-    scales by override / plan multiplier. Window applicability (a ``None`` or
-    ``0.0`` plan capacity) is never changed by an override.
-    """
+    """Resolve the effective subscription capacity of one usage window."""
+    if account is not None and _normalize_window_key(window) == "secondary":
+        return weekly_capacity(account, now)[0]
     plan_type = account.plan_type if account is not None else None
     base = capacity_for_plan(plan_type, window)
     if account is None or base is None or base == 0.0:
@@ -120,9 +141,6 @@ def capacity_for_account(account: Account | None, window: str, now: datetime | N
     plan_multiplier = plan_quota_tier_multiplier(plan_type)
     if multiplier is None or multiplier == plan_multiplier:
         return base
-    window_key = _normalize_window_key(window)
-    if window_key == "secondary":
-        return weekly_credits_from_monthly(PLUS_MONTHLY_QUOTA_CREDITS * multiplier)
     if plan_multiplier:
         return base * multiplier / plan_multiplier
     return base

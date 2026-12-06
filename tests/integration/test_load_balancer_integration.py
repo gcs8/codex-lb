@@ -751,3 +751,44 @@ async def test_load_balancer_fill_first_cycles_through_accounts(db_setup):
     third = await balancer.select_account(routing_strategy="fill_first")
     assert third.account is not None
     assert third.account.id == accounts[1].id
+
+
+@pytest.mark.parametrize("strategy", ["capacity_weighted", "relative_availability"])
+async def test_weekly_draw_prefers_measured_account_over_larger_nominal_plan(db_setup, monkeypatch, strategy):
+    from app.core.usage.allowance import ALLOWANCE_RULE_VERSION
+
+    now = utcnow()
+    async with SessionLocal() as session:
+        for account_id, plan in [("measured", "plus"), ("nominal", "prolite")]:
+            account = Account(
+                id=account_id,
+                email=f"{account_id}@example.test",
+                plan_type=plan,
+                access_token_encrypted=b"a",
+                refresh_token_encrypted=b"r",
+                id_token_encrypted=b"i",
+                last_refresh=now,
+            )
+            if account_id == "measured":
+                account.calibrated_weekly_capacity_credits = 24000
+                account.calibrated_weekly_window_count = 2
+                account.calibrated_weekly_rule_version = ALLOWANCE_RULE_VERSION
+            session.add(account)
+            await session.flush()
+            await UsageRepository(session).add_entry(
+                account_id,
+                25,
+                window="secondary",
+                window_minutes=10080,
+                reset_at=int((now + timedelta(days=3)).replace(tzinfo=timezone.utc).timestamp()),
+            )
+        await session.commit()
+
+    def choose_highest_weight(population, *, weights, k):
+        return [max(zip(weights, population, strict=True), key=lambda pair: pair[0])[1]]
+
+    monkeypatch.setattr("app.core.balancer.logic.random.choices", choose_highest_weight)
+    selected = await LoadBalancer(_repo_factory).select_account(
+        routing_strategy=strategy, relative_availability_top_k=1
+    )
+    assert selected.account is not None and selected.account.id == "measured"

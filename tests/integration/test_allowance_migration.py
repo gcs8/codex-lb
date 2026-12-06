@@ -111,3 +111,52 @@ def test_backfill_retained_requests_and_folded_history(tmp_path):
         for table in ("request_logs", *TABLES):
             assert "allowance_credits" not in {c["name"] for c in inspect(engine).get_columns(table)}
     engine.dispose()
+
+
+def test_weekly_calibration_migration_preserves_allowance_and_manual_override(tmp_path):
+    url = os.environ.get("ALLOWANCE_MIGRATION_TEST_URL") or f"sqlite:///{tmp_path / 'weekly.db'}"
+    run_upgrade(url, REVISION, bootstrap_legacy=False)
+    engine = create_engine(to_sync_database_url(url))
+    parent = _build_alembic_config(url)
+    now = datetime(2026, 11, 1)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO accounts (id,email,plan_type,access_token_encrypted,refresh_token_encrypted,"
+                    "id_token_encrypted,last_refresh,status,codex_installation_id,quota_tier_multiplier,"
+                    "quota_tier_multiplier_expires_at) VALUES ('weekly','weekly@example.test','pro',:b,:b,:b,"
+                    ":t,'active','weekly-fixture',20,:t)"
+                ),
+                {"t": now, "b": b"fixture"},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO request_logs (account_id,request_id,model,status,allowance_credits)"
+                    " VALUES ('weekly','weekly-fixture','fixture','success',123)"
+                )
+            )
+        for _ in range(2):
+            run_upgrade(url, "20261206_010000_add_calibrated_weekly_capacity", bootstrap_legacy=False)
+            with engine.connect() as conn:
+                assert conn.execute(
+                    text(
+                        "SELECT allowance_credits, allowance_rule_version FROM request_logs "
+                        "WHERE request_id='weekly-fixture'"
+                    )
+                ).one() == (123, "2026-10-11")
+                assert (
+                    conn.scalar(text("SELECT calibrated_weekly_capacity_credits FROM accounts WHERE id='weekly'"))
+                    is None
+                )
+            command.downgrade(parent, REVISION)
+            assert not any(c["name"].startswith("calibrated_weekly_") for c in inspect(engine).get_columns("accounts"))
+            with engine.connect() as conn:
+                multiplier, expiry = conn.execute(
+                    text(
+                        "SELECT quota_tier_multiplier,quota_tier_multiplier_expires_at FROM accounts WHERE id='weekly'"
+                    )
+                ).one()
+                assert multiplier == 20 and str(expiry) == str(now)
+    finally:
+        engine.dispose()

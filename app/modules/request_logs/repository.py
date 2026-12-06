@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute, make_transient_to_detached
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.core.usage.allowance import allowance_from_log
+from app.core.usage.allowance import ALLOWANCE_RULE_VERSION, allowance_from_log
 from app.core.usage.logs import (
     CANCELLED_STATUS,
     CLIENT_DISCONNECT_ERROR_CODE,
@@ -1212,6 +1212,7 @@ class RequestLogsRepository:
                 else calculated_cost_from_log(typing_cast(RequestLogLike, log))
             )
             log.allowance_credits = allowance_from_log(log)
+            log.allowance_rule_version = ALLOWANCE_RULE_VERSION
             # Core insert instead of unit-of-work: the row is fully built
             # above, so the ORM flush (relationship cascade scan,
             # per-attribute history snapshots) is pure overhead on every
@@ -1329,6 +1330,7 @@ class RequestLogsRepository:
                 for log in logs:
                     log.model = model
                     log.allowance_credits = allowance_from_log(log)
+                    log.allowance_rule_version = ALLOWANCE_RULE_VERSION
                     log.cost_usd = calculated_cost_from_log(typing_cast(RequestLogLike, log))
                 await self._session.commit()
             except sa_exc.ResourceClosedError:

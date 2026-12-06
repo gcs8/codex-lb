@@ -75,6 +75,7 @@ export function AccountsPage() {
     deleteMutation,
     routingPolicyMutation,
     quotaTierMutation,
+    recalibrateMutation,
     exportAuthMutation,
   } = useAccounts();
   const { settingsQuery, updateSettingsMutation } = useSettings();
@@ -171,6 +172,7 @@ export function AccountsPage() {
     usageResetMutation.isPending ||
     limitWarmupMutation.isPending ||
     deleteMutation.isPending ||
+    recalibrateMutation.isPending ||
     quotaTierMutation.isPending ||
     routingPolicyMutation.isPending ||
     exportAuthMutation.isPending ||
@@ -187,6 +189,7 @@ export function AccountsPage() {
     getErrorMessageOrNull(usageResetMutation.error) ||
     getErrorMessageOrNull(limitWarmupMutation.error) ||
     getErrorMessageOrNull(deleteMutation.error) ||
+    getErrorMessageOrNull(recalibrateMutation.error) ||
     getErrorMessageOrNull(quotaTierMutation.error) ||
     getErrorMessageOrNull(routingPolicyMutation.error) ||
     getErrorMessageOrNull(exportAuthMutation.error) ||
@@ -285,6 +288,7 @@ export function AccountsPage() {
                 routingPolicy,
               }).catch(() => undefined)
             }
+            onRecalibrate={canWrite ? recalibrateMutation.mutate : undefined}
             onQuotaTierSave={(accountId, override, expiresAt) =>
               quotaTierMutation.mutateAsync({ accountId, override, expiresAt })
             }

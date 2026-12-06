@@ -28,6 +28,7 @@ import { accountPlanName, formatSlug } from "@/utils/formatters";
 
 export type AccountDetailProps = {
   account: AccountSummary | null;
+  onRecalibrate?: (accountId: string) => void;
   quotaPolicyEditor?: QuotaPolicyEditor;
   showAccountId?: boolean;
   busy: boolean;
@@ -60,6 +61,7 @@ export type AccountDetailProps = {
 export function AccountDetail({
   account,
   quotaPolicyEditor,
+  onRecalibrate,
   showAccountId = false,
   busy,
   readOnly = false,
@@ -170,6 +172,8 @@ export function AccountDetail({
       <AccountUsagePanel
         account={account}
         quotaPolicyEditor={quotaPolicyEditor}
+        onRecalibrate={readOnly ? undefined : onRecalibrate}
+        recalibrateDisabled={busy}
         trends={trends}
         resetCredits={resetCredits}
         resetCreditsLoading={resetCreditsLoading}
