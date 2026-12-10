@@ -385,6 +385,19 @@ def test_merge_revision_is_exempt_from_the_branch_fork_check(checker: ModuleType
     assert checker.check_graph_shape(revisions).errors == []
 
 
+def test_rewriting_a_published_merge_parent_is_not_an_intake_repair(checker: ModuleType) -> None:
+    shared = [
+        _base_revision(checker, name, parent) for name, parent in (("root", None), ("left", "root"), ("right", "root"))
+    ]
+    base = [*shared, _base_revision(checker, "merge", ("left", "right"))]
+    fork = _base_revision(checker, "fork", "right")
+    checkout = [*shared, fork, _base_revision(checker, "merge", ("left", "fork"))]
+
+    assert checker.check_graph_shape(checkout).errors == []
+    report = checker.check_branch_fork(checkout, base, "main")
+    assert any("revision=fork parent=right" in error for error in report.errors)
+
+
 def test_parent_unknown_to_the_base_ref_does_not_report_a_fork(checker: ModuleType, tmp_path: Path) -> None:
     """A parent the base ref does not carry is branch-local work, not a fork."""
     versions = tmp_path / "versions"
