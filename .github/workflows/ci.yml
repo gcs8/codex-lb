@@ -56,6 +56,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # Intake branches have no single naming convention. Check the proposed
+      # integration tree even when path filters would skip backend jobs.
+      - name: Check migration topology against upstream/main
+        if: >-
+          github.repository == 'gcs8/codex-lb' &&
+          (github.base_ref == 'ryoko/integration' || github.event.merge_group.base_ref == 'refs/heads/ryoko/integration')
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/Soju06/codex-lb.git +refs/heads/main:refs/remotes/upstream/main
+          git rev-parse refs/remotes/upstream/main
+          python3 scripts/check_migration_topology.py --base-ref upstream/main --require-base-ref
+
       - name: Detect full-suite events
         id: force
         run: |

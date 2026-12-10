@@ -376,8 +376,8 @@ def test_merge_revision_is_exempt_from_the_branch_fork_check(checker: ModuleType
     base_revisions = [
         _base_revision(checker, "20260901_000000_fixture_base", None),
         _base_revision(checker, head, "20260901_000000_fixture_base"),
+        # The other leg shipped only on the fork, not on main.
         _base_revision(checker, "20260912_000000_landed_on_main", head),
-        _base_revision(checker, "20260912_010000_other_head", head),
     ]
 
     revisions = checker.load_graph(versions)
@@ -414,3 +414,9 @@ def test_missing_base_ref_skips_the_branch_fork_check(checker: ModuleType) -> No
     assert checker.base_ref_revisions("refs/heads/definitely-not-a-real-ref") is None
     _, summary = checker.run_all(versions_dir=VERSIONS_DIR, base_ref="refs/heads/definitely-not-a-real-ref")
     assert "base-ref check: skipped (ref unavailable)" in summary
+
+
+def test_required_base_ref_cannot_silently_skip(checker: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
+    ref = "refs/heads/definitely-not-a-real-ref"
+    assert checker.main(["--base-ref", ref, "--require-base-ref"]) == 2
+    assert f"cannot read required migration graph from base ref {ref!r}" in capsys.readouterr().err
