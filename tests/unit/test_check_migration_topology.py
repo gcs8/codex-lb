@@ -376,13 +376,26 @@ def test_merge_revision_is_exempt_from_the_branch_fork_check(checker: ModuleType
     base_revisions = [
         _base_revision(checker, "20260901_000000_fixture_base", None),
         _base_revision(checker, head, "20260901_000000_fixture_base"),
+        # The other leg shipped only on the fork, not on main.
         _base_revision(checker, "20260912_000000_landed_on_main", head),
-        _base_revision(checker, "20260912_010000_other_head", head),
     ]
 
     revisions = checker.load_graph(versions)
     assert checker.check_branch_fork(revisions, base_revisions, "origin/main").errors == []
     assert checker.check_graph_shape(revisions).errors == []
+
+
+def test_rewriting_a_published_merge_parent_is_not_an_intake_repair(checker: ModuleType) -> None:
+    shared = [
+        _base_revision(checker, name, parent) for name, parent in (("root", None), ("left", "root"), ("right", "root"))
+    ]
+    base = [*shared, _base_revision(checker, "merge", ("left", "right"))]
+    fork = _base_revision(checker, "fork", "right")
+    checkout = [*shared, fork, _base_revision(checker, "merge", ("left", "fork"))]
+
+    assert checker.check_graph_shape(checkout).errors == []
+    report = checker.check_branch_fork(checkout, base, "main")
+    assert any("revision=fork parent=right" in error for error in report.errors)
 
 
 def test_parent_unknown_to_the_base_ref_does_not_report_a_fork(checker: ModuleType, tmp_path: Path) -> None:
@@ -414,3 +427,9 @@ def test_missing_base_ref_skips_the_branch_fork_check(checker: ModuleType) -> No
     assert checker.base_ref_revisions("refs/heads/definitely-not-a-real-ref") is None
     _, summary = checker.run_all(versions_dir=VERSIONS_DIR, base_ref="refs/heads/definitely-not-a-real-ref")
     assert "base-ref check: skipped (ref unavailable)" in summary
+
+
+def test_required_base_ref_cannot_silently_skip(checker: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
+    ref = "refs/heads/definitely-not-a-real-ref"
+    assert checker.main(["--base-ref", ref, "--require-base-ref"]) == 2
+    assert f"cannot read required migration graph from base ref {ref!r}" in capsys.readouterr().err

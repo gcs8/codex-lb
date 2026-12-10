@@ -50,8 +50,8 @@ Checks:
    head. This is the only check that sees the fork from the *branch alone*,
    before a rebase or a merge ref brings both parents into one tree. Merge
    revisions (more than one parent) are exempt: merging two heads is exactly how
-   a fork is repaired. Skipped in CI, where the checkout has no ``origin/main``
-   -- there the ``pull_request`` merge ref makes check 1 equivalent.
+   a fork is repaired. The default local check skips an unavailable ref. Fork
+   intake CI fetches ``upstream/main`` and requires a readable base graph.
 
 Exit codes: 0 = clean (warnings allowed), 1 = violations, 2 = config error.
 """
@@ -549,6 +549,11 @@ def check_branch_fork(revisions: Sequence[Revision], base_revisions: Sequence[Re
     """
     report = Report()
     base_ids = {revision.revision for revision in base_revisions}
+    checkout_parents = {revision.revision: revision.down_revisions for revision in revisions}
+    if all(checkout_parents.get(revision.revision) == revision.down_revisions for revision in base_revisions):
+        # The base graph (including its original edges) is already here. Shape
+        # checks distinguish two heads from a completed intake merge.
+        return report
     base_children: dict[str, list[str]] = defaultdict(list)
     for revision in base_revisions:
         for parent in revision.down_revisions:
@@ -567,9 +572,10 @@ def check_branch_fork(revisions: Sequence[Revision], base_revisions: Sequence[Re
         report.error(
             f"alembic_branch_forks_base revision={revision.revision} parent={parent} base_ref={base_ref}: "
             f"{base_ref} already builds on {parent} ({', '.join(sorted(base_children[parent]))}), so this "
-            f"branch's revision starts a second lineage and merging it produces two Alembic heads. Rebase onto "
-            f"{base_ref} (head{'s' if len(base_heads) != 1 else ''}: {', '.join(base_heads) or 'unknown'}) and "
-            f"re-point down_revision -- and re-stamp {revision.revision} if its timestamp is now in the past."
+            f"branch's revision starts a second lineage and merging it produces two Alembic heads. For an "
+            f"unreleased revision, rebase onto {base_ref} (head{'s' if len(base_heads) != 1 else ''}: "
+            f"{', '.join(base_heads) or 'unknown'}) and re-point down_revision. If both lineages have shipped, "
+            "preserve their revisions and add a merge revision."
         )
     return report
 
@@ -579,6 +585,8 @@ def run_all(
     base_ref: str = DEFAULT_BASE_REF,
     base_revisions: Sequence[Revision] | None = None,
     ratchet_prefix: str = RATCHET_PREFIX,
+    *,
+    require_base_ref: bool = False,
 ) -> tuple[list[Report], str]:
     revisions = load_graph(versions_dir)
     reports = [
@@ -599,6 +607,8 @@ def run_all(
             base_note = f"{base_ref} (+{added} revision(s) on this checkout)"
     else:
         base_note = "disabled"
+    if require_base_ref and not base_revisions:
+        raise ValueError(f"cannot read required migration graph from base ref {base_ref!r}")
     summary = (
         f"revisions: {len(revisions)}; head: {','.join(heads) or 'none'}; "
         f"ratchet: {ratchet_prefix}; base-ref check: {base_note}"
@@ -619,10 +629,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_BASE_REF,
         help=f"git ref the branch builds on; empty disables the branch-fork check (default: {DEFAULT_BASE_REF})",
     )
+    parser.add_argument(
+        "--require-base-ref", action="store_true", help="fail instead of skipping an unavailable base graph"
+    )
     arguments = parser.parse_args(argv)
 
     try:
-        reports, summary = run_all(versions_dir=arguments.versions_dir, base_ref=arguments.base_ref)
+        reports, summary = run_all(
+            versions_dir=arguments.versions_dir,
+            base_ref=arguments.base_ref,
+            require_base_ref=arguments.require_base_ref,
+        )
     except (OSError, ValueError) as exc:
         print(f"{_FAILURE_PREFIX}: config error: {exc}", file=sys.stderr)
         return 2

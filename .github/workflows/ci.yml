@@ -54,7 +54,34 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0  # Intake detection compares commit ancestry, not branch names.
           persist-credentials: false
+
+      - name: Check local migration topology
+        run: python3 scripts/check_migration_topology.py --base-ref ''
+
+      - name: Check migration topology against upstream/main
+        if: >-
+          github.repository == 'gcs8/codex-lb' &&
+          (github.base_ref == 'ryoko/integration' || github.event.merge_group.base_ref == 'refs/heads/ryoko/integration')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          git fetch --no-tags https://github.com/Soju06/codex-lb.git +refs/heads/main:refs/remotes/upstream/main
+          git rev-parse refs/remotes/upstream/main
+          status=0
+          python3 scripts/check_migration_topology.py --base-ref refs/remotes/upstream/main --require-base-ref || status=$?
+          # Exit 1 is drift after the local graph passed. Never downgrade a configuration error.
+          if [[ $status != 1 ]]; then exit "$status"; fi
+          git diff --quiet "$BASE_SHA" HEAD -- app/db/alembic/versions/ || exit 1
+
+          # A new shared ancestor means this candidate imports upstream commits, even
+          # if none touched versions/. Ignore ancestors already on the integration base.
+          common=$(git merge-base --all HEAD refs/remotes/upstream/main)
+          for commit in $common; do
+            git merge-base --is-ancestor "$commit" "$BASE_SHA" || exit 1
+          done
+          echo '::warning::Upstream migration drift detected; reconcile both lineages in the next intake PR.'
 
       - name: Detect full-suite events
         id: force
