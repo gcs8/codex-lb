@@ -1561,6 +1561,9 @@ class _HTTPBridgeSession:
             return
         if rejected:
             # Upstream refused this create for its input: no reply follows.
+            if request_state.response_id is not None:
+                # It ended here, so a later failure naming it is a repeat.
+                ledger.ended_ids.add(request_state.response_id)
             if ledger.unnamed is request_state:
                 ledger.unnamed = None
             if ledger.streaming is not None and ledger.streaming[1] is request_state:

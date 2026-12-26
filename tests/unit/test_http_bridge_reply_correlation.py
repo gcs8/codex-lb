@@ -385,3 +385,35 @@ async def test_rejection_sent_as_two_frames_ends_only_its_own_request(
     assert (second.response_id, third.response_id) == ("resp-second", "resp-third")
     assert "for-second" in _drain(second)
     assert "for-second" not in _drain(third)
+
+
+@pytest.mark.asyncio
+async def test_unnamed_rejection_then_named_failure_ends_only_its_own_request(bridge: Any) -> None:
+    service, session, sent = bridge
+    first, second, third = _request("first"), _request("second"), _request("third")
+    first.previous_response_id = "resp-old"
+    second.previous_response_id = third.previous_response_id = "resp-other"
+    rejection = {
+        "type": "invalid_request_error",
+        "code": "previous_response_not_found",
+        "message": "Previous response with id 'resp-old' not found.",
+        "param": "previous_response_id",
+    }
+    await _submit(service, session, first)
+    await _upstream(service, session, _created("resp-first"))
+    await _submit(service, session, second)
+    waiting = asyncio.create_task(_submit(service, session, third))
+    await asyncio.sleep(0.05)
+    await _upstream(service, session, {"type": "error", "status": 400, "error": rejection})
+    await _upstream(
+        service,
+        session,
+        {"type": "response.failed", "response": {"id": "resp-first", "status": "failed", "error": rejection}},
+    )
+    assert first not in session.pending_requests
+    assert second in session.pending_requests
+    assert sent == ["first", "second"]
+
+    await _upstream(service, session, _created("resp-second"))
+    await waiting
+    assert (second.response_id, third.response_id) == ("resp-second", None)
