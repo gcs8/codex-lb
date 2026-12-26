@@ -2751,6 +2751,12 @@ class _HTTPBridgeUpstreamEventsMixin:
         completed_event_queue: asyncio.Queue[str | None] | None = None
         completed_event_queue_claimed = False
         async with session.pending_lock:
+            if event_type in {"error", "response.failed"} and response_id in session.reply_ledger().ended_ids:
+                # Upstream reports one rejection as ``error`` and then
+                # ``response.failed``. The first ended its request; the repeat
+                # must not be charged to the next one.
+                _archive_http_bridge_upstream_text(session, original_text, None)
+                return
             matched_request_state = None
             created_request_state = None
             suppress_downstream_event = False
@@ -3004,13 +3010,11 @@ class _HTTPBridgeUpstreamEventsMixin:
                     session.note_terminal(
                         claimed_request_state,
                         response_id,
-                        rejected=(
+                        rejected=claimed_request_state.response_id is None
+                        and (
                             is_previous_response_not_found_event
                             or is_missing_tool_output_event
-                            or (
-                                claimed_request_state.response_id is None
-                                and _is_request_input_error(event_type, payload)
-                            )
+                            or _is_request_input_error(event_type, payload)
                         ),
                     )
                     claimed_request_state.terminal_settlement_phase = "claimed"

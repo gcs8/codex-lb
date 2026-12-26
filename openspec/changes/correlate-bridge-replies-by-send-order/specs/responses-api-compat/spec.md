@@ -2,7 +2,7 @@
 
 ### Requirement: HTTP bridge replies reach only the request they answer
 
-On an HTTP bridge session, the proxy MUST assign `response.created` only to the request it recorded as sent last on that upstream socket, never to another pending request. It MUST NOT send a `response.create` on a socket while another request sent there has not had its response named. A terminal event for a response already created on the socket MUST NOT be given to a request still waiting for its own.
+On an HTTP bridge session, the proxy MUST assign `response.created` only to the request it recorded as sent last on that upstream socket, never to another pending request. It MUST NOT send a `response.create` on a socket while another request sent there has not had its response named. A terminal event for a response already created on the socket MUST NOT be given to a request still waiting for its own. Once an `error` or `response.failed` naming a response has ended a request, the proxy MUST ignore further `error` and `response.failed` events naming that response on the same socket.
 
 #### Scenario: Error without a response id is followed by the late reply
 
@@ -33,7 +33,7 @@ On an HTTP bridge session, the proxy MUST assign `response.created` only to the 
 
 ### Requirement: HTTP bridge sockets with an unanswered request are not reused
 
-When a request leaves pending ownership before upstream sent a terminal event naming its response, the proxy MUST NOT send further requests on that socket. Submitters waiting for it MUST receive a retryable pre-dispatch error. An error that identifies the refused request by its input (`previous_response_not_found`, missing tool output, or an `invalid_request_error` before `response.created` with a code other than `invalid_response`) is final and MUST NOT retire the socket.
+When a request leaves pending ownership before upstream sent a terminal event naming its response, the proxy MUST NOT send further requests on that socket. Submitters waiting for it MUST receive a retryable pre-dispatch error. An error that identifies the refused request by its input (`previous_response_not_found`, missing tool output, or an `invalid_request_error` with a code other than `invalid_response`) is final and MUST NOT retire the socket, provided it arrives before the request's `response.created`.
 
 #### Scenario: A reconnect clears the fence
 

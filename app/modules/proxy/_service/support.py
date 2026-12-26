@@ -1370,6 +1370,8 @@ class _HTTPBridgeReplyLedger:
     # The response upstream is producing: its id and the request it answers.
     streaming: "tuple[str, _WebSocketRequestState | None] | None" = None
     created_ids: set[str] = field(default_factory=set)
+    # Responses whose terminal event already ended a request.
+    ended_ids: set[str] = field(default_factory=set)
     # No further sends: a reply may still arrive for a request that is gone.
     fenced: bool = False
     # Upstream named a response that no waiting request owns.
@@ -1547,6 +1549,8 @@ class _HTTPBridgeSession:
         """
         ledger = self.reply_ledger()
         if response_id is not None:
+            if request_state is not None and ledger.used:
+                ledger.ended_ids.add(response_id)
             if request_state is not None and request_state.response_id == response_id:
                 ledger.created_ids.add(response_id)
                 if ledger.unnamed is request_state:

@@ -337,29 +337,43 @@ async def test_input_rejection_keeps_the_socket_usable(bridge: Any) -> None:
     assert sent == ["first", "second"]
 
 
+@pytest.mark.parametrize(
+    ("created", "rejection"),
+    [
+        (True, {"type": "invalid_request", "code": "cyber_policy", "message": "flagged"}),
+        (True, {"type": "invalid_request_error", "code": "previous_response_not_found", "message": "not found"}),
+        (False, {"type": "invalid_request_error", "code": "invalid_image", "message": "bad image"}),
+    ],
+    ids=["created", "created-anchor-error", "uncreated-input-error"],
+)
 @pytest.mark.asyncio
-async def test_rejection_sent_as_two_frames_ends_only_its_own_request(bridge: Any) -> None:
-    """The recorded gcs8/codex-lb#107 sequence: upstream rejects one response with ``error`` and then
-    ``response.failed``, both naming it. The second frame must not end the next request, whose reply would
-    then go to the one after it."""
+async def test_rejection_sent_as_two_frames_ends_only_its_own_request(
+    bridge: Any, created: bool, rejection: dict[str, str]
+) -> None:
+    """The first case is the recorded gcs8/codex-lb#107 sequence: upstream rejects one response with ``error``
+    and then ``response.failed``, both naming it. The second frame must not end the next request, whose reply
+    would then go to the one after it."""
     service, session, sent = bridge
     first, second, third = _request("first"), _request("second"), _request("third")
+    for request in (first, second, third):
+        request.previous_response_id = "resp-earlier"
+    error = {"type": "error", "response_id": "resp-first", "error": rejection}
+    failed = {"type": "response.failed", "response": {"id": "resp-first", "status": "failed", "error": rejection}}
+
     await _submit(service, session, first)
-    await _upstream(service, session, _created("resp-first"))
-    await _submit(service, session, second)
+    if created:
+        await _upstream(service, session, _created("resp-first"))
+        await _submit(service, session, second)
+        await _upstream(service, session, error)
+    else:
+        await _upstream(service, session, error)
+        await _submit(service, session, second)
     waiting = asyncio.create_task(_submit(service, session, third))
     await asyncio.sleep(0.05)
-    assert sent == ["first", "second"]
-
-    rejection = {"type": "invalid_request", "code": "cyber_policy", "message": "flagged"}
-    await _upstream(service, session, {"type": "error", "response_id": "resp-first", "error": rejection})
-    await _upstream(
-        service,
-        session,
-        {"type": "response.failed", "response": {"id": "resp-first", "status": "failed", "error": rejection}},
-    )
+    await _upstream(service, session, failed)
     assert first not in session.pending_requests
     assert second in session.pending_requests
+    assert sent == ["first", "second"]
 
     await _upstream(service, session, _created("resp-second"))
     await waiting
