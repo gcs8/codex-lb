@@ -734,8 +734,7 @@ class _HTTPBridgeRetryCircuitMixin:
                             )
                 return True
 
-        cooldown_remaining = max(0.0, persisted.cooldown_until_epoch - now_epoch)
-        persisted_cooldown_until = now_monotonic + cooldown_remaining
+        persisted_cooldown_until = _translate_retry_cooldown(persisted.cooldown_until_epoch, now_epoch, now_monotonic)
         arm_poison_quarantine = False
         poison_cooldown_remaining = 0.0
         async with self._http_bridge_retry_circuit_lock:
@@ -1010,7 +1009,9 @@ class _HTTPBridgeRetryCircuitMixin:
                     ),
                 )
             if persisted is not None:
-                persisted_cooldown_until = now_monotonic + max(0.0, persisted.cooldown_until_epoch - now_wall)
+                persisted_cooldown_until = _translate_retry_cooldown(
+                    persisted.cooldown_until_epoch, now_wall, now_monotonic
+                )
                 async with self._http_bridge_retry_circuit_lock:
                     current = self._http_bridge_retry_circuits.get(session.key)
                     if current is state:
@@ -2384,8 +2385,10 @@ class _HTTPBridgeRetryCircuitMixin:
                                     state.poison_anchor_cleared = False
                                     state.owed_poison_detail = None
                                 state.consecutive_failures = max(0, surviving.consecutive_failures)
-                                state.cooldown_until = clock_for(self).monotonic() + max(
-                                    0.0, surviving.cooldown_until_epoch - clock_for(self).time()
+                                state.cooldown_until = _translate_retry_cooldown(
+                                    surviving.cooldown_until_epoch,
+                                    clock_for(self).time(),
+                                    clock_for(self).monotonic(),
                                 )
                                 state.last_detail = surviving.last_detail
                                 if state.cooldown_until > clock_for(self).monotonic():
