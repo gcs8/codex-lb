@@ -309,7 +309,9 @@ async def test_real_native_pretty_error_and_lite_route_composition(
         assert _events(next_response)[-1]["type"] == "response.completed"
         assert len(requests) == 2
         assert native_worker.request.await_count == (0 if websocket_mode else 2)
-        assert native_worker.websocket.await_count == (1 if websocket_mode else 0)
+        # An error that names no response after one was created leaves a late reply
+        # possible, so the bridge replaces that socket before the next request.
+        assert native_worker.websocket.await_count == ((2 if visible else 1) if websocket_mode else 0)
         penalty.assert_not_awaited()
         if websocket_mode:
             health.assert_not_awaited()
