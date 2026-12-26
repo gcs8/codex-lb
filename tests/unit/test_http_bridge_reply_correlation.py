@@ -105,6 +105,7 @@ async def test_late_reply_never_reaches_a_waiting_request(bridge: Any, dropped_b
     assert sent == ["first"]
     assert isinstance(outcome, proxy_service.ProxyResponseError)
     assert outcome.status_code == 502
+    assert outcome.local_pre_dispatch_refusal
 
 
 def _completed(response_id: str) -> dict[str, Any]:

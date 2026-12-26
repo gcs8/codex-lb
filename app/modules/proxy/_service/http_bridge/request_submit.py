@@ -1972,6 +1972,8 @@ class _HTTPBridgeRequestSubmitMixin:
                     raise ProxyResponseError(
                         502,
                         openai_error("upstream_unavailable", "HTTP responses session bridge is closed"),
+                        # Our own refusal: a native client must see the 502, not an empty 200.
+                        local_pre_dispatch_refusal=replies_uncorrelated,
                     )
                 recovery_receipt: DurableBridgeAliasRegistrationReceipt | None = None
                 upstream_send_started = False
