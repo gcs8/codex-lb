@@ -338,17 +338,18 @@ async def test_input_rejection_keeps_the_socket_usable(bridge: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    ("created", "rejection"),
+    ("created", "client_gone", "rejection"),
     [
-        (True, {"type": "invalid_request", "code": "cyber_policy", "message": "flagged"}),
-        (True, {"type": "invalid_request_error", "code": "previous_response_not_found", "message": "not found"}),
-        (False, {"type": "invalid_request_error", "code": "invalid_image", "message": "bad image"}),
+        (True, False, {"type": "invalid_request", "code": "cyber_policy", "message": "flagged"}),
+        (True, False, {"type": "invalid_request_error", "code": "previous_response_not_found", "message": "not found"}),
+        (True, True, {"type": "invalid_request_error", "code": "previous_response_not_found", "message": "not found"}),
+        (False, False, {"type": "invalid_request_error", "code": "invalid_image", "message": "bad image"}),
     ],
-    ids=["created", "created-anchor-error", "uncreated-input-error"],
+    ids=["created", "created-anchor-error", "created-anchor-error-client-gone", "uncreated-input-error"],
 )
 @pytest.mark.asyncio
 async def test_rejection_sent_as_two_frames_ends_only_its_own_request(
-    bridge: Any, created: bool, rejection: dict[str, str]
+    bridge: Any, created: bool, client_gone: bool, rejection: dict[str, str]
 ) -> None:
     """The first case is the recorded gcs8/codex-lb#107 sequence: upstream rejects one response with ``error``
     and then ``response.failed``, both naming it. The second frame must not end the next request, whose reply
@@ -364,6 +365,7 @@ async def test_rejection_sent_as_two_frames_ends_only_its_own_request(
     if created:
         await _upstream(service, session, _created("resp-first"))
         await _submit(service, session, second)
+        first.draining_until_terminal = client_gone
         await _upstream(service, session, error)
     else:
         await _upstream(service, session, error)

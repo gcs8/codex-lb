@@ -16,7 +16,7 @@ The fork saw the same slip from a different trigger (gcs8/codex-lb#107). Upstrea
 - Output without a response id goes to the response created last on that socket, or before any `response.created` to the request just sent. This relies on upstream running the creates on one socket in turn.
 - A terminal event whose response id was already created on the socket no longer falls back to a request that is still waiting for its own.
 - After an `error` or `response.failed` ends a request, a repeat naming the same response is dropped (fork addition).
-- Before `response.created`, an error that identifies the refused request by its input (`previous_response_not_found`, missing tool output, or an `invalid_request_error` with a code other than `invalid_response`) is final and keeps the socket usable. A request ended by any other event that does not name its response fences the socket: running streams finish, new requests use a new socket.
+- An error that identifies the refused request by its input (`previous_response_not_found`, missing tool output, or an `invalid_request_error` before `response.created` with a code other than `invalid_response`) is final and keeps the socket usable. A request ended by any other event that does not name its response fences the socket: running streams finish, new requests use a new socket.
 
 No new setting and no schema change. The direct WebSocket surface is unchanged.
 

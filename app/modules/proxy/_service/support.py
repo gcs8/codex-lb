@@ -1574,7 +1574,7 @@ class _HTTPBridgeSession:
         Call under ``pending_lock``.
         """
         ledger = self.reply_ledger()
-        if ledger.unnamed is request_state or request_state.response_id in ledger.created_ids:
+        if ledger.unnamed is request_state or request_state.response_id in ledger.created_ids - ledger.ended_ids:
             self.retire_uncorrelated_socket()
 
     def replace_connection(

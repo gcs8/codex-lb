@@ -2938,7 +2938,11 @@ class _HTTPBridgeUpstreamEventsMixin:
                     and _http_bridge_request_counts_against_queue(terminal_request_state)
                 ):
                     session.queued_request_count = max(0, session.queued_request_count - 1)
-                elif is_previous_response_not_found_event or is_missing_tool_output_event:
+                elif (is_previous_response_not_found_event or is_missing_tool_output_event) and (
+                    # An error naming the response it ended is about that request
+                    # alone, even when its client is gone and it counts for nothing.
+                    terminal_request_state is None or response_id is None
+                ):
                     grouped_previous_response_request_states = _pop_matching_websocket_request_states(
                         session.pending_requests,
                         _matching_websocket_request_states_for_previous_response_error(
@@ -3010,11 +3014,13 @@ class _HTTPBridgeUpstreamEventsMixin:
                     session.note_terminal(
                         claimed_request_state,
                         response_id,
-                        rejected=claimed_request_state.response_id is None
-                        and (
+                        rejected=(
                             is_previous_response_not_found_event
                             or is_missing_tool_output_event
-                            or _is_request_input_error(event_type, payload)
+                            or (
+                                claimed_request_state.response_id is None
+                                and _is_request_input_error(event_type, payload)
+                            )
                         ),
                     )
                     claimed_request_state.terminal_settlement_phase = "claimed"
