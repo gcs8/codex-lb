@@ -121,6 +121,7 @@ from app.modules.proxy._service.http_bridge.helpers import (
     _persist_http_bridge_replacement_account,
     _persistent_http_bridge_affinity,
     _plan_http_bridge_lru_capacity_closes,
+    _plan_http_bridge_pruned_capacity_closes,
     _raise_if_http_bridge_creation_superseded,
     _record_bridge_drain_recovery_allowed,
     _record_bridge_first_turn_timeout,
@@ -134,6 +135,9 @@ from app.modules.proxy._service.http_bridge.helpers import (
 )
 from app.modules.proxy._service.http_bridge.helpers import (
     _close_http_bridge_session as _helpers_close_http_bridge_session,
+)
+from app.modules.proxy._service.http_bridge.helpers import (
+    _prune_http_bridge_sessions_locked as _helpers_prune_http_bridge_sessions_locked,
 )
 from app.modules.proxy._service.http_bridge.owner_forwarding import _HTTPBridgeOwnerForwardingMixin
 from app.modules.proxy._service.http_bridge.protocol import _HTTPBridgeServiceProtocol
@@ -272,6 +276,8 @@ class _HTTPBridgeMixin(
                 task.get_name().startswith("proxy-http_bridge_session_close-")
                 or task.get_name().startswith("http-bridge-close-")
                 or task.get_name().startswith("cancelled-task-cleanup-")
+                or task.get_name().startswith("http-bridge-reader-poison-settlement-")
+                or task.get_name().startswith("http-bridge-waiterless-retirement-")
             )
         ]
         if not tasks:
@@ -1313,6 +1319,12 @@ class _HTTPBridgeMixin(
                         # only the idle generations it has committed to close
                         # synchronously below, before its inflight reservation
                         # can create a replacement socket.
+                        _plan_http_bridge_pruned_capacity_closes(
+                            self,
+                            key=key,
+                            max_sessions=max_sessions,
+                            sessions_to_close_before_create=sessions_to_close_before_create,
+                        )
                         _plan_http_bridge_lru_capacity_closes(
                             self,
                             max_sessions=max_sessions,
@@ -1634,42 +1646,7 @@ class _HTTPBridgeMixin(
             return False
         return True
 
-    def _prune_http_bridge_sessions_locked(self) -> list["_HTTPBridgeSession"]:
-        now = clock_for(self).monotonic()
-        stale_keys: list[_HTTPBridgeSessionKey] = []
-        for key, session in self._http_bridge_sessions.items():
-            if _http_bridge_session_has_admission_waiter(session):
-                continue
-            if session.handoff_in_progress:
-                continue
-            if session.closed:
-                stale_keys.append(key)
-                continue
-            if getattr(session, "unanchored_reservation_id", None) is not None:
-                continue
-            pending_count = self._http_bridge_pending_count_nowait(session, context="idle_prune")
-            if pending_count is None:
-                continue
-            if pending_count:
-                continue
-            if now - session.last_used_at < session.idle_ttl_seconds:
-                continue
-            stale_keys.append(key)
-        sessions_to_close: list[_HTTPBridgeSession] = []
-        for key in stale_keys:
-            session = self._detach_http_bridge_session_locked(key)
-            if session is not None:
-                _log_http_bridge_event(
-                    "evict_idle",
-                    key,
-                    account_id=session.account.id,
-                    model=session.request_model,
-                    cache_key_family=key.affinity_kind,
-                    model_class=_extract_model_class(session.request_model) if session.request_model else None,
-                )
-                sessions_to_close.append(session)
-        return sessions_to_close
-
+    _prune_http_bridge_sessions_locked = _helpers_prune_http_bridge_sessions_locked
     _close_http_bridge_session = _helpers_close_http_bridge_session
 
     async def _create_http_bridge_session(
@@ -1973,8 +1950,9 @@ class _HTTPBridgeMixin(
             response_create_gate=asyncio.Semaphore(1),
             queued_request_count=0,
             lifecycle_lock=fast_lock(),
-            last_used_at=clock_for(self).monotonic(),
+            last_used_at=(connected_at := clock_for(self).monotonic()),
             idle_ttl_seconds=idle_ttl_seconds,
+            connected_at=connected_at,
             codex_session=(affinity.kind == StickySessionKind.CODEX_SESSION or key.affinity_kind == "thread_header"),
             access_token_expires_at=_token_expiry(account, self._encryptor),
             prewarm_lock=fast_lock(),
@@ -2412,7 +2390,13 @@ class _HTTPBridgeMixin(
                     await self._load_balancer.release_account_lease(old_lease)
                     session.account_lease = None
             session.account_lease = selected_account_lease
-            session.replace_connection(account, connect_headers, upstream, _token_expiry(account, self._encryptor))
+            session.replace_connection(
+                account,
+                connect_headers,
+                upstream,
+                _token_expiry(account, self._encryptor),
+                connected_at=clock_for(self).monotonic(),
+            )
             session.catalog_omission_quota_admission = selection.catalog_omission_quota_admission
             session.upstream_control = _WebSocketUpstreamControl()
             session.closed = False

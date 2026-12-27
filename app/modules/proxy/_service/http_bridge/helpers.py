@@ -994,6 +994,8 @@ def _plan_http_bridge_lru_capacity_closes(
                 continue
             if getattr(candidate_session, "unanchored_reservation_id", None) is not None:
                 continue
+            if getattr(candidate_session, "active_terminal_settlement_count", 0) > 0:
+                continue
             pending_count = service._http_bridge_pending_count_nowait(
                 candidate_session,
                 context="capacity_evict_scan",
@@ -1015,6 +1017,27 @@ def _plan_http_bridge_lru_capacity_closes(
         detached = service._detach_http_bridge_session_locked(lru_key, expected_session=lru_session)
         if detached is not None:
             sessions_to_close_before_create.append(detached)
+
+
+def _plan_http_bridge_pruned_capacity_closes(
+    service: Any,
+    *,
+    key: "_HTTPBridgeSessionKey",
+    max_sessions: int,
+    sessions_to_close_before_create: list["_HTTPBridgeSession"],
+) -> None:
+    """At capacity, wait for already pruned sessions to close before evicting live ones."""
+    pruned_sessions = [
+        session
+        for session in service._http_bridge_detached_sessions.values()
+        if getattr(session, "pruned_idle_close", False) and session not in sessions_to_close_before_create
+    ]
+    # The requester's own predecessor first.
+    pruned_sessions.sort(key=lambda session: session.key != key)
+    for pruned_session in pruned_sessions:
+        if _http_bridge_capacity_after_planned_closes(service, sessions_to_close_before_create) < max_sessions:
+            break
+        sessions_to_close_before_create.append(pruned_session)
 
 
 def http_bridge_activity_snapshot_nowait(service: Any) -> dict[str, int | bool]:
@@ -1048,6 +1071,8 @@ def http_bridge_activity_snapshot_nowait(service: Any) -> dict[str, int | bool]:
         and (
             task.get_name().startswith("proxy-http_bridge_session_close-")
             or task.get_name().startswith("http-bridge-close-")
+            or task.get_name().startswith("http-bridge-reader-poison-settlement-")
+            or task.get_name().startswith("http-bridge-waiterless-retirement-")
         )
     )
     bridge_active = (
@@ -1854,6 +1879,73 @@ async def _close_http_bridge_session_bounded(
             session.request_model,
             exc_info=True,
         )
+
+
+# Upstream closes every Responses WebSocket after 60 minutes, even mid-response.
+_HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS = 50.0 * 60.0
+# A request handed this session just before the age limit needs a moment to
+# register itself as a waiter. Until then only ``last_used_at`` shows it.
+_HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS = 30.0
+
+
+def _http_bridge_connection_aged(session: "_HTTPBridgeSession", *, now: float) -> bool:
+    """Whether an otherwise idle session's socket is too old for another request.
+
+    The caller has already ruled out waiters and visible pending requests.
+    ``pending_requests`` still counts requests whose client left but whose
+    reply upstream is still producing.
+    """
+    if session.connected_at is None or session.pending_requests:
+        return False
+    age_limit_at = session.connected_at + _HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS
+    if now < age_limit_at:
+        return False
+    return (
+        session.last_used_at >= age_limit_at
+        or now - session.last_used_at >= _HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS
+    )
+
+
+def _prune_http_bridge_sessions_locked(service: Any) -> list["_HTTPBridgeSession"]:
+    now = clock_for(service).monotonic()
+    stale_entries: list[tuple[_HTTPBridgeSessionKey, str | None]] = []
+    for key, session in service._http_bridge_sessions.items():
+        if _http_bridge_session_has_admission_waiter(session):
+            continue
+        if session.handoff_in_progress:
+            continue
+        if session.closed:
+            stale_entries.append((key, None))
+            continue
+        if getattr(session, "unanchored_reservation_id", None) is not None:
+            continue
+        if getattr(session, "active_terminal_settlement_count", 0) > 0:
+            continue
+        pending_count = service._http_bridge_pending_count_nowait(session, context="idle_prune")
+        if pending_count is None:
+            continue
+        if pending_count:
+            continue
+        connection_aged = _http_bridge_connection_aged(session, now=now)
+        if not connection_aged and now - session.last_used_at < session.idle_ttl_seconds:
+            continue
+        stale_entries.append((key, "reason=websocket_max_connection_age" if connection_aged else None))
+    sessions_to_close: list[_HTTPBridgeSession] = []
+    for key, evict_detail in stale_entries:
+        session = service._detach_http_bridge_session_locked(key)
+        if session is not None:
+            session.pruned_idle_close = True
+            _log_http_bridge_event(
+                "evict_idle",
+                key,
+                account_id=session.account.id,
+                model=session.request_model,
+                detail=evict_detail,
+                cache_key_family=key.affinity_kind,
+                model_class=_extract_model_class(session.request_model) if session.request_model else None,
+            )
+            sessions_to_close.append(session)
+    return sessions_to_close
 
 
 def _http_bridge_models_compatible(existing_model: str | None, request_model: str | None) -> bool:

@@ -1022,6 +1022,7 @@ def _relinquish_http_bridge_capacity_wait_ownership(
     request_state.terminal_settlement_phase = "claimed"
     if request_state not in claimed_terminal_request_states:
         claimed_terminal_request_states.append(request_state)
+        session.active_terminal_settlement_count += 1
 
 
 async def _wait_before_http_bridge_model_capacity_retry(
@@ -1906,6 +1907,16 @@ class _HTTPBridgeUpstreamEventsMixin:
                     ),
                 )
         finally:
+            # The retirement below runs in a child task that this reader awaits.
+            # Closing the session there cancels ``session.upstream_reader`` and
+            # waits for it, so the reader must give up that slot first.
+            originating_reader = asyncio.current_task()
+
+            def track_deferred_retirement(task: asyncio.Task[Any]) -> None:
+                # Without the reader slot, shutdown finds this work only here.
+                self._background_cleanup_tasks.add(task)
+                task.add_done_callback(self._background_cleanup_tasks.discard)
+
             if session.admission_waiter_count > 0 and not force_retire:
                 retry_circuit_detail = None
                 if close_classification == "clean":
@@ -1978,6 +1989,8 @@ class _HTTPBridgeUpstreamEventsMixin:
                             )
                             return False
                         await self._http_bridge_mark_poison_anchor_cleared(session, episode=poison_episode)
+                        if session.upstream_reader is originating_reader:
+                            session.upstream_reader = None
                         await self._retire_stale_pending_http_bridge_session(
                             session,
                             detail=poison_candidate_detail,
@@ -2003,6 +2016,7 @@ class _HTTPBridgeUpstreamEventsMixin:
                         _reader_strike_and_clear(),
                         name=f"http-bridge-reader-poison-settlement-{session.durable_session_id}",
                     )
+                    track_deferred_retirement(reader_settlement_task)
                     reader_retired, reader_cancellation = await _await_task_deferring_cancellation(
                         reader_settlement_task
                     )
@@ -2068,6 +2082,9 @@ class _HTTPBridgeUpstreamEventsMixin:
                     waiterless_retirement,
                     name=f"http-bridge-waiterless-retirement-{session.durable_session_id}",
                 )
+                track_deferred_retirement(waiterless_retirement_task)
+                if session.upstream_reader is originating_reader:
+                    session.upstream_reader = None
                 _waiterless_result, waiterless_cancellation = await _await_task_deferring_cancellation(
                     waiterless_retirement_task
                 )
@@ -2605,6 +2622,8 @@ class _HTTPBridgeUpstreamEventsMixin:
         finally:
             if completed_delivery_scope is not None:
                 completed_delivery_scope.active = False
+            if claimed_terminal_request_states:
+                session.active_terminal_settlement_count -= len(claimed_terminal_request_states)
 
     async def _settle_aborted_http_bridge_terminal_states(
         self: Any,
@@ -3026,6 +3045,7 @@ class _HTTPBridgeUpstreamEventsMixin:
                     claimed_request_state.terminal_settlement_phase = "claimed"
                     if claimed_request_state not in claimed_terminal_request_states:
                         claimed_terminal_request_states.append(claimed_request_state)
+                        session.active_terminal_settlement_count += 1
 
         if len(grouped_previous_response_request_states) > 1:
             session.upstream_control.reconnect_requested = True
