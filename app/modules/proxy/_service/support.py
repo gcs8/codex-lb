@@ -1397,11 +1397,23 @@ class _HTTPBridgeSession:
     queued_request_count: int
     last_used_at: float
     idle_ttl_seconds: float
+    # Monotonic time the current upstream WebSocket connected. ``None`` means
+    # the age is unknown, so the session is never retired for age.
+    connected_at: float | None = None
     # Wakes a reader that began an unbounded receive before the first request
     # was enqueued. The reader keeps one receive task alive across wakeups.
     upstream_reader_wakeup: asyncio.Event = field(default_factory=asyncio.Event)
     unanchored_reservation_id: str | None = None
     admission_waiter_count: int = 0
+    # Requests popped from ``pending_requests`` whose terminal event the reader
+    # is still settling and delivering.
+    active_terminal_settlement_count: int = 0
+    # Requests that were given this session but have not registered as a waiter
+    # yet, by request scope id, with the monotonic time they were given it.
+    handed_out: dict[str, float] = field(default_factory=dict)
+    # Set when pruning detached this session, so a later request at capacity
+    # can wait for its close instead of being refused.
+    pruned_idle_close: bool = False
     request_service_tier: str | None = None
     catalog_omission_quota_admission: CatalogOmissionQuotaAdmission | None = None
     lifecycle_lock: anyio.Lock = field(default_factory=fast_lock)
@@ -1580,12 +1592,19 @@ class _HTTPBridgeSession:
         if ledger.unnamed is request_state or request_state.response_id in ledger.created_ids - ledger.ended_ids:
             self.retire_uncorrelated_socket()
 
+    def hand_out(self, request_scope_id: str, *, now: float) -> None:
+        """Give this session to a request that is about to submit on it."""
+        self.last_used_at = now
+        self.handed_out[request_scope_id] = now
+
     def replace_connection(
         self,
         account: Account,
         headers: dict[str, str],
         upstream: UpstreamWebSocket,
         access_token_expires_at: float | None,
+        *,
+        connected_at: float,
     ) -> None:
         """Replace account-bound transport state as one in-memory operation."""
         self.account = account
@@ -1593,6 +1612,7 @@ class _HTTPBridgeSession:
         self.upstream = upstream
         self.replies = None
         self.access_token_expires_at = access_token_expires_at
+        self.connected_at = connected_at
 
     def claim_liveness_settlement(self) -> bool:
         """Claim whole-deque settlement for a liveness-failed submitter.

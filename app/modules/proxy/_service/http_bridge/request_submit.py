@@ -1092,6 +1092,7 @@ class _HTTPBridgeRequestSubmitMixin:
         # and the submit finalizer release it on every earlier exit.
         async with session.pending_lock:
             session.admission_waiter_count += 1
+            session.handed_out.pop(request_scope_id, None)
         request_state.admission_waiter_preregistered = True
         recovery_attempt_consumed = False
         # Eventless upstream timeouts retire the current socket.  A client

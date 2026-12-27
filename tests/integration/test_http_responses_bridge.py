@@ -4955,6 +4955,88 @@ async def test_v1_responses_http_bridge_reuses_upstream_websocket_and_preserves_
     assert second_upstream_payload["client_metadata"]["x-codex-window-id"] == "child-thread:0"
 
 
+def _install_socket_sequence(
+    monkeypatch: pytest.MonkeyPatch, upstreams: list[_FakeBridgeUpstreamWebSocket]
+) -> list[_FakeBridgeUpstreamWebSocket]:
+    opened: list[_FakeBridgeUpstreamWebSocket] = []
+
+    async def fake_ensure_fresh_with_budget(self, target, *, force=False, timeout_seconds):
+        del self, force, timeout_seconds
+        return target
+
+    async def fake_connect_responses_websocket(*_args: object, **_kwargs: object) -> _FakeBridgeUpstreamWebSocket:
+        opened.append(upstreams[len(opened)])
+        return opened[-1]
+
+    monkeypatch.setattr(proxy_module.ProxyService, "_ensure_fresh_with_budget", fake_ensure_fresh_with_budget)
+    monkeypatch.setattr(proxy_module, "connect_responses_websocket", fake_connect_responses_websocket)
+    return opened
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses"])
+async def test_responses_http_bridge_opens_a_new_socket_when_the_idle_one_is_too_old(
+    async_client, app_instance, monkeypatch, path
+):
+    _install_bridge_settings(monkeypatch, enabled=True)
+    await _import_account(async_client, "acc_http_bridge_socket_age", "http-bridge-socket-age@example.com")
+    old, new = _FakeBridgeUpstreamWebSocket("resp_old"), _FakeBridgeUpstreamWebSocket("resp_new")
+    opened = _install_socket_sequence(monkeypatch, [old, new])
+    payload = {
+        "model": "gpt-5.1",
+        "instructions": "Return exactly OK.",
+        "input": "hello",
+        "prompt_cache_key": "http-bridge-socket-age",
+        "stream": True,
+    }
+
+    first = await _collect_sse_events(async_client, path, json_body=payload)
+    assert first[-1]["response"]["id"] == "resp_old_1"
+    service = get_proxy_service_for_app(app_instance)
+    (session,) = service._http_bridge_sessions.values()
+    session.connected_at -= http_bridge_helpers_module._HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS
+
+    second = await _collect_sse_events(async_client, path, json_body={**payload, "previous_response_id": "resp_old_1"})
+
+    assert second[-1]["type"] == "response.completed"
+    assert second[-1]["response"]["id"] == "resp_new_1"
+    assert opened == [old, new]
+    assert len(old.sent_text) == 1
+    assert old.closed is True
+
+
+@pytest.mark.asyncio
+async def test_v1_responses_http_bridge_reconnect_resets_the_socket_age(async_client, app_instance, monkeypatch):
+    _install_bridge_settings(monkeypatch, enabled=True)
+    # The retry after a dropped socket leaves out the account that dropped it.
+    for name in ("one", "two"):
+        await _import_account(async_client, f"acc_http_bridge_age_reset_{name}", f"age-reset-{name}@example.com")
+    service = get_proxy_service_for_app(app_instance)
+    age_limit = http_bridge_helpers_module._HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS
+
+    class _AgedThenClosed(_PrecreatedCloseUpstreamWebSocket):
+        async def send_text(self, text: str) -> None:
+            (session,) = service._http_bridge_sessions.values()
+            session.connected_at -= age_limit
+            await super().send_text(text)
+
+    opened = _install_socket_sequence(
+        monkeypatch, [_AgedThenClosed(close_code=1000), _FakeBridgeUpstreamWebSocket("resp_reconnected")]
+    )
+
+    response = await async_client.post(
+        "/v1/responses",
+        json={"model": "gpt-5.1", "input": "hello", "prompt_cache_key": "http-bridge-age-reset"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == "resp_reconnected_1"
+    assert len(opened) == 2
+    (session,) = service._http_bridge_sessions.values()
+    assert time.monotonic() - session.connected_at < 60.0
+    assert await service.prune_idle_http_bridge_sessions() == 0
+
+
 @pytest.mark.asyncio
 async def test_v1_responses_http_bridge_reuses_quota_admitted_spark_then_rejects_current_plan_change(
     async_client,
