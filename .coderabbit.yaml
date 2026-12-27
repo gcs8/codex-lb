@@ -1,4 +1,6 @@
-# yaml-language-server: $schema=https://storage.googleapis.com/coderabbit_public_assets/schema.v2.json
-reviews:
-  high_level_summary: true
-  high_level_summary_in_walkthrough: true
+# yaml-language-server: $schema=https://docs.coderabbit.ai/schema/schema.v3.json
+# Fork settings: take everything from the gcs8 organization defaults, which also
+# cover pull requests into ryoko/integration. Without `inheritance`, this file
+# replaces those defaults and CodeRabbit skips every PR here.
+version: 3
+inheritance: true
