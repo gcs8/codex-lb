@@ -770,7 +770,7 @@ class _HTTPBridgeMixin(
                         existing.api_key = api_key
                         existing.request_model = request_model
                         existing.request_service_tier = request_service_tier
-                        existing.last_used_at = clock_for(self).monotonic()
+                        existing.hand_out(request_scope_id, now=clock_for(self).monotonic())
                         await _refresh_reused_http_bridge_session_with_handoff(
                             self,
                             existing,
@@ -1208,7 +1208,7 @@ class _HTTPBridgeMixin(
                                     previous_session.api_key = api_key
                                     previous_session.request_model = request_model
                                     previous_session.request_service_tier = request_service_tier
-                                    previous_session.last_used_at = clock_for(self).monotonic()
+                                    previous_session.hand_out(request_scope_id, now=clock_for(self).monotonic())
                                     await self._refresh_durable_http_bridge_session(previous_session)
                                     _log_http_bridge_event(
                                         "reuse",
@@ -1487,7 +1487,7 @@ class _HTTPBridgeMixin(
                         session.api_key = api_key
                         session.request_model = request_model
                         session.request_service_tier = request_service_tier
-                        session.last_used_at = clock_for(self).monotonic()
+                        session.hand_out(request_scope_id, now=clock_for(self).monotonic())
                         return session
                 if force_goal_restart_account_reselection or (
                     not session.closed and session.account.status in ROUTABLE_STATUSES

@@ -12,7 +12,7 @@ Port of Soju06/codex-lb#2830.
 
 - A bridge session records when its current socket connected. Replacing the connection resets that time.
 - Pruning also retires an idle session whose socket is 50 minutes old, even when it was used recently. The next request opens a new socket.
-- A session with work is never retired for age. Work includes a request whose client left while upstream still answers, a final reply that is still being settled, and a request that was handed the session less than 30 seconds ago and just before the limit.
+- A session with work is never retired for age. Work includes a request whose client left while upstream still answers, a final reply that is still being settled, and a request that was given the session but has not registered on it yet (for at most 30 seconds).
 - When the session registry is full, a new request waits for an already pruned session to close instead of being refused with 429.
 - A failing reader gives up its slot on the session before retirement starts, so nothing waits for it. Shutdown still waits for that retirement.
 
@@ -20,7 +20,7 @@ No new setting and no schema change.
 
 ## Differences from upstream
 
-- The guards for a request whose client left and for a request handed over just before the limit are fork additions.
+- The guards for a request whose client left and for a request that has not registered yet are fork additions.
 - `replace_connection` requires the new connect time, so no caller can keep the old one.
 - Upstream also moved the reconnect finalizer to another file to stay inside a line budget. The fork has room and leaves it in place.
 

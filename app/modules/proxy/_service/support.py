@@ -1408,6 +1408,9 @@ class _HTTPBridgeSession:
     # Requests popped from ``pending_requests`` whose terminal event the reader
     # is still settling and delivering.
     active_terminal_settlement_count: int = 0
+    # Requests that were given this session but have not registered as a waiter
+    # yet, by request scope id, with the monotonic time they were given it.
+    handed_out: dict[str, float] = field(default_factory=dict)
     # Set when pruning detached this session, so a later request at capacity
     # can wait for its close instead of being refused.
     pruned_idle_close: bool = False
@@ -1588,6 +1591,11 @@ class _HTTPBridgeSession:
         ledger = self.reply_ledger()
         if ledger.unnamed is request_state or request_state.response_id in ledger.created_ids - ledger.ended_ids:
             self.retire_uncorrelated_socket()
+
+    def hand_out(self, request_scope_id: str, *, now: float) -> None:
+        """Give this session to a request that is about to submit on it."""
+        self.last_used_at = now
+        self.handed_out[request_scope_id] = now
 
     def replace_connection(
         self,

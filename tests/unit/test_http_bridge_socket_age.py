@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.utils.request_id import reset_request_scope_id, set_request_scope_id
 from app.modules.proxy import service as proxy_service
 from app.modules.proxy._service.http_bridge import helpers as bridge_helpers
 from tests.unit.test_proxy_http_bridge import _make_app_settings, _make_bridge_session
@@ -45,11 +46,11 @@ def _request(name: str, *, response_id: str | None = None, draining: bool = Fals
     )
 
 
-def _register(service: Any, name: str, *, age: float, idle: float = 0.0, **kwargs: Any) -> Any:
+def _register(service: Any, name: str, *, age: float, **kwargs: Any) -> Any:
     session = _make_bridge_session(key_value=name, **kwargs)
     now = time.monotonic()
     session.connected_at = now - age
-    session.last_used_at = now - idle
+    session.last_used_at = now
     service._http_bridge_sessions[session.key] = session
     return session
 
@@ -87,15 +88,85 @@ async def test_aged_socket_with_work_is_never_retired() -> None:
     _register(service, "handoff", age=age).handoff_in_progress = True
     # The client left, but upstream is still producing the reply.
     _register(service, "draining", age=age, pending_requests=deque([_request("draining", draining=True)]))
-    # Handed to a request just before the limit; it has not registered yet.
-    handed_out = _register(service, "handed-out", age=age, idle=1.5)
 
     assert await service.prune_idle_http_bridge_sessions() == 0
-    assert len(service._http_bridge_sessions) == 7
+    assert len(service._http_bridge_sessions) == 6
 
-    handed_out.last_used_at -= bridge_helpers._HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS
+
+def _stub_lookup(service: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "_claim_durable_http_bridge_session", AsyncMock())
+    monkeypatch.setattr(service, "_refresh_durable_http_bridge_session", AsyncMock())
+    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
+    monkeypatch.setattr(proxy_service, "_http_bridge_should_wait_for_registration", AsyncMock(return_value=False))
+    monkeypatch.setattr(proxy_service, "_http_bridge_owner_instance", AsyncMock(return_value="instance-a"))
+    monkeypatch.setattr(
+        proxy_service, "_active_http_bridge_instance_ring", AsyncMock(return_value=("instance-a", ("instance-a",)))
+    )
+
+
+async def _look_up(service: Any, name: str, *, previous_response_id: str | None = None) -> Any:
+    return await service._get_or_create_http_bridge_session(
+        proxy_service._HTTPBridgeSessionKey("session_header", name, None),
+        headers={"x-codex-session-id": name},
+        affinity=proxy_service._AffinityPolicy(key=name, kind=proxy_service.StickySessionKind.CODEX_SESSION),
+        api_key=None,
+        request_model="gpt-5.2",
+        idle_ttl_seconds=120.0,
+        max_sessions=1,
+        previous_response_id=previous_response_id,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registers", [True, False])
+async def test_aged_socket_is_kept_for_requests_that_were_given_it(
+    monkeypatch: pytest.MonkeyPatch, registers: bool
+) -> None:
+    service = _service()
+    _stub_lookup(service, monkeypatch)
+    session = _register(service, "given", age=_AGE_LIMIT - 60)
+    waiters_seen: list[int] = []
+
+    async def stop_after_registration(*_args: Any, **_kwargs: Any) -> bool:
+        waiters_seen.append(session.admission_waiter_count)
+        raise RuntimeError("stop after registration")
+
+    monkeypatch.setattr(service, "_http_bridge_precreated_retry_allowed", stop_after_registration)
+
+    async def take(scope: str) -> None:
+        token = set_request_scope_id(scope)
+        try:
+            assert await _look_up(service, "given", previous_response_id="resp-1") is session
+        finally:
+            reset_request_scope_id(token)
+
+    async def submit(scope: str) -> None:
+        token = set_request_scope_id(scope)
+        try:
+            request = _request(scope)
+            with pytest.raises(RuntimeError, match="stop after registration"):
+                await service._submit_http_bridge_request(
+                    session, request_state=request, text_data=request.request_text, queue_limit=8
+                )
+        finally:
+            reset_request_scope_id(token)
+
+    await take("first")
+    session.connected_at -= 120
+    # Reuse past the limit must not end the protection of either request.
+    await take("second")
+    assert await service.prune_idle_http_bridge_sessions() == 0
+
+    if registers:
+        await submit("first")
+        assert await service.prune_idle_http_bridge_sessions() == 0
+        await submit("second")
+        assert waiters_seen == [1, 1]
+    else:
+        for scope in session.handed_out:
+            session.handed_out[scope] -= bridge_helpers._HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS
+
     assert await service.prune_idle_http_bridge_sessions() == 1
-    assert handed_out.key not in service._http_bridge_sessions
     await _drain(service)
 
 
@@ -161,27 +232,11 @@ async def test_full_registry_waits_for_the_aged_socket_to_close(
         return replacement
 
     monkeypatch.setattr(service, "_create_http_bridge_session", fake_create)
-    monkeypatch.setattr(service, "_claim_durable_http_bridge_session", AsyncMock())
-    monkeypatch.setattr(proxy_service, "get_settings", lambda: _make_app_settings())
-    monkeypatch.setattr(proxy_service, "_http_bridge_should_wait_for_registration", AsyncMock(return_value=False))
-    monkeypatch.setattr(proxy_service, "_http_bridge_owner_instance", AsyncMock(return_value="instance-a"))
-    monkeypatch.setattr(
-        proxy_service, "_active_http_bridge_instance_ring", AsyncMock(return_value=("instance-a", ("instance-a",)))
-    )
+    _stub_lookup(service, monkeypatch)
     if pruned_by_sweep:
         assert await service.prune_idle_http_bridge_sessions() == 1
 
-    admission = asyncio.create_task(
-        service._get_or_create_http_bridge_session(
-            key,
-            headers={"x-codex-session-id": "fresh"},
-            affinity=proxy_service._AffinityPolicy(key="fresh", kind=proxy_service.StickySessionKind.CODEX_SESSION),
-            api_key=None,
-            request_model="gpt-5.4",
-            idle_ttl_seconds=120.0,
-            max_sessions=1,
-        )
-    )
+    admission = asyncio.create_task(_look_up(service, "fresh"))
     await asyncio.sleep(0.05)
     assert not admission.done()
     release_close.set()

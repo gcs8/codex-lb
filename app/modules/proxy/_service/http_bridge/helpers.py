@@ -1883,8 +1883,8 @@ async def _close_http_bridge_session_bounded(
 
 # Upstream closes every Responses WebSocket after 60 minutes, even mid-response.
 _HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS = 50.0 * 60.0
-# A request handed this session just before the age limit needs a moment to
-# register itself as a waiter. Until then only ``last_used_at`` shows it.
+# How long a request that was given a session may take to register as a waiter.
+# Bounds the wait for one that failed before it got there.
 _HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS = 30.0
 
 
@@ -1897,12 +1897,11 @@ def _http_bridge_connection_aged(session: "_HTTPBridgeSession", *, now: float) -
     """
     if session.connected_at is None or session.pending_requests:
         return False
-    age_limit_at = session.connected_at + _HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS
-    if now < age_limit_at:
+    if now - session.connected_at < _HTTP_BRIDGE_MAX_CONNECTION_AGE_SECONDS:
         return False
-    return (
-        session.last_used_at >= age_limit_at
-        or now - session.last_used_at >= _HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS
+    return all(
+        now - handed_out_at >= _HTTP_BRIDGE_CONNECTION_AGE_HANDOFF_GRACE_SECONDS
+        for handed_out_at in session.handed_out.values()
     )
 
 
