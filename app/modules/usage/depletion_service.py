@@ -69,10 +69,12 @@ def compute_depletion_for_account(
     """Compute depletion from the account's ordered recent quota observations."""
     now = now or utcnow()
     history = recent_burn_history(history, now)
+    key: _StateKey = (account_id, limit_name, window)
     if not history:
+        _cached_rates.pop(key, None)
+        _history_signatures.pop(key, None)
         return None
 
-    key: _StateKey = (account_id, limit_name, window)
     signature = _history_signature(history)
     if _history_signatures.get(key) != signature:
         _cached_rates[key] = observed_rate_per_second(history)
@@ -182,28 +184,27 @@ _RESET_AT_MATCH_TOLERANCE_SECONDS = 5
 
 
 def observed_rate_per_second(history: list) -> float | None:
-    """Positive quota movement per observed second, with the fleet's half-hour span floor."""
-    if len(history) < 2:
-        return None
-    span = (to_utc_naive(history[-1].recorded_at) - to_utc_naive(history[0].recorded_at)).total_seconds()
-    if span <= 0:
-        return None
-    used = 0.0
+    """Positive quota movement per observed second, over at least half an hour.
+
+    Only intervals inside one quota period count, and only for the window
+    length the latest row reports. None when no such interval exists.
+    """
+    used = observed_seconds = 0.0
     for previous, current in pairwise(history):
+        window_lengths = {previous.window_minutes, current.window_minutes, history[-1].window_minutes} - {None}
+        if len(window_lengths) > 1:
+            continue
         if (
             previous.reset_at is not None
             and current.reset_at is not None
             and abs(previous.reset_at - current.reset_at) > _RESET_AT_MATCH_TOLERANCE_SECONDS
         ):
             continue
-        if (
-            previous.window_minutes is not None
-            and current.window_minutes is not None
-            and previous.window_minutes != current.window_minutes
-        ):
-            continue
-        used += max(0.0, current.used_percent - previous.used_percent)
-    return used / max(1800.0, span)
+        if current.used_percent < previous.used_percent:
+            continue  # The counter only falls at a reset, which may carry no timestamp.
+        observed_seconds += (to_utc_naive(current.recorded_at) - to_utc_naive(previous.recorded_at)).total_seconds()
+        used += current.used_percent - previous.used_percent
+    return used / max(1800.0, observed_seconds) if observed_seconds > 0 else None
 
 
 def attach_depletion_history_signature(history: Iterable) -> list:

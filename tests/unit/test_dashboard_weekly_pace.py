@@ -186,7 +186,8 @@ def test_weekly_pace_recent_burn_skips_reset_delta() -> None:
         },
     )
 
-    assert pace.burn_rate_recent_credits_per_hour == pytest.approx(0.0)
+    # The only interval crosses the reset, so nothing was measured.
+    assert pace.burn_rate_recent_credits_per_hour is None
 
 
 def test_weekly_pace_recent_burn_ignores_single_sample_accounts() -> None:

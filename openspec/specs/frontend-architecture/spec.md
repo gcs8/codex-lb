@@ -361,9 +361,10 @@ The dashboard SHALL show weekly quota runway when account weekly capacity credit
 - **THEN** the weekly runway card renders its full content from the overview payload with a stable layout footprint
 
 #### Scenario: Integer-percent steps between dense polls
-- **WHEN** two or more distinct timestamps are available in the last six hours
-- **THEN** account burn MUST equal the sum of positive usage increases inside quota segments divided by the observed span with a 30-minute minimum
-- **AND** transitions with a changed known reset or window duration MUST contribute zero
+- **WHEN** at least one interval inside a single quota period is available in the last six hours
+- **THEN** account burn MUST equal the sum of usage increases in those intervals divided by their total duration with a 30-minute minimum
+- **AND** an interval across a changed known reset, a falling counter or a window duration other than the current one MUST count toward neither usage nor duration
+- **AND** an account without such an interval MUST report no measured burn
 - **AND** depletion MUST use the account slope and both fleet rate fields MUST sum measured account slopes weighted by credit capacity
 - **AND** a flat window MUST have zero burn and no exhaustion ETA from that slope
 
