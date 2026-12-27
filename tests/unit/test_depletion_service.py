@@ -509,23 +509,20 @@ def test_inplace_value_correction_invalidates_memoized_state(
     assert first is not None
     assert rebuild_calls == 1
 
-    # Same window endpoints and row count, but the middle row's used_percent is
-    # corrected upward (e.g. backfill of a previously underreported sample) so
-    # the corrected series remains monotonically non-decreasing. Window-
-    # endpoint-only signatures would treat this as unchanged and reuse the
-    # stale rate.
+    # Same endpoints and row count, but the middle row is corrected. A signature
+    # over the endpoints alone would reuse the stale rate.
     corrected_history = _signed(
         [
             history[0],
-            _entry(25.0, BASE_TIME + timedelta(minutes=1)),
+            _entry(35.0, BASE_TIME + timedelta(minutes=1)),
             history[2],
         ]
     )
     second = compute_depletion_for_account("acc1", "codex_other", "primary", corrected_history, now=now)
     assert second is not None
     assert rebuild_calls == 2
-    # Moving the middle observation keeps total movement at 20 points.
-    assert first.rate_per_second == second.rate_per_second == pytest.approx(20 / 1800)
+    assert first.rate_per_second == pytest.approx(20 / 1800)
+    assert second.rate_per_second == pytest.approx(25 / 1800)
 
 
 def test_inplace_reset_at_correction_invalidates_memoized_state(
@@ -612,13 +609,15 @@ def test_whole_percent_steps_survive_dense_flat_tail(reset: bool) -> None:
         rows.append(_entry(used, start + timedelta(seconds=i * 40), reset_at=reset_epoch, window_minutes=10080))
     result = compute_depletion_for_account("acc1", "standard", "secondary", rows, now=BASE_TIME)
     assert result is not None
-    assert result.rate_per_second == pytest.approx(1 / 3600, rel=1e-12)
+    # The 40 seconds across the reset are not measured.
+    measured_share = 539 / 540 if reset else 1.0
+    assert result.rate_per_second == pytest.approx(1 / 3600 / measured_share, rel=1e-12)
     remaining = 100 - rows[-1].used_percent
     assert rows[-1].reset_at is not None
     hours_to_reset = (rows[-1].reset_at - BASE_TIME.timestamp()) / 3600
-    assert result.burn_rate == pytest.approx(hours_to_reset / remaining, rel=1e-12)
+    assert result.burn_rate == pytest.approx(hours_to_reset / remaining / measured_share, rel=1e-12)
     if remaining <= hours_to_reset:
-        assert result.seconds_until_exhaustion == pytest.approx(remaining * 3600)
+        assert result.seconds_until_exhaustion == pytest.approx(remaining * 3600 * measured_share)
     else:
         assert result.seconds_until_exhaustion is None
 
@@ -644,7 +643,39 @@ def test_increasing_counter_across_reset_does_not_count_as_burn() -> None:
     ]
     result = compute_depletion_for_account("acc1", "standard", "secondary", history, now=BASE_TIME)
     assert result is not None
-    assert result.rate_per_second == pytest.approx(3 / (3 * 3600), rel=1e-12)
+    # One point in the first measured hour and two in the last; the hour across the reset is not measured.
+    assert result.rate_per_second == pytest.approx(3 / (2 * 3600), rel=1e-12)
+
+
+def test_no_comparable_interval_reports_nothing() -> None:
+    reset = int((BASE_TIME + timedelta(days=2)).timestamp())
+    across_reset = [_entry(90, BASE_TIME - timedelta(hours=2), reset - 86400), _entry(25, BASE_TIME, reset)]
+    assert compute_depletion_for_account("acc1", "standard", "secondary", across_reset, now=BASE_TIME) is None
+
+
+def test_reset_without_timestamp_is_not_measured() -> None:
+    history = [
+        _entry(90, BASE_TIME - timedelta(hours=3)),
+        _entry(95, BASE_TIME - timedelta(hours=2)),
+        _entry(5, BASE_TIME),
+    ]
+    result = compute_depletion_for_account("acc1", "standard", "primary", history, now=BASE_TIME)
+    assert result is not None
+    assert result.rate_per_second == pytest.approx(5 / 3600, rel=1e-12)
+    assert compute_depletion_for_account("acc1", "standard", "primary", history[1:], now=BASE_TIME) is None
+
+
+def test_other_window_length_does_not_count_as_burn() -> None:
+    reset = int((BASE_TIME + timedelta(days=2)).timestamp())
+    history = [
+        _entry(10, BASE_TIME - timedelta(hours=5), window_minutes=300),
+        _entry(90, BASE_TIME - timedelta(hours=3), window_minutes=300),
+        _entry(10, BASE_TIME - timedelta(hours=2), reset, window_minutes=10080),
+        _entry(12, BASE_TIME, reset, window_minutes=10080),
+    ]
+    result = compute_depletion_for_account("acc1", "standard", "secondary", history, now=BASE_TIME)
+    assert result is not None
+    assert result.rate_per_second == pytest.approx(2 / (2 * 3600), rel=1e-12)
 
 
 def test_saturated_account_has_no_residual_after_step_ages_out() -> None:
