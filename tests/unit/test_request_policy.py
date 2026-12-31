@@ -23,6 +23,8 @@ from app.modules.proxy.request_policy import (
 @pytest.mark.parametrize(
     ("alias", "canonical", "expected_effort", "expected_service_tier"),
     [
+        ("gpt-6.3-astra-fast", "gpt-6.3-astra", None, "priority"),
+        ("gpt-6.3-astra-ultrafast", "gpt-6.3-astra", None, "ultrafast"),
         ("gpt-6-astra-extra-high-fast", "gpt-6-astra", "high", "priority"),
         ("gpt-6-astra-medium", "gpt-6-astra", "medium", None),
         ("gpt-5-extra", "gpt-5", "high", None),

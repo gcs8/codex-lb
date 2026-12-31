@@ -68,6 +68,52 @@ async def _import_plan(client, plan):
     return await _import_account(client, f"sub-{plan}", f"{plan}@example.invalid", plan_type=plan)
 
 
+@pytest.mark.parametrize("path", ["/v1/responses", "/backend-api/codex/responses", "/v1/chat/completions"])
+async def test_gpt_6_3_astra_fast_alias_reaches_upstream_as_canonical_priority(async_client, subscription_wire, path):
+    await _import_plan(async_client, "pro")
+    settings = await async_client.put("/api/settings", json={"upstreamStreamTransport": "http"})
+    assert settings.status_code == 200
+    body = {"messages": [{"role": "user", "content": "hello"}]} if path.endswith("completions") else {"input": "hello"}
+
+    response = await async_client.post(path, json={"model": "gpt-6.3-astra-fast", "instructions": "hello", **body})
+
+    assert response.status_code == 200, response.text
+    [(_account, _hint, sent)] = subscription_wire
+    assert (sent["model"], sent["service_tier"]) == ("gpt-6.3-astra", "priority")
+
+
+async def test_gpt_6_3_astra_fast_alias_over_websocket(async_client, app_instance, subscription_wire):
+    await _import_plan(async_client, "pro")
+    settings = await async_client.put(
+        "/api/settings", json={"apiKeyAuthEnabled": True, "upstreamStreamTransport": "websocket"}
+    )
+    assert settings.status_code == 200
+    key = await async_client.post("/api/api-keys/", json={"name": "fast-alias-test"})
+    assert key.status_code == 200, key.text
+    headers = {"Authorization": f"Bearer {key.json()['key']}"}
+
+    async with off_loop_test_client(app_instance, client=("127.0.0.1", 50000)) as client:
+
+        def exchange():
+            with client.websocket_connect("/backend-api/codex/responses", headers=headers) as socket:
+                socket.send_json(
+                    {
+                        "type": "response.create",
+                        "model": "gpt-6.3-astra-fast",
+                        "input": "hello",
+                        "instructions": "hello",
+                    }
+                )
+                assert socket.receive_json()["type"] == "response.created"
+                return socket.receive_json()
+
+        event = await asyncio.wait_for(asyncio.to_thread(exchange), timeout=12)
+
+    assert event["type"] == "response.completed", event
+    [(_account, _hint, sent)] = subscription_wire
+    assert (sent["model"], sent["service_tier"]) == ("gpt-6.3-astra", "priority")
+
+
 @pytest.mark.parametrize(
     ("path", "source"),
     [
